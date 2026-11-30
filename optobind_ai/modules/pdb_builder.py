@@ -991,8 +991,9 @@ def _place_allosteric_reporter(
     best_coords = None
     best_min_clearance = -1.0
 
-    # Balayer distances [target_distance, target_distance + 2.5] et angles de roulis
-    for dist_shift in (0.0, 1.0, 2.0):
+    # Balayer distances [target_distance .. target_distance + 4.0] et angles de roulis
+    # pour viser un dégagement bord-à-bord idéal (~4.0–4.8 Å = 1 couche de chaîne latérale)
+    for dist_shift in (0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0):
         center_pos = anchor_coord + (target_distance + dist_shift) * open_dir
         for angle_deg in range(0, 360, 30):
             rad = math.radians(angle_deg)
@@ -1010,9 +1011,9 @@ def _place_allosteric_reporter(
             if min_d > best_min_clearance:
                 best_min_clearance = min_d
                 best_coords = cand
-            if min_d >= 3.5:
+            if min_d >= 4.0:
                 break
-        if best_min_clearance >= 3.5:
+        if best_min_clearance >= 4.0:
             break
 
     placed: list[dict[str, Any]] = []

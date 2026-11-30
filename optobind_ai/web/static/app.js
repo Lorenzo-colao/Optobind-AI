@@ -581,6 +581,38 @@
 
     $("builder-biosensor-toggle").addEventListener("change", () => syncBiosensorUi(true));
 
+    function computeOptimalReporterDistance() {
+      const info = state.inspectedInfo;
+      if (state.builderMode === "metal_site") {
+        const m = (info?.metals || []).find((x) => x.id === state.selectedMetalId) || info?.metals?.[0];
+        const nCoord = Number(m?.n_coordinating || 4);
+        if (nCoord >= 5) {
+          return { dist: 9.0, reason: `${m?.id || "Site métallique"} (${nCoord} liaisons) → 9.0 Å (couplage octaédrique)` };
+        }
+        return { dist: 8.5, reason: `${m?.id || "Site métallique"} (${nCoord} liaisons) → 8.5 Å (sweet spot allostérique)` };
+      }
+      if (state.builderMode === "ligand_pocket") {
+        const lig = (info?.ligands || []).find((x) => x.id === state.selectedLigandId) || info?.ligands?.[0];
+        const nAtoms = Number(lig?.n_heavy_atoms || 20);
+        let dist = 9.5;
+        if (nAtoms <= 12) dist = 8.5;
+        else if (nAtoms <= 22) dist = 9.5;
+        else if (nAtoms <= 35) dist = 11.0;
+        else dist = 12.5;
+        return {
+          dist,
+          reason: `${lig?.id || "Ligand"} (${nAtoms} atomes) → ${dist.toFixed(1)} Å (~4,5 Å de paroi protéique entre cible et fluorophore)`,
+        };
+      }
+      return { dist: 8.0, reason: "Interface protéine cible → 8.0 Å (surface exposée des hotspots)" };
+    }
+
+    $("btn-auto-reporter-dist").addEventListener("click", () => {
+      const { dist, reason } = computeOptimalReporterDistance();
+      $("reporter-dist-input").value = dist.toFixed(1);
+      showToast(`Distance optimale : ${reason}`);
+    });
+
     document.querySelectorAll("#builder-mode-cards .seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         document.querySelectorAll("#builder-mode-cards .seg-btn").forEach((b) => b.classList.remove("active"));

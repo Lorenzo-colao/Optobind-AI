@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/vendor/molstar/molstar.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261130c" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261130d" />
   <script src="/static/vendor/molstar/molstar.js"></script>
 </head>
 <body>
@@ -324,7 +324,10 @@
                 </div>
                 <div class="field">
                   <label for="reporter-dist-input">Distance allostérique (Å)</label>
-                  <input id="reporter-dist-input" class="input mono" type="number" step="0.5" min="5.5" max="15.0" value="8.5" />
+                  <div class="input-group">
+                    <input id="reporter-dist-input" class="input mono" type="number" step="0.5" min="5.5" max="16.0" value="8.5" />
+                    <button id="btn-auto-reporter-dist" class="btn btn-secondary" type="button" title="Calculer automatiquement la distance allostérique optimale selon la taille de la cible">Auto</button>
+                  </div>
                 </div>
               </div>
 
@@ -897,7 +900,7 @@
   </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="/static/mol_views.js?v=20261130c"></script>
-  <script src="/static/app.js?v=20261130c"></script>
+  <script src="/static/mol_views.js?v=20261130d"></script>
+  <script src="/static/app.js?v=20261130d"></script>
 </body>
 </html>
