@@ -8,6 +8,7 @@
   const METALS = ["ZN", "CA", "MG", "FE", "CU", "MN", "NI", "CO", "CD"];
   const METAL_SET = new Set(METALS);
   const DONOR_SET = new Set(["SG", "ND1", "NE2", "OD1", "OD2", "OE1", "OE2"]);
+  const POLAR_ELEMS = new Set(["N", "O", "F", "S"]);
 
   const $ = (id) => document.getElementById(id);
 
@@ -54,13 +55,15 @@
       viewer: null,
       model: null,
       hasPlddt: false,
+      showBonds: true,
       showMetalDistances: false,
       measureMode: false,
       measureAnchor: null,
       measureShapes: [],
       measureLabels: [],
-      metalBonds: [],
-      metalLabels: [],
+      interactionBonds: [],
+      bondShapes: [],
+      bondLabels: [],
       metalAtoms: [],
       ligandAtoms: [],
       focusedAtom: null,
@@ -112,6 +115,20 @@
           if (ctrl.spinning) setSpin(false);
         });
 
+        // Clic droit + glisser = DÉPLACER (pan/translate natif 3Dmol) au lieu de zoomer
+        canvasEl.addEventListener("mousedown", (ev) => {
+          if (ev.button === 2 && !ev.ctrlKey && ctrl.viewer) {
+            ctrl.viewer.mouseButton = 2;
+            canvasEl.classList.add("is-panning");
+          }
+        });
+        window.addEventListener("mouseup", () => {
+          canvasEl.classList.remove("is-panning");
+        });
+        canvasEl.addEventListener("contextmenu", (ev) => {
+          ev.preventDefault();
+        });
+
         // Double-clic : retour fluide à la vue complète
         canvasEl.addEventListener("dblclick", () => {
           focusAll();
@@ -143,34 +160,57 @@
       return ctrl.viewer;
     }
 
-    function clearMetalLabels() {
+    function clearBondGraphics() {
       if (!ctrl.viewer) return;
-      ctrl.metalLabels.forEach((lbl) => {
+      ctrl.bondShapes.forEach((sh) => {
+        try { ctrl.viewer.removeShape(sh); } catch { /* ignore */ }
+      });
+      ctrl.bondLabels.forEach((lbl) => {
         try { ctrl.viewer.removeLabel(lbl); } catch { /* ignore */ }
       });
-      ctrl.metalLabels = [];
+      ctrl.bondShapes = [];
+      ctrl.bondLabels = [];
     }
 
-    function syncMetalDistanceLabels() {
+    function syncInteractionGraphics() {
       if (!ctrl.viewer) return;
-      clearMetalLabels();
-      if (ctrl.showMetalDistances) {
-        ctrl.metalBonds.forEach(({ m, d, dist }) => {
-          const lbl = ctrl.viewer.addLabel(`${dist.toFixed(2)} Å`, {
-            position: { x: (m.x + d.x) / 2, y: (m.y + d.y) / 2, z: (m.z + d.z) / 2 },
-            fontSize: 10,
-            fontColor: "#eef5fa",
-            backgroundColor: "#0d1722",
-            backgroundOpacity: 0.86,
-            borderColor: "#18b7c9",
-            borderThickness: 1,
-            inFront: true,
+      clearBondGraphics();
+
+      if (ctrl.showBonds) {
+        ctrl.interactionBonds.forEach((b) => {
+          const sh = ctrl.viewer.addCylinder({
+            start: { x: b.a.x, y: b.a.y, z: b.a.z },
+            end: { x: b.b.x, y: b.b.y, z: b.b.z },
+            radius: b.radius,
+            dashed: true,
+            dashLength: b.dashLength,
+            gapLength: b.gapLength,
+            color: b.color,
+            fromCap: 1,
+            toCap: 1,
           });
-          ctrl.metalLabels.push(lbl);
+          ctrl.bondShapes.push(sh);
+
+          if (ctrl.showMetalDistances && b.showLabel) {
+            const lbl = ctrl.viewer.addLabel(`${b.dist.toFixed(2)} Å`, {
+              position: { x: (b.a.x + b.b.x) / 2, y: (b.a.y + b.b.y) / 2, z: (b.a.z + b.b.z) / 2 },
+              fontSize: 10,
+              fontColor: "#eef5fa",
+              backgroundColor: "#0d1722",
+              backgroundOpacity: 0.88,
+              borderColor: b.color,
+              borderThickness: 1,
+              inFront: true,
+            });
+            ctrl.bondLabels.push(lbl);
+          }
         });
       }
-      const btn = getToolBtn("toggle-dists");
-      if (btn) btn.classList.toggle("active", ctrl.showMetalDistances);
+
+      const bondsBtn = getToolBtn("toggle-bonds");
+      if (bondsBtn) bondsBtn.classList.toggle("active", ctrl.showBonds);
+      const distBtn = getToolBtn("toggle-dists");
+      if (distBtn) distBtn.classList.toggle("active", ctrl.showMetalDistances);
       ctrl.viewer.render();
     }
 
@@ -186,37 +226,114 @@
         return a.hetflag && resn !== "HOH" && resn !== "WAT" && !METAL_SET.has(elem) && !METAL_SET.has(resn);
       });
 
-      const donorAtoms = atoms.filter((a) => DONOR_SET.has((a.atom || "").trim().toUpperCase()));
-      ctrl.metalBonds = [];
+      const protAtoms = atoms.filter((a) => !a.hetflag);
+      const donorAtoms = protAtoms.filter((a) => DONOR_SET.has((a.atom || "").trim().toUpperCase()));
+      const protPolarAtoms = protAtoms.filter((a) => POLAR_ELEMS.has((a.elem || "").toUpperCase()));
+      const ligPolarAtoms = ctrl.ligandAtoms.filter((a) => POLAR_ELEMS.has((a.elem || "").toUpperCase()));
 
+      ctrl.interactionBonds = [];
+      const coordResKeys = new Set();
+      const interactingPocketRes = new Map();
+
+      // 1. Liaisons de coordination métal ↔ donneurs (CYS/HIS/ASP/GLU <= 3.0 Å)
       ctrl.metalAtoms.forEach((m) => {
         donorAtoms.forEach((d) => {
           const dist = Math.hypot(m.x - d.x, m.y - d.y, m.z - d.z);
-          if (dist <= 2.95) {
-            ctrl.metalBonds.push({ m, d, dist });
-            ctrl.viewer.addCylinder({
-              start: { x: m.x, y: m.y, z: m.z },
-              end: { x: d.x, y: d.y, z: d.z },
-              radius: 0.065,
-              dashed: true,
-              dashLength: 0.18,
+          if (dist <= 3.0) {
+            coordResKeys.add(`${d.chain}:${d.resi}`);
+            interactingPocketRes.set(`${d.chain}:${d.resi}`, { chain: d.chain, resi: d.resi });
+            ctrl.interactionBonds.push({
+              kind: "metal",
+              a: m,
+              b: d,
+              dist,
+              color: "#22d3ee",
+              radius: 0.095,
+              dashLength: 0.22,
               gapLength: 0.14,
-              color: "#18b7c9",
-              fromCap: 1,
-              toCap: 1,
+              showLabel: true,
             });
           }
         });
       });
 
+      // 2. Liaisons hydrogène / contacts polaires Ligand ↔ Protéine (<= 3.5 Å)
+      const seenLigPairs = new Set();
+      ligPolarAtoms.forEach((la) => {
+        protPolarAtoms.forEach((pa) => {
+          const dist = Math.hypot(la.x - pa.x, la.y - pa.y, la.z - pa.z);
+          if (dist >= 1.8 && dist <= 3.5) {
+            const pairKey = `${la.serial}-${pa.serial}`;
+            if (seenLigPairs.has(pairKey)) return;
+            seenLigPairs.add(pairKey);
+            interactingPocketRes.set(`${pa.chain}:${pa.resi}`, { chain: pa.chain, resi: pa.resi });
+            ctrl.interactionBonds.push({
+              kind: "hbond_ligand",
+              a: la,
+              b: pa,
+              dist,
+              color: "#fbbf24",
+              radius: 0.085,
+              dashLength: 0.20,
+              gapLength: 0.14,
+              showLabel: true,
+            });
+          }
+        });
+      });
+
+      // 3. Liaisons H de 2e sphère autour des résidus coordinants (<= 3.3 Å)
+      if (coordResKeys.size > 0) {
+        const coordPolar = protPolarAtoms.filter(
+          (a) => coordResKeys.has(`${a.chain}:${a.resi}`) && !["N", "O"].includes((a.atom || "").trim())
+        );
+        const seen2nd = new Set();
+        coordPolar.forEach((ca) => {
+          protPolarAtoms.forEach((pb) => {
+            if (ca.chain === pb.chain && Math.abs(ca.resi - pb.resi) < 2) return;
+            const dist = Math.hypot(ca.x - pb.x, ca.y - pb.y, ca.z - pb.z);
+            if (dist >= 2.2 && dist <= 3.3) {
+              const pairKey = `${Math.min(ca.serial, pb.serial)}-${Math.max(ca.serial, pb.serial)}`;
+              if (seen2nd.has(pairKey)) return;
+              seen2nd.add(pairKey);
+              interactingPocketRes.set(`${pb.chain}:${pb.resi}`, { chain: pb.chain, resi: pb.resi });
+              ctrl.interactionBonds.push({
+                kind: "hbond_second_sphere",
+                a: ca,
+                b: pb,
+                dist,
+                color: "#c084fc",
+                radius: 0.075,
+                dashLength: 0.18,
+                gapLength: 0.15,
+                showLabel: false,
+              });
+            }
+          });
+        });
+      }
+
+      // Révéler les bâtons des résidus qui forment une liaison en pointillé pour qu'aucun pointillé ne flotte dans le vide
+      if (interactingPocketRes.size > 0) {
+        interactingPocketRes.forEach(({ chain, resi }) => {
+          ctrl.viewer.addStyle(
+            { hetflag: false, chain, resi },
+            { stick: { radius: 0.13, colorscheme: "Jmol" } }
+          );
+        });
+      }
+
       const metalBtn = getToolBtn("focus-metal");
       if (metalBtn) metalBtn.hidden = ctrl.metalAtoms.length === 0;
       const ligBtn = getToolBtn("focus-ligand");
       if (ligBtn) ligBtn.hidden = ctrl.ligandAtoms.length === 0;
+      const hasAnyBonds = ctrl.interactionBonds.length > 0;
+      const bondsBtn = getToolBtn("toggle-bonds");
+      if (bondsBtn) bondsBtn.hidden = !hasAnyBonds;
       const distBtn = getToolBtn("toggle-dists");
-      if (distBtn) distBtn.hidden = ctrl.metalBonds.length === 0;
+      if (distBtn) distBtn.hidden = !hasAnyBonds;
 
-      syncMetalDistanceLabels();
+      syncInteractionGraphics();
     }
 
     function clearMeasurements() {
@@ -253,8 +370,9 @@
       if (btn) btn.classList.toggle("active", active);
     }
 
-    function handleAtomClick(atom) {
+    function handleAtomClick(atom, _viewer, event) {
       if (!atom || !ctrl.viewer) return;
+      if (event && (event.button === 2 || event.which === 3)) return;
       const short = `${(atom.resn || atom.elem || "").toUpperCase()} ${atom.resi ?? ""}:${(atom.atom || atom.elem || "").trim()}`;
 
       if (ctrl.measureMode) {
@@ -401,9 +519,14 @@
       if (action === "focus-all") focusAll();
       else if (action === "focus-metal") focusMetal();
       else if (action === "focus-ligand") focusLigand();
-      else if (action === "toggle-dists") {
+      else if (action === "toggle-bonds") {
+        ctrl.showBonds = !ctrl.showBonds;
+        if (!ctrl.showBonds) ctrl.showMetalDistances = false;
+        syncInteractionGraphics();
+      } else if (action === "toggle-dists") {
         ctrl.showMetalDistances = !ctrl.showMetalDistances;
-        syncMetalDistanceLabels();
+        if (ctrl.showMetalDistances) ctrl.showBonds = true;
+        syncInteractionGraphics();
       } else if (action === "toggle-measure") {
         setMeasureMode(!ctrl.measureMode);
       } else if (action === "toggle-spin") {
@@ -439,7 +562,7 @@
       stageId: "builder-mol-stage",
       canvasId: "builder-mol-canvas",
       hudId: "builder-mol-hud",
-      defaultHint: "Glisser : pivoter · Molette : zoom · Clic : centrer",
+      defaultHint: "Gauche : pivoter · Droit : déplacer · Molette : zoom",
       onRestyle: (preserve) => {
         if (state.builderPdbText) renderBuilderStructure(state.builderPdbText, state.builderFormat, "", preserve);
       },
@@ -450,7 +573,7 @@
       stageId: "insp-mol-stage",
       canvasId: "insp-mol-canvas",
       hudId: "insp-mol-hud",
-      defaultHint: "Survol : résidu · Clic : zoomer · Double-clic : tout",
+      defaultHint: "Gauche : pivoter · Droit : déplacer · Clic : zoomer",
       onRestyle: (preserve) => {
         if (state.inspPdbText) renderInspectorStructure(state.inspPdbText, state.inspFormat, preserve);
       },

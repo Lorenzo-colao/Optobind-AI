@@ -370,20 +370,22 @@
                   <button class="mol-tool-btn" data-viewer="builder" data-mol-action="focus-metal" type="button" title="Zoomer sur le site métallique" hidden>Zn²⁺</button>
                   <button class="mol-tool-btn" data-viewer="builder" data-mol-action="focus-ligand" type="button" title="Zoomer sur la poche ligand" hidden>Ligand</button>
                   <span class="mol-tool-sep" aria-hidden="true"></span>
-                  <button class="mol-tool-btn" data-viewer="builder" data-mol-action="toggle-dists" type="button" title="Afficher ou masquer les distances de coordination (Å)">Distances</button>
+                  <button class="mol-tool-btn active" data-viewer="builder" data-mol-action="toggle-bonds" type="button" title="Afficher ou masquer les liaisons en pointillé (coordination + H-bonds)">Liaisons</button>
+                  <button class="mol-tool-btn" data-viewer="builder" data-mol-action="toggle-dists" type="button" title="Afficher ou masquer les distances (Å)">Å</button>
                   <button class="mol-tool-btn" data-viewer="builder" data-mol-action="toggle-measure" type="button" title="Mesurer la distance entre 2 atomes">Mesurer</button>
                   <button class="mol-tool-btn" data-viewer="builder" data-mol-action="toggle-spin" type="button" title="Rotation douce">Spin</button>
                   <button class="mol-tool-btn" data-viewer="builder" data-mol-action="fullscreen" type="button" title="Plein écran">Plein écran</button>
                   <button class="mol-tool-btn" data-viewer="builder" data-mol-action="snapshot" type="button" title="Télécharger une capture PNG">PNG</button>
                 </div>
-                <div id="builder-mol-hud" class="mol-atom-badge mono">Glisser : pivoter · Molette : zoom · Clic : centrer</div>
+                <div id="builder-mol-hud" class="mol-atom-badge mono">Gauche : pivoter · Droit : déplacer · Molette : zoom</div>
               </div>
 
               <div class="mol-legend" aria-label="Légende couleurs 3D">
                 <span class="legend-tag"><i style="background:#7c90a6"></i>Squelette</span>
                 <span class="legend-tag"><i style="background:#f0a830"></i>Motif coordinant</span>
-                <span class="legend-tag"><i style="background:#18b7c9"></i>Ion métallique</span>
-                <span class="legend-tag"><i style="background:#1ec98a"></i>Ligand / Fluorophore</span>
+                <span class="legend-tag"><i class="dash" style="border-color:#22d3ee"></i>Coord. Zn²⁺</span>
+                <span class="legend-tag"><i class="dash" style="border-color:#fbbf24"></i>Liaisons H</span>
+                <span class="legend-tag"><i style="background:#1ec98a"></i>Ligand</span>
               </div>
             </div>
 
@@ -772,19 +774,20 @@
                     <button class="mol-tool-btn" data-viewer="insp" data-mol-action="focus-metal" type="button" title="Zoomer sur le site Zn²⁺" hidden>Zn²⁺</button>
                     <button class="mol-tool-btn" data-viewer="insp" data-mol-action="focus-ligand" type="button" title="Zoomer sur le ligand / fluorophore" hidden>Ligand</button>
                     <span class="mol-tool-sep" aria-hidden="true"></span>
-                    <button class="mol-tool-btn" data-viewer="insp" data-mol-action="toggle-dists" type="button" title="Afficher ou masquer les distances Zn²⁺ (Å)">Å</button>
+                    <button class="mol-tool-btn active" data-viewer="insp" data-mol-action="toggle-bonds" type="button" title="Afficher ou masquer les liaisons en pointillé (coordination + liaisons H)">Liaisons</button>
+                    <button class="mol-tool-btn" data-viewer="insp" data-mol-action="toggle-dists" type="button" title="Afficher ou masquer les distances (Å)">Å</button>
                     <button class="mol-tool-btn" data-viewer="insp" data-mol-action="toggle-measure" type="button" title="Mesurer la distance entre 2 atomes">Mesurer</button>
                     <button class="mol-tool-btn" data-viewer="insp" data-mol-action="toggle-spin" type="button" title="Rotation douce">Spin</button>
                     <button class="mol-tool-btn" data-viewer="insp" data-mol-action="fullscreen" type="button" title="Plein écran">⛶</button>
                     <button class="mol-tool-btn" data-viewer="insp" data-mol-action="snapshot" type="button" title="Capture PNG">PNG</button>
                   </div>
-                  <div id="insp-mol-hud" class="mol-atom-badge mono">Survol : résidu · Clic : zoomer</div>
+                  <div id="insp-mol-hud" class="mol-atom-badge mono">Gauche : pivoter · Droit : déplacer · Clic : zoomer</div>
                 </div>
 
                 <div class="mol-legend">
                   <span class="legend-tag"><i style="background:#3b82f6"></i>pLDDT &ge; 90</span>
-                  <span class="legend-tag"><i style="background:#18b7c9"></i>70–90 / Zn²⁺</span>
-                  <span class="legend-tag"><i style="background:#f0a830"></i>50–70</span>
+                  <span class="legend-tag"><i class="dash" style="border-color:#22d3ee"></i>Coord. Zn²⁺</span>
+                  <span class="legend-tag"><i class="dash" style="border-color:#fbbf24"></i>Liaisons H</span>
                   <span class="legend-tag"><i style="background:#1ec98a"></i>DFHBI-1T</span>
                 </div>
               </div>
