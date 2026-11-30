@@ -667,6 +667,68 @@ class TestPdbBuilderAndOptimizations:
         assert len(res0.motif_summary) == 0
         assert res0.recommended_contigs == "70-100"
 
+    def test_pharmacophore_anchor_selection_preserves_pi_stacking(self, tmp_path):
+        from optobind_ai.modules.pdb_builder import build_target_pdb
+
+        # Ligand aromatique (cycle de 6 atomes C/N autour de y=0) + queue phosphate (O autour de x=8)
+        lines = []
+        s = 1
+        # 4 résidus polaires très proches (2.6 Å) de la queue phosphate (x=8)
+        for idx, (resn, x, y, z) in enumerate([
+            ("ARG", 8.0, 2.6, 0.0),
+            ("ASP", 8.0, -2.6, 0.0),
+            ("THR", 8.0, 0.0, 2.6),
+            ("LYS", 10.6, 0.0, 0.0),
+        ], 1):
+            lines.append(f"ATOM  {s:5d}  CA  {resn} A{idx:4d}    {x:8.3f}{y+1.5:8.3f}{z:8.3f}  1.00 85.00           C")
+            s += 1
+            lines.append(f"ATOM  {s:5d}  OD1 {resn} A{idx:4d}    {x:8.3f}{y:8.3f}{z:8.3f}  1.00 85.00           O")
+            s += 1
+
+        # 1 PHE aromatique empilé à 3.6 Å au-dessus du cycle aromatique du ligand (plus loin que les 4 polaires!)
+        phe_ring = [
+            ("CA",  0.0, 5.2, 0.0),
+            ("CG",  0.0, 3.6, 0.0),
+            ("CD1", 1.2, 3.6, 0.7),
+            ("CD2", -1.2, 3.6, 0.7),
+            ("CE1", 1.2, 3.6, 2.1),
+            ("CE2", -1.2, 3.6, 2.1),
+            ("CZ",  0.0, 3.6, 2.8),
+        ]
+        for aname, x, y, z in phe_ring:
+            lines.append(f"ATOM  {s:5d}  {aname:<3s} PHE A   5    {x:8.3f}{y:8.3f}{z:8.3f}  1.00 90.00           C")
+            s += 1
+
+        # Ligand : 6 atomes C/N formant un cycle plan à y=0 + 1 oxygène phosphate à x=8
+        for j, (el, x, y, z) in enumerate([
+            ("C", 0.0, 0.0, 0.0),
+            ("C", 1.2, 0.0, 0.7),
+            ("N", -1.2, 0.0, 0.7),
+            ("C", 1.2, 0.0, 2.1),
+            ("C", -1.2, 0.0, 2.1),
+            ("N", 0.0, 0.0, 2.8),
+            ("O", 8.0, 0.0, 0.0),
+        ], 1):
+            lines.append(f"HETATM{s:5d}  {el}{j:<2d} LIG B 200    {x:8.3f}{y:8.3f}{z:8.3f}  1.00 20.00           {el}")
+            s += 1
+        lines.append("END\n")
+
+        src = tmp_path / "pi_src.pdb"
+        src.write_text("\n".join(lines), encoding="utf-8")
+
+        res = build_target_pdb(
+            src, tmp_path / "pi_out.pdb",
+            mode="ligand_pocket", ligand_id="LIG",
+            pocket_cutoff=4.5, max_anchor_residues=4,
+            min_length=70, max_length=100,
+        )
+        assert len(res.motif_summary) == 4
+        names = [m["res_name"] for m in res.motif_summary]
+        roles = {m["res_name"]: m["anchor_role"] for m in res.motif_summary}
+        assert "PHE" in names
+        assert roles["PHE"] == "π-stacking"
+
+
 
 
 

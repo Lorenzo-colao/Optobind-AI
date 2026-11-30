@@ -551,6 +551,138 @@ def _find_pocket_residues(
     return pocket
 
 
+_AROMATIC_RING_ATOMS: dict[str, set[str]] = {
+    "PHE": {"CG", "CD1", "CD2", "CE1", "CE2", "CZ"},
+    "TYR": {"CG", "CD1", "CD2", "CE1", "CE2", "CZ"},
+    "TRP": {"CG", "CD1", "CD2", "NE1", "CE2", "CE3", "CZ2", "CZ3", "CH2"},
+    "HIS": {"CG", "ND1", "CD2", "CE1", "NE2"},
+}
+
+
+def _select_pharmacophore_anchors(
+    lig_atoms: list[dict[str, Any]],
+    pocket_candidates: list[dict[str, Any]],
+    max_anchors: int = 4,
+) -> list[dict[str, Any]]:
+    """
+    Sélection pharmacophorique intelligente et spatialement diversifiée des
+    résidus d'ancrage autour d'un ligand organique :
+      1. Garantit en priorité le meilleur résidu aromatique en π-π stacking
+         (PHE/TYR/TRP/HIS empilé face à un cycle C/N du ligand à ≤ 4.2 Å),
+         même si des liaisons H sur des phosphates sont plus courtes (~2.7 Å).
+      2. Complète par les meilleurs donneurs/accepteurs de liaisons H et ponts
+         salins (chaînes latérales privilégiées) tout en maximisant la couverture
+         3D sur toute la longueur du ligand (ex. adénine + ribose + phosphates).
+    """
+    if max_anchors <= 0 or not pocket_candidates or not lig_atoms:
+        return []
+
+    lig_coords = np.array([a["coord"] for a in lig_atoms], dtype=np.float64)
+    lig_elems = [str(a.get("element", "")).upper() for a in lig_atoms]
+    polar_lig_idx = [i for i, e in enumerate(lig_elems) if e in {"N", "O", "F", "S"}]
+    ring_lig_idx = [i for i, e in enumerate(lig_elems) if e in {"C", "N"}]
+
+    annotated: list[dict[str, Any]] = []
+    for r in pocket_candidates:
+        r_atoms = r["atoms"]
+        r_coords = np.array([a["coord"] for a in r_atoms], dtype=np.float64)
+        dist_mat = np.linalg.norm(r_coords[:, None, :] - lig_coords[None, :, :], axis=-1)
+        flat_min = int(np.argmin(dist_mat))
+        _, best_lig_i = divmod(flat_min, dist_mat.shape[1])
+        contact_pt = lig_coords[best_lig_i]
+
+        # 1. Détection π-π stacking aromatique
+        resn = str(r["res_name"]).upper()
+        ring_set = _AROMATIC_RING_ATOMS.get(resn)
+        is_pi_stack = False
+        n_ring_contacts = 0
+        min_ring_dist = 99.0
+        if ring_set and ring_lig_idx:
+            r_ring_idx = [i for i, a in enumerate(r_atoms) if str(a["atom_name"]).upper() in ring_set]
+            if r_ring_idx:
+                sub = dist_mat[np.ix_(r_ring_idx, ring_lig_idx)]
+                min_ring_dist = float(np.min(sub))
+                # Nombre d'atomes C/N du ligand faisant face au cycle aromatique (<= 4.2 Å)
+                n_ring_contacts = int(np.sum(np.min(sub, axis=0) <= 4.2))
+                if n_ring_contacts >= 3 and min_ring_dist <= 4.1:
+                    is_pi_stack = True
+
+        # 2. Détection liaisons H / ponts salins (polaire ↔ polaire <= 3.5 Å)
+        polar_dist = 99.0
+        is_sidechain_polar = False
+        if polar_lig_idx:
+            for ai, a in enumerate(r_atoms):
+                el = str(a.get("element", "")).upper()
+                if el not in {"N", "O", "S"}:
+                    continue
+                d_pol = float(np.min(dist_mat[ai, polar_lig_idx]))
+                if d_pol < polar_dist:
+                    polar_dist = d_pol
+                if d_pol <= 3.5 and str(a["atom_name"]).upper() not in {"N", "O"}:
+                    is_sidechain_polar = True
+        is_hbond = polar_dist <= 3.5
+
+        role = "π-stacking" if is_pi_stack else ("liaison H" if is_hbond else "contact poche")
+        annotated.append({
+            **r,
+            "_contact_pt": contact_pt,
+            "_is_pi_stack": is_pi_stack,
+            "_n_ring_contacts": n_ring_contacts,
+            "_min_ring_dist": min_ring_dist,
+            "_is_hbond": is_hbond,
+            "_is_sidechain_polar": is_sidechain_polar,
+            "_polar_dist": polar_dist,
+            "anchor_role": role,
+        })
+
+    selected: list[dict[str, Any]] = []
+    remaining = list(annotated)
+
+    # Étape 1 : Garantir le meilleur ancrage aromatique π-π stacking s'il existe
+    pi_candidates = [c for c in remaining if c["_is_pi_stack"]]
+    if pi_candidates and max_anchors >= 2:
+        pi_candidates.sort(key=lambda c: (-c["_n_ring_contacts"], c["_min_ring_dist"]))
+        best_pi = pi_candidates[0]
+        selected.append(best_pi)
+        remaining.remove(best_pi)
+
+    # Étape 2 : Sélection gloutonne combinant force pharmacophorique + couverture 3D du ligand
+    while len(selected) < max_anchors and remaining:
+        best_item = None
+        best_score = -1e9
+        for cand in remaining:
+            score = -0.65 * float(cand["min_dist"])
+            if cand["_is_sidechain_polar"]:
+                score += 3.2
+            elif cand["_is_hbond"]:
+                score += 1.9
+            if cand["_is_pi_stack"]:
+                score += 1.8
+
+            # Bonus de diversité spatiale sur la surface du ligand
+            if selected:
+                d_spread = min(
+                    float(np.linalg.norm(cand["_contact_pt"] - s["_contact_pt"]))
+                    for s in selected
+                )
+                score += 0.45 * min(7.0, d_spread)
+
+            if score > best_score:
+                best_score = score
+                best_item = cand
+
+        if best_item is None:
+            break
+        selected.append(best_item)
+        remaining.remove(best_item)
+
+    # Nettoyer les champs internes avant retour
+    cleaned = []
+    for s in selected:
+        cleaned.append({k: v for k, v in s.items() if not k.startswith("_")})
+    return cleaned
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # 4. Résolution 3D de Ligands / Fluorophores (SDF local ou API PubChem)
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1197,7 +1329,9 @@ def build_target_pdb(
             gap_details = []
             hotspots = []
         else:
-            anchor_res = pocket_candidates[:n_anchors]
+            anchor_res = _select_pharmacophore_anchors(
+                lig_res["atoms"], pocket_candidates, max_anchors=n_anchors
+            )
             anchor_res.sort(key=lambda r: (r["chain"], r["res_seq"]))
             if len(anchor_res) > 6 and max_length < 110:
                 warnings_list.append(
@@ -1225,6 +1359,7 @@ def build_target_pdb(
                 "original_id": f"{r['chain']}{r['res_seq']}",
                 "res_name": r["res_name"],
                 "min_dist_angstrom": r["min_dist"],
+                "anchor_role": r.get("anchor_role", "contact poche"),
             })
             for a in r["atoms"]:
                 body_lines.append(_format_pdb_atom_line(
