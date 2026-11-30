@@ -1,638 +1,857 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="fr" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OptoBind Studio — De Novo Protein &amp; Biosensor Engineering</title>
+  <title>OptoBind Studio | Ingénierie Protéique &amp; Biosenseurs</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css" />
   <script src="/static/vendor/3Dmol-min.js"></script>
 </head>
 <body>
-  <!-- ── Barre de Navigation Supérieure ──────────────────────────────────── -->
-  <header class="topbar">
-    <div class="brand">
-      <div class="brand-mark">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <polygon points="12 2 21 7 21 17 12 22 3 17 3 7 12 2"></polygon>
-          <circle cx="12" cy="12" r="3"></circle>
-        </svg>
+  <div class="app-shell">
+    <!-- ── Rail de Navigation Principal (Instrument Workbench) ──────────── -->
+    <aside class="nav-rail" aria-label="Navigation principale">
+      <div class="rail-brand">
+        <div class="brand-glyph" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 32 32" fill="none">
+            <path d="M16 4.5L26 10.25V21.75L16 27.5L6 21.75V10.25L16 4.5Z" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round" />
+            <circle cx="16" cy="16" r="3.4" fill="currentColor" />
+            <path d="M16 4.5V12.6M26 21.75L19 17.7M6 21.75L13 17.7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">OptoBind Studio</span>
+          <span class="brand-edition">Workbench Protéique</span>
+        </div>
       </div>
-      <span class="brand-title">OptoBind</span>
-      <span class="brand-sep">/</span>
-      <span class="brand-sub">Studio</span>
-      <span class="version-tag">v0.2.0</span>
-    </div>
 
-    <nav class="nav-tabs" role="tablist">
-      <button class="nav-tab active" data-tab="builder" type="button">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
-          <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
-          <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
-          <line x1="12" y1="22.08" x2="12" y2="12"></line>
-        </svg>
-        Constructeur PDB
-      </button>
-      <button class="nav-tab" data-tab="pipeline" type="button">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
-          <polygon points="5 3 19 12 5 21 5 3"></polygon>
-        </svg>
-        Pipeline &amp; Exécution
-      </button>
-      <button class="nav-tab" data-tab="results" type="button">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
-          <rect x="3" y="3" width="18" height="18" rx="2"></rect>
-          <line x1="3" y1="9" x2="21" y2="9"></line>
-          <line x1="9" y1="21" x2="9" y2="9"></line>
-        </svg>
-        Structures &amp; Métriques
-      </button>
-    </nav>
+      <nav class="rail-nav" role="tablist" aria-orientation="vertical">
+        <button class="rail-item active" data-tab="overview" role="tab" aria-selected="true" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="9" rx="1.5" />
+            <rect x="14" y="3" width="7" height="5" rx="1.5" />
+            <rect x="14" y="12" width="7" height="9" rx="1.5" />
+            <rect x="3" y="16" width="7" height="5" rx="1.5" />
+          </svg>
+          <span>Vue d'ensemble</span>
+        </button>
 
-    <div class="topbar-right">
-      <button id="btn-colab-modal" class="colab-pill" type="button">
-        <span id="colab-dot" class="status-dot"></span>
-        <span id="colab-label">Google Colab : Déconnecté</span>
-      </button>
-    </div>
-  </header>
+        <button class="rail-item" data-tab="builder" role="tab" aria-selected="false" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 2L20.5 7V17L12 22L3.5 17V7L12 2Z" />
+            <path d="M12 22V12" />
+            <path d="M20.5 7L12 12L3.5 7" />
+          </svg>
+          <span>Préparation Cible</span>
+        </button>
 
-  <main class="workspace-shell">
-    <!-- ════════════════════════════════════════════════════════════════════
-         VUE 1 : CONSTRUCTEUR AUTOMATISÉ DE CIBLES PDB
-         ════════════════════════════════════════════════════════════════════ -->
-    <section id="view-builder" class="view-panel active">
-      <div class="split-layout split-builder">
-        <div class="pane-scroll">
-          <!-- 1. Source Structurale -->
-          <div class="section-block">
-            <div class="section-header">
-              <h2 class="section-title">01 · Source Structurale</h2>
-              <span class="section-hint">RCSB PDB · AlphaFold DB · Local</span>
-            </div>
-            <div class="field">
-              <label for="pdb-source-input">Identifiant PDB (4 car.), UniProt ou chemin local</label>
-              <div class="input-row">
-                <input id="pdb-source-input" class="input mono" type="text" value="1A1L" placeholder="ex: 1A1L, 2CBA, P00918" />
-                <button id="btn-inspect-pdb" class="btn btn-primary" type="button">Inspecter</button>
+        <button class="rail-item" data-tab="pipeline" role="tab" aria-selected="false" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="5" cy="12" r="2.5" />
+            <circle cx="12" cy="12" r="2.5" />
+            <circle cx="19" cy="12" r="2.5" />
+            <path d="M7.5 12H9.5M14.5 12H16.5" />
+          </svg>
+          <span>Exécution Pipeline</span>
+          <span id="rail-running-dot" class="rail-live-dot" hidden aria-label="Exécution en cours"></span>
+        </button>
+
+        <button class="rail-item" data-tab="results" role="tab" aria-selected="false" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 3V21H21" />
+            <path d="M7 15L11 10L15 13L20 7" />
+          </svg>
+          <span>Analyse &amp; Résultats</span>
+        </button>
+      </nav>
+
+      <!-- Dock Matériel GPU (Modèle MinKNOW) -->
+      <div class="rail-footer">
+        <div class="hw-dock" id="rail-hw-dock">
+          <div class="hw-dock-top">
+            <span class="hw-dock-label">Moteur GPU Colab</span>
+            <span id="colab-dot" class="status-dot" aria-hidden="true"></span>
+          </div>
+          <div id="colab-label" class="hw-dock-name">Hors ligne</div>
+          <div id="colab-sub" class="hw-dock-meta mono">Aucun runtime connecté</div>
+          <div class="hw-vram-track" id="rail-vram-wrap" hidden>
+            <div class="hw-vram-fill" id="rail-vram-fill"></div>
+          </div>
+          <button id="btn-colab-modal" class="btn btn-rail btn-block" type="button">
+            Configurer Colab GPU
+          </button>
+        </div>
+
+        <div class="rail-utils">
+          <button id="btn-theme-toggle" class="btn-icon-text" type="button" title="Basculer entre thème sombre et clair">
+            <svg id="theme-icon-sun" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2V4M12 20V22M4.93 4.93L6.34 6.34M17.66 17.66L19.07 19.07M2 12H4M20 12H22M6.34 17.66L4.93 19.07M19.07 4.93L17.66 6.34" />
+            </svg>
+            <span id="theme-toggle-label">Mode clair</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ── Zone Principale des 4 Espaces de Travail ─────────────────────── -->
+    <main class="main-stage">
+      <!-- ════════════════════════════════════════════════════════════════
+           VUE 1 : VUE D'ENSEMBLE (DASHBOARD OPÉRATIONNEL)
+           ════════════════════════════════════════════════════════════════ -->
+      <section id="view-overview" class="workspace-view active" role="tabpanel">
+        <header class="view-header">
+          <div>
+            <h1 class="view-title">Vue d'ensemble de l'instrument</h1>
+            <p class="view-subtitle">État du GPU distant, ressources de l'espace de travail et historique des campagnes de design.</p>
+          </div>
+          <div class="header-actions">
+            <button id="btn-ov-new-target" class="btn btn-secondary" type="button">Préparer une cible PDB</button>
+            <button id="btn-ov-new-run" class="btn btn-primary" type="button">Lancer un design</button>
+          </div>
+        </header>
+
+        <div class="view-scroll">
+          <!-- Bandeau Télémétrie Matérielle & Ressources -->
+          <div class="overview-grid">
+            <article class="panel panel-hw">
+              <div class="panel-head">
+                <h2 class="panel-title">Runtime de calcul GPU</h2>
+                <span id="ov-hw-badge" class="pill pill-neutral">Déconnecté</span>
               </div>
-              <div class="chip-row">
-                <button class="chip" data-preset-source="1A1L" type="button">1A1L (Zn C2H2)</button>
-                <button class="chip" data-preset-source="2CBA" type="button">2CBA (Zn His3)</button>
+              <div class="hw-hero">
+                <div>
+                  <div id="ov-gpu-name" class="hw-hero-title">Aucun GPU connecté</div>
+                  <div id="ov-gpu-detail" class="hw-hero-sub mono">Connectez un runtime Google Colab (T4, L4, A100) ou basculez en mode Local WSL2.</div>
+                </div>
+                <button id="btn-ov-connect-colab" class="btn btn-secondary btn-sm" type="button">Connecter</button>
+              </div>
+              <div class="hw-metrics-row">
+                <div class="hw-stat">
+                  <span class="stat-label">Mémoire VRAM</span>
+                  <span id="ov-vram-val" class="stat-value mono">-</span>
+                </div>
+                <div class="hw-stat">
+                  <span class="stat-label">Latence pont</span>
+                  <span id="ov-latency-val" class="stat-value mono">-</span>
+                </div>
+                <div class="hw-stat">
+                  <span class="stat-label">Révision code</span>
+                  <span id="ov-commit-val" class="stat-value mono">-</span>
+                </div>
+              </div>
+              <div class="weights-strip" id="ov-weights-strip">
+                <span class="weight-chip" data-weight="rfdiffusion">RFdiffusion AA</span>
+                <span class="weight-chip" data-weight="ligandmpnn">LigandMPNN</span>
+                <span class="weight-chip" data-weight="proteinmpnn">ProteinMPNN</span>
+              </div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">Espace de travail local</h2>
+                <button id="btn-ov-refresh" class="btn btn-ghost btn-sm" type="button">Actualiser</button>
+              </div>
+              <div class="workspace-counts">
+                <div class="count-cell">
+                  <span class="count-num mono" id="ov-count-targets">0</span>
+                  <span class="count-label">Cibles PDB</span>
+                </div>
+                <div class="count-cell">
+                  <span class="count-num mono" id="ov-count-ligands">0</span>
+                  <span class="count-label">Ligands SDF</span>
+                </div>
+                <div class="count-cell">
+                  <span class="count-num mono" id="ov-count-runs">0</span>
+                  <span class="count-label">Campagnes</span>
+                </div>
+                <div class="count-cell">
+                  <span class="count-num mono" id="ov-best-plddt">-</span>
+                  <span class="count-label">Meilleur pLDDT</span>
+                </div>
+              </div>
+              <div class="quick-actions-list">
+                <button class="quick-link" data-jump="builder" type="button">
+                  <div>
+                    <div class="quick-link-title">Extraire un site métallique ou une poche</div>
+                    <div class="quick-link-sub">Téléchargement RCSB PDB / AlphaFold DB + synthèse automatique des contigs</div>
+                  </div>
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M9 18L15 12L9 6" /></svg>
+                </button>
+                <button class="quick-link" data-jump="pipeline" type="button">
+                  <div>
+                    <div class="quick-link-title">Exécuter RFdiffusion → LigandMPNN → Chai-1</div>
+                    <div class="quick-link-sub">Pipeline de novo complet avec pré-filtre biophysique CPU</div>
+                  </div>
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M9 18L15 12L9 6" /></svg>
+                </button>
+              </div>
+            </article>
+          </div>
+
+          <!-- Tableau des Campagnes Récentes -->
+          <section class="panel panel-table">
+            <div class="panel-head">
+              <h2 class="panel-title">Campagnes récentes</h2>
+              <button class="btn btn-ghost btn-sm" data-jump="results" type="button">Voir tout l'explorateur</button>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Identifiant</th>
+                    <th>Origine</th>
+                    <th class="num">Séquences</th>
+                    <th class="num">Validés 3D</th>
+                    <th class="num">PASS strict</th>
+                    <th class="num">Max pLDDT</th>
+                    <th class="num">Score max</th>
+                    <th class="action-col">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="ov-runs-tbody">
+                  <tr>
+                    <td colspan="8" class="empty-cell">Chargement de l'historique...</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <!-- ════════════════════════════════════════════════════════════════
+           VUE 2 : PRÉPARATION DE CIBLE PDB
+           ════════════════════════════════════════════════════════════════ -->
+      <section id="view-builder" class="workspace-view" role="tabpanel">
+        <header class="view-header">
+          <div>
+            <h1 class="view-title">Préparation de cible PDB</h1>
+            <p class="view-subtitle">Extrayez un motif catalytique, un site métallique ou un domaine protéique et générez les contigs RFdiffusion sans tension.</p>
+          </div>
+          <div class="header-actions">
+            <span id="inspect-summary-badge" class="pill pill-neutral">Aucune structure analysée</span>
+          </div>
+        </header>
+
+        <div class="split-pane split-builder">
+          <div class="pane-form">
+            <div class="form-section">
+              <h2 class="section-label">Source structurale</h2>
+              <div class="field">
+                <label for="pdb-source-input">Code PDB (RCSB), UniProt (AlphaFold) ou fichier local</label>
+                <div class="input-group">
+                  <input id="pdb-source-input" class="input mono" type="text" value="1A1L" placeholder="ex: 1A1L, 2CBA, P00918" />
+                  <button id="btn-inspect-pdb" class="btn btn-primary" type="button">Inspecter</button>
+                </div>
+              </div>
+              <div class="preset-bar">
+                <button class="chip" data-preset-source="1A1L" type="button">1A1L · Zn C2H2</button>
+                <button class="chip" data-preset-source="2CBA" type="button">2CBA · Zn His3</button>
                 <button class="chip" data-preset-source="inputs/targets/zn2+_site.pdb" type="button">zn2+_site.pdb</button>
-                <label class="chip" style="cursor:pointer;">
+                <label class="chip chip-upload">
                   Importer .pdb/.cif
                   <input id="upload-target-file" type="file" accept=".pdb,.cif,.mmcif" hidden />
                 </label>
               </div>
             </div>
-          </div>
 
-          <!-- 2. Mode d'Extraction & Entités Détectées -->
-          <div class="section-block">
-            <div class="section-header">
-              <h2 class="section-title">02 · Mode d'Extraction Cible</h2>
-              <span id="inspect-summary-badge" class="badge badge-neutral">En attente</span>
-            </div>
+            <div class="form-section">
+              <h2 class="section-label">Mode d'extraction</h2>
+              <div class="segmented" id="builder-mode-cards" role="radiogroup" aria-label="Mode d'extraction">
+                <button class="seg-btn active" data-mode="metal_site" type="button">Site Métallique</button>
+                <button class="seg-btn" data-mode="ligand_pocket" type="button">Poche Ligand</button>
+                <button class="seg-btn" data-mode="protein_binder" type="button">Domaine Cible</button>
+              </div>
 
-            <div class="mode-cards" id="builder-mode-cards">
-              <button class="mode-card active" data-mode="metal_site" type="button">
-                <div class="mode-card-title">Site Métallique</div>
-                <div class="mode-card-sub">Sphère 3D + LINK/CONECT</div>
-              </button>
-              <button class="mode-card" data-mode="ligand_pocket" type="button">
-                <div class="mode-card-title">Poche Ligand</div>
-                <div class="mode-card-sub">Ligand lié + résidus clés</div>
-              </button>
-              <button class="mode-card" data-mode="protein_binder" type="button">
-                <div class="mode-card-title">Domaine Cible</div>
-                <div class="mode-card-sub">Épitope / Binder PPI</div>
-              </button>
-            </div>
+              <div id="builder-entities-container" class="field">
+                <label>Entités cristallographiques détectées</label>
+                <div id="builder-entity-list" class="entity-list">
+                  <div class="empty-inline">Inspectez une structure pour sélectionner le métal, le ligand ou la chaîne.</div>
+                </div>
+              </div>
 
-            <div id="builder-entities-container" class="field">
-              <label>Entités cristallographiques détectées</label>
-              <div id="builder-entity-list" class="entity-list">
-                <div style="color:var(--text-muted);font-size:12px;padding:6px 2px;">
-                  Cliquez sur « Inspecter » pour analyser les chaînes, métaux et ligands.
+              <div id="protein-binder-fields" hidden>
+                <div class="grid-2">
+                  <div class="field">
+                    <label for="binder-chain-input">Chaîne cible</label>
+                    <input id="binder-chain-input" class="input mono" type="text" value="A" />
+                  </div>
+                  <div class="field">
+                    <label for="binder-range-input">Plage de résidus</label>
+                    <input id="binder-range-input" class="input mono" type="text" placeholder="ex: 1-120" />
+                  </div>
                 </div>
               </div>
             </div>
 
-            <div id="protein-binder-fields" style="display:none; margin-top:10px;">
-              <div class="field-grid">
+            <div class="form-section">
+              <h2 class="section-label">Rapporteur allostérique &amp; sortie</h2>
+              <div id="reporter-fields">
                 <div class="field">
-                  <label for="binder-chain-input">Chaîne cible</label>
-                  <input id="binder-chain-input" class="input mono" type="text" value="A" />
+                  <label for="reporter-ligand-input">Fluorophore ou cofacteur co-embarqué (optionnel)</label>
+                  <div class="input-group">
+                    <input id="reporter-ligand-input" class="input mono" type="text" value="inputs/ligands/DFHBI-1T.sdf" placeholder="Nom PubChem, CID ou .sdf" />
+                    <button id="btn-fetch-pubchem" class="btn btn-secondary" type="button" title="Télécharger le conformère 3D depuis PubChem">PubChem 3D</button>
+                  </div>
                 </div>
-                <div class="field">
-                  <label for="binder-range-input">Plage résidus (opt.)</label>
-                  <input id="binder-range-input" class="input mono" type="text" placeholder="ex: 1-120" />
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- 3. Co-positionnement Rapporteur / Fluorophore & Contigs -->
-          <div class="section-block">
-            <div class="section-header">
-              <h2 class="section-title">03 · Ligand Rapporteur &amp; Synthèse Contigs</h2>
-              <span class="section-hint">PubChem 3D / SDF</span>
-            </div>
-
-            <div id="reporter-fields">
-              <div class="field">
-                <label for="reporter-ligand-input">
-                  <span>Fluorophore / Cofacteur co-embarqué (optionnel)</span>
-                </label>
-                <div class="input-row">
-                  <input id="reporter-ligand-input" class="input mono" type="text" value="inputs/ligands/DFHBI-1T.sdf" placeholder="Nom PubChem (caffeine, ATP), CID ou .sdf" />
-                  <button id="btn-fetch-pubchem" class="btn btn-sm" type="button" title="Télécharger le conformère 3D depuis PubChem">PubChem</button>
+                <div class="grid-2">
+                  <div class="field">
+                    <label for="reporter-dist-input">Distance allostérique (Å)</label>
+                    <input id="reporter-dist-input" class="input mono" type="number" step="0.5" min="5.5" max="15.0" value="8.5" />
+                  </div>
+                  <div class="field">
+                    <label for="builder-out-name">Fichier PDB généré</label>
+                    <input id="builder-out-name" class="input mono" type="text" value="zn2+_1a1l_auto.pdb" />
+                  </div>
                 </div>
               </div>
-              <div class="field-grid">
+
+              <div class="grid-2">
                 <div class="field">
-                  <label for="reporter-dist-input">Distance allostérique (Å)</label>
-                  <input id="reporter-dist-input" class="input mono" type="number" step="0.5" min="5.5" max="15.0" value="8.5" />
+                  <label for="builder-min-len">Longueur min (AA)</label>
+                  <input id="builder-min-len" class="input mono" type="number" min="35" max="400" value="70" />
                 </div>
                 <div class="field">
-                  <label for="builder-out-name">Fichier PDB de sortie</label>
-                  <input id="builder-out-name" class="input mono" type="text" value="zn2+_1a1l_auto.pdb" />
+                  <label for="builder-max-len">Longueur max (AA)</label>
+                  <input id="builder-max-len" class="input mono" type="number" min="40" max="500" value="100" />
                 </div>
               </div>
-            </div>
 
-            <div class="field-grid">
-              <div class="field">
-                <label for="builder-min-len">Longueur min (AA)</label>
-                <input id="builder-min-len" class="input mono" type="number" min="35" max="400" value="70" />
-              </div>
-              <div class="field">
-                <label for="builder-max-len">Longueur max (AA)</label>
-                <input id="builder-max-len" class="input mono" type="number" min="40" max="500" value="100" />
-              </div>
-            </div>
-
-            <div style="display:flex; gap:8px; margin-top:12px;">
               <button id="btn-build-pdb" class="btn btn-primary btn-block" type="button">
-                Générer le PDB Cible &amp; Calculer les Contigs
+                Générer la cible PDB &amp; synthétiser les contigs
               </button>
             </div>
-          </div>
 
-          <!-- 4. Résultat de la Synthèse -->
-          <div id="build-result-card" class="section-block" style="display:none;">
-            <div class="section-header">
-              <h2 class="section-title">04 · Cible Prête pour RFdiffusion</h2>
-              <span class="badge badge-pass">Validé 3D</span>
-            </div>
-            <div class="field">
-              <label>Contigs RFdiffusion synthétisés (avec boucles sans tension)</label>
-              <input id="built-contigs-output" class="input mono" type="text" readonly />
-            </div>
-            <div style="display:flex; gap:8px; margin-top:10px;">
+            <div id="build-result-card" class="result-callout" hidden>
+              <div class="callout-head">
+                <span class="pill pill-pass">Cible prête</span>
+                <span id="built-file-tag" class="mono text-muted"></span>
+              </div>
+              <div class="field">
+                <label for="built-contigs-output">Contigs RFdiffusion synthétisés</label>
+                <input id="built-contigs-output" class="input mono" type="text" readonly />
+              </div>
               <button id="btn-apply-to-pipeline" class="btn btn-primary btn-block" type="button">
-                Utiliser cette cible dans le Pipeline -&gt;
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <!-- Colonne Droite : Visualiseur 3D WebGL + Diagnostic Géométrique -->
-        <div class="pane-right">
-          <div class="viewport-header">
-            <div class="viewport-title">
-              <span>VIEWPORT 3D</span>
-              <span id="builder-viewer-filename" class="badge badge-neutral">Aucune structure chargée</span>
-            </div>
-            <div class="viewport-controls">
-              <select id="builder-style-select" class="input" style="width:auto; padding:4px 8px; font-size:11.5px;">
-                <option value="cartoon_sticks">Ruban + Bâtonnets Actifs</option>
-                <option value="sticks">Tout-Atomes (Sticks)</option>
-                <option value="surface">Surface Moléculaire</option>
-              </select>
-              <button id="btn-builder-reset-cam" class="btn btn-sm" type="button">Centrer</button>
-            </div>
-          </div>
-
-          <div class="mol-stage-wrap">
-            <div id="builder-mol-canvas" class="mol-canvas"></div>
-            <div id="builder-mol-empty" class="viewport-empty">
-              <span>Inspectez un code PDB ou générez une cible pour afficher le complexe 3D.</span>
-            </div>
-            <div class="viewport-legend">
-              <div class="legend-item"><span class="legend-swatch" style="background:#94a3b8;"></span>Squelette</div>
-              <div class="legend-item"><span class="legend-swatch" style="background:#f59e0b;"></span>Motif Coordinant</div>
-              <div class="legend-item"><span class="legend-swatch" style="background:#38bdf8;"></span>Ion Métallique</div>
-              <div class="legend-item"><span class="legend-swatch" style="background:#10b981;"></span>Fluorophore / Ligand</div>
-            </div>
-          </div>
-
-          <div id="builder-diagnostics" class="diagnostics-drawer">
-            <div class="section-header" style="margin-bottom:8px;">
-              <h3 class="section-title">Analyse Géométrique des Écarts Cα–Cα &amp; Coordination</h3>
-              <span id="builder-geom-badge" class="mono" style="font-size:11.5px; color:var(--text-secondary);">—</span>
-            </div>
-            <div id="builder-gap-table-wrap" style="color:var(--text-muted); font-size:12px;">
-              Les distances de liaison métal-donneur et les boucles d'espacement peptidique s'afficheront ici après génération.
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ════════════════════════════════════════════════════════════════════
-         VUE 2 : PIPELINE & CONSOLE D'EXÉCUTION (COLAB GPU / LOCAL)
-         ════════════════════════════════════════════════════════════════════ -->
-    <section id="view-pipeline" class="view-panel">
-      <div class="split-layout split-pipeline">
-        <div class="pane-scroll">
-          <!-- Moteur d'exécution -->
-          <div class="section-block">
-            <div class="section-header">
-              <h2 class="section-title">Moteur d'Exécution</h2>
-              <div class="chip-row" style="margin:0;">
-                <button class="chip" data-cfg-preset="fast" type="button">Criblage Rapide</button>
-                <button class="chip active" data-cfg-preset="balanced" type="button">Équilibré</button>
-                <button class="chip" data-cfg-preset="production" type="button">Production</button>
-              </div>
-            </div>
-
-            <div class="mode-cards" id="exec-mode-cards">
-              <button class="mode-card active" data-exec="colab" type="button">
-                <div class="mode-card-title">Google Colab GPU</div>
-                <div class="mode-card-sub">Tunnel Worker distant</div>
-              </button>
-              <button class="mode-card" data-exec="local_wsl" type="button">
-                <div class="mode-card-title">Local WSL2</div>
-                <div class="mode-card-sub">Env conda optobind-ai</div>
-              </button>
-              <button class="mode-card" data-exec="dry_run" type="button">
-                <div class="mode-card-title">Dry-Run CPU</div>
-                <div class="mode-card-sub">Simulation instantanée</div>
+                Envoyer cette cible vers le Pipeline
               </button>
             </div>
           </div>
 
-          <!-- Entrées & Contigs -->
-          <div class="section-block">
-            <div class="section-header">
-              <h2 class="section-title">Entrées &amp; Topologie Contigs</h2>
-            </div>
-            <div class="field-grid">
-              <div class="field">
-                <label for="cfg-target-select">Cible PDB</label>
-                <select id="cfg-target-select"></select>
+          <div class="pane-viewport">
+            <div class="viewport-bar">
+              <div class="viewport-id">
+                <span class="viewport-label">Structure 3D</span>
+                <span id="builder-viewer-filename" class="pill pill-neutral mono">Aucune structure</span>
               </div>
-              <div class="field">
-                <label for="cfg-ligand-select">Ligand / Fluorophore SDF</label>
-                <select id="cfg-ligand-select"></select>
-              </div>
-            </div>
-            <div class="field">
-              <label for="cfg-contigs">
-                <span>Contigs RFdiffusion</span>
-                <span class="section-hint">"auto" = calcul 3D</span>
-              </label>
-              <input id="cfg-contigs" class="input mono" type="text" value="auto" />
-            </div>
-          </div>
-
-          <!-- Module 1 & Module 2 -->
-          <div class="section-block">
-            <div class="section-header">
-              <h2 class="section-title">01 · RFdiffusion All-Atom &amp; 02 · LigandMPNN</h2>
-            </div>
-            <div class="field-grid-3">
-              <div class="field">
-                <label for="cfg-n-variants">Squelettes</label>
-                <input id="cfg-n-variants" class="input mono" type="number" min="1" max="50" value="2" />
-              </div>
-              <div class="field">
-                <label for="cfg-min-len">Min AA</label>
-                <input id="cfg-min-len" class="input mono" type="number" min="30" max="450" value="70" />
-              </div>
-              <div class="field">
-                <label for="cfg-max-len">Max AA</label>
-                <input id="cfg-max-len" class="input mono" type="number" min="35" max="500" value="100" />
-              </div>
-            </div>
-            <div class="field-grid-3">
-              <div class="field">
-                <label for="cfg-diff-steps">Steps (T)</label>
-                <input id="cfg-diff-steps" class="input mono" type="number" min="15" max="200" value="50" />
-              </div>
-              <div class="field">
-                <label for="cfg-mpnn-model">Modèle séquence</label>
-                <select id="cfg-mpnn-model">
-                  <option value="auto">Auto (Optimal)</option>
-                  <option value="ligandmpnn">LigandMPNN</option>
-                  <option value="proteinmpnn">ProteinMPNN</option>
+              <div class="viewport-actions">
+                <select id="builder-style-select" class="select-compact" aria-label="Style de rendu 3D">
+                  <option value="cartoon_sticks">Ruban + Site actif</option>
+                  <option value="sticks">Tout-atomes (Sticks)</option>
+                  <option value="surface">Surface moléculaire</option>
                 </select>
-              </div>
-              <div class="field">
-                <label for="cfg-seqs-per-scaf">Séqs / Scaf.</label>
-                <input id="cfg-seqs-per-scaf" class="input mono" type="number" min="1" max="64" value="8" />
+                <button id="btn-builder-reset-cam" class="btn btn-secondary btn-sm" type="button">Centrer</button>
               </div>
             </div>
-            <div class="field-grid-3">
-              <div class="field">
-                <label for="cfg-temp">Température</label>
-                <input id="cfg-temp" class="input mono" type="number" step="0.05" min="0.05" max="1.0" value="0.10" />
-              </div>
-              <div class="field">
-                <label for="cfg-ph">pH Cible</label>
-                <input id="cfg-ph" class="input mono" type="number" step="0.1" min="4.0" max="10.0" value="7.4" />
-              </div>
-              <div class="field">
-                <label for="cfg-seed">Graine (Seed)</label>
-                <input id="cfg-seed" class="input mono" type="number" value="42" />
-              </div>
-            </div>
-          </div>
 
-          <!-- Pré-filtre CPU & Validation Chai-1 -->
-          <div class="section-block">
-            <div class="section-header">
-              <h2 class="section-title">03 · Smart Pre-Filter &amp; Validation Chai-1</h2>
-            </div>
-            <div class="field-grid-3">
-              <div class="field">
-                <label for="cfg-topk">Quota Top-K</label>
-                <input id="cfg-topk" class="input mono" type="number" min="0" max="32" value="3" />
+            <div class="mol-stage">
+              <div id="builder-mol-canvas" class="mol-canvas"></div>
+              <div id="builder-mol-empty" class="mol-empty">
+                <p>Inspectez un code PDB ou générez une cible pour visualiser le complexe 3D.</p>
               </div>
-              <div class="field">
-                <label for="cfg-recycles">Recycles Chai-1</label>
-                <input id="cfg-recycles" class="input mono" type="number" min="1" max="10" value="3" />
-              </div>
-              <div class="field">
-                <label for="cfg-samples">Diffn Samples</label>
-                <input id="cfg-samples" class="input mono" type="number" min="1" max="5" value="3" />
+              <div class="mol-legend" aria-label="Légende couleurs 3D">
+                <span class="legend-tag"><i style="background:#7c90a6"></i>Squelette</span>
+                <span class="legend-tag"><i style="background:#f0a830"></i>Motif coordinant</span>
+                <span class="legend-tag"><i style="background:#18b7c9"></i>Ion métallique</span>
+                <span class="legend-tag"><i style="background:#1ec98a"></i>Ligand / Fluorophore</span>
               </div>
             </div>
-            <div class="field-grid-3">
-              <div class="field">
-                <label for="cfg-plddt-thresh">Seuil pLDDT</label>
-                <input id="cfg-plddt-thresh" class="input mono" type="number" step="1" min="50" max="99" value="85" />
-              </div>
-              <div class="field">
-                <label for="cfg-rmsd-thresh">RMSD Global (Å)</label>
-                <input id="cfg-rmsd-thresh" class="input mono" type="number" step="0.1" value="2.0" />
-              </div>
-              <div class="field">
-                <label for="cfg-mrmsd-thresh">RMSD Motif (Å)</label>
-                <input id="cfg-mrmsd-thresh" class="input mono" type="number" step="0.1" value="1.5" />
-              </div>
-            </div>
-          </div>
 
-          <!-- Boutons d'Action -->
-          <div style="display:flex; gap:8px;">
-            <button id="btn-start-job" class="btn btn-primary btn-block" type="button">
-              Lancer l'Exécution du Pipeline
-            </button>
-            <button id="btn-cancel-job" class="btn btn-danger" type="button" style="display:none;">
-              Interrompre
-            </button>
+            <div class="geometry-panel">
+              <div class="geometry-head">
+                <h3>Géométrie Cα–Cα &amp; sphère de coordination</h3>
+                <span id="builder-geom-badge" class="mono text-secondary">-</span>
+              </div>
+              <div id="builder-gap-table-wrap" class="geometry-body">
+                <span class="text-muted">Les distances métal-donneur et les boucles peptidiques calculées apparaîtront ici après génération.</span>
+              </div>
+            </div>
           </div>
         </div>
+      </section>
 
-        <!-- Colonne Droite : Télémétrie 5 Étapes & Console Temps Réel -->
-        <div class="pane-right">
-          <div class="telemetry-bar">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-              <div style="display:flex; align-items:center; gap:10px;">
-                <span id="job-status-badge" class="badge badge-neutral">PRET</span>
-                <span id="job-id-label" class="mono" style="font-size:12px; color:var(--text-secondary);">Aucun job actif</span>
+      <!-- ════════════════════════════════════════════════════════════════
+           VUE 3 : EXÉCUTION PIPELINE & TÉLÉMÉTRIE TEMPS RÉEL
+           ════════════════════════════════════════════════════════════════ -->
+      <section id="view-pipeline" class="workspace-view" role="tabpanel">
+        <header class="view-header">
+          <div>
+            <h1 class="view-title">Exécution du pipeline</h1>
+            <p class="view-subtitle">Configurez le profil de calcul, lancez l'inférence sur votre GPU Colab et suivez chaque étape en direct.</p>
+          </div>
+          <div class="header-actions">
+            <span id="job-status-badge" class="pill pill-neutral">Prêt</span>
+            <span id="job-elapsed" class="mono elapsed-readout">0.0 s</span>
+          </div>
+        </header>
+
+        <div class="split-pane split-pipeline">
+          <div class="pane-form pane-form-sticky">
+            <div class="form-scroll">
+              <div class="form-section">
+                <h2 class="section-label">Moteur d'exécution</h2>
+                <div class="segmented" id="exec-mode-cards" role="radiogroup" aria-label="Moteur d'exécution">
+                  <button class="seg-btn active" data-exec="colab" type="button">Colab GPU</button>
+                  <button class="seg-btn" data-exec="local_wsl" type="button">Local WSL2</button>
+                  <button class="seg-btn" data-exec="dry_run" type="button">Dry-Run CPU</button>
+                </div>
               </div>
-              <div style="display:flex; align-items:center; gap:12px;">
-                <span id="job-elapsed" class="mono" style="font-size:12px; color:var(--text-muted);">0.0s</span>
-                <button id="btn-open-completed-run" class="btn btn-sm btn-primary" type="button" style="display:none;">
-                  Ouvrir les Résultats 3D -&gt;
+
+              <div class="form-section">
+                <h2 class="section-label">Profil de campagne</h2>
+                <div class="profile-grid" id="cfg-preset-group">
+                  <button class="profile-btn" data-cfg-preset="fast" type="button">
+                    <span class="profile-name">Rapide</span>
+                    <span class="profile-meta mono">2 scaf · 25 steps · 1×</span>
+                  </button>
+                  <button class="profile-btn active" data-cfg-preset="balanced" type="button">
+                    <span class="profile-name">Équilibré</span>
+                    <span class="profile-meta mono">4 scaf · 50 steps · 2×</span>
+                  </button>
+                  <button class="profile-btn" data-cfg-preset="production" type="button">
+                    <span class="profile-name">Production</span>
+                    <span class="profile-meta mono">6 scaf · 100 steps · 3×</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="form-section">
+                <h2 class="section-label">Entrées moléculaires</h2>
+                <div class="field">
+                  <label for="cfg-target-select">Cible structurale (.pdb)</label>
+                  <select id="cfg-target-select" class="input mono"></select>
+                </div>
+                <div class="field">
+                  <label for="cfg-ligand-select">Ligand / Fluorophore (.sdf)</label>
+                  <select id="cfg-ligand-select" class="input mono"></select>
+                </div>
+              </div>
+
+              <div class="form-section">
+                <h2 class="section-label">Volume d'échantillonnage</h2>
+                <div class="grid-2">
+                  <div class="field">
+                    <label for="cfg-n-variants">Squelettes (RFdiffusion)</label>
+                    <input id="cfg-n-variants" class="input mono" type="number" min="1" max="50" value="4" />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-diff-steps">Steps diffusion (T)</label>
+                    <input id="cfg-diff-steps" class="input mono" type="number" min="15" max="200" value="50" />
+                  </div>
+                </div>
+                <div class="grid-2">
+                  <div class="field">
+                    <label for="cfg-seqs-per-scaf">Séquences / squelette</label>
+                    <input id="cfg-seqs-per-scaf" class="input mono" type="number" min="1" max="64" value="8" />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-recycles">Recycles Chai-1</label>
+                    <input id="cfg-recycles" class="input mono" type="number" min="1" max="10" value="3" />
+                  </div>
+                </div>
+              </div>
+
+              <!-- Progressive Disclosure : Paramètres Experts -->
+              <details class="accordion">
+                <summary class="accordion-summary">
+                  <span>Paramètres avancés (Contigs, MPNN, Pré-filtre, Seuils)</span>
+                  <svg class="icon chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M6 9L12 15L18 9" /></svg>
+                </summary>
+                <div class="accordion-body">
+                  <div class="field">
+                    <label for="cfg-contigs">Contigs RFdiffusion <span class="label-hint">("auto" = synthèse 3D)</span></label>
+                    <input id="cfg-contigs" class="input mono" type="text" value="auto" />
+                  </div>
+                  <div class="grid-3">
+                    <div class="field">
+                      <label for="cfg-min-len">Min AA</label>
+                      <input id="cfg-min-len" class="input mono" type="number" min="30" max="450" value="70" />
+                    </div>
+                    <div class="field">
+                      <label for="cfg-max-len">Max AA</label>
+                      <input id="cfg-max-len" class="input mono" type="number" min="35" max="500" value="100" />
+                    </div>
+                    <div class="field">
+                      <label for="cfg-ph">pH</label>
+                      <input id="cfg-ph" class="input mono" type="number" step="0.1" min="4.0" max="10.0" value="7.4" />
+                    </div>
+                  </div>
+                  <div class="grid-3">
+                    <div class="field">
+                      <label for="cfg-mpnn-model">Modèle MPNN</label>
+                      <select id="cfg-mpnn-model" class="input">
+                        <option value="auto">Auto</option>
+                        <option value="ligandmpnn">LigandMPNN</option>
+                        <option value="proteinmpnn">ProteinMPNN</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="cfg-omit-aa">Omettre AA</label>
+                      <input id="cfg-omit-aa" class="input mono" type="text" value="C" placeholder="C" />
+                    </div>
+                    <div class="field">
+                      <label for="cfg-temp">Temp.</label>
+                      <input id="cfg-temp" class="input mono" type="number" step="0.05" min="0.05" max="1.0" value="0.10" />
+                    </div>
+                  </div>
+                  <div class="grid-3">
+                    <div class="field">
+                      <label for="cfg-topk">Quota Top-K</label>
+                      <input id="cfg-topk" class="input mono" type="number" min="0" max="32" value="3" />
+                    </div>
+                    <div class="field">
+                      <label for="cfg-max-liab">Max liabilities</label>
+                      <input id="cfg-max-liab" class="input mono" type="number" min="0" max="10" value="1" />
+                    </div>
+                    <div class="field">
+                      <label for="cfg-samples">Samples Chai</label>
+                      <input id="cfg-samples" class="input mono" type="number" min="1" max="5" value="2" />
+                    </div>
+                  </div>
+                  <div class="grid-3">
+                    <div class="field">
+                      <label for="cfg-plddt-thresh">Seuil pLDDT</label>
+                      <input id="cfg-plddt-thresh" class="input mono" type="number" min="50" max="99" value="85" />
+                    </div>
+                    <div class="field">
+                      <label for="cfg-rmsd-thresh">RMSD (Å)</label>
+                      <input id="cfg-rmsd-thresh" class="input mono" type="number" step="0.1" value="2.0" />
+                    </div>
+                    <div class="field">
+                      <label for="cfg-mrmsd-thresh">mRMSD (Å)</label>
+                      <input id="cfg-mrmsd-thresh" class="input mono" type="number" step="0.1" value="1.5" />
+                    </div>
+                  </div>
+                  <div class="grid-2">
+                    <div class="field">
+                      <label for="cfg-seed">Graine (Seed)</label>
+                      <input id="cfg-seed" class="input mono" type="number" value="42" />
+                    </div>
+                    <div class="field field-toggle">
+                      <label class="toggle-row">
+                        <input id="cfg-use-esm" type="checkbox" checked />
+                        <span>Embeddings ESM-2 (Chai-1)</span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              </details>
+            </div>
+
+            <div class="form-footer">
+              <button id="btn-start-job" class="btn btn-primary btn-block" type="button">
+                Lancer le pipeline
+              </button>
+              <button id="btn-cancel-job" class="btn btn-danger" type="button" hidden>
+                Arrêter
+              </button>
+            </div>
+          </div>
+
+          <!-- Colonne Droite : Signature Move (Signal Track 5 Étapes) + Console -->
+          <div class="pane-telemetry">
+            <div class="signal-card">
+              <div class="signal-head">
+                <div>
+                  <div id="job-id-label" class="signal-run-id mono">Aucune exécution active</div>
+                  <div id="job-stage-desc" class="signal-stage-sub">Sélectionnez une cible à gauche puis lancez la campagne.</div>
+                </div>
+                <button id="btn-open-completed-run" class="btn btn-primary btn-sm" type="button" hidden>
+                  Ouvrir les résultats
                 </button>
               </div>
-            </div>
 
-            <div class="stepper" id="pipeline-stepper">
-              <div class="step-node" data-stage="scaffolding">
-                <span class="step-index">01</span>
-                <span class="step-label">RFdiffusion</span>
+              <!-- Signature Move : Conduit 5 étapes -->
+              <ol class="signal-track" id="pipeline-stepper" aria-label="Progression du pipeline">
+                <li class="signal-node" data-stage="scaffolding">
+                  <span class="node-ring"></span>
+                  <span class="node-name">RFdiffusion</span>
+                  <span class="node-sub">Squelettes 3D</span>
+                </li>
+                <li class="signal-node" data-stage="sequencing">
+                  <span class="node-ring"></span>
+                  <span class="node-name">LigandMPNN</span>
+                  <span class="node-sub">Séquences</span>
+                </li>
+                <li class="signal-node" data-stage="prefilter">
+                  <span class="node-ring"></span>
+                  <span class="node-name">Pre-Filter</span>
+                  <span class="node-sub">Criblage CPU</span>
+                </li>
+                <li class="signal-node" data-stage="validation">
+                  <span class="node-ring"></span>
+                  <span class="node-name">Chai-1 3D</span>
+                  <span class="node-sub">Repliement</span>
+                </li>
+                <li class="signal-node" data-stage="reporting">
+                  <span class="node-ring"></span>
+                  <span class="node-name">Rapport</span>
+                  <span class="node-sub">Synthèse</span>
+                </li>
+              </ol>
+
+              <div class="signal-progress-bar">
+                <div id="job-progress-fill" class="signal-progress-fill"></div>
               </div>
-              <div class="step-node" data-stage="sequencing">
-                <span class="step-index">02</span>
-                <span class="step-label">LigandMPNN</span>
-              </div>
-              <div class="step-node" data-stage="prefilter">
-                <span class="step-index">03</span>
-                <span class="step-label">Pre-Filter</span>
-              </div>
-              <div class="step-node" data-stage="validation">
-                <span class="step-index">04</span>
-                <span class="step-label">Chai-1 3D</span>
-              </div>
-              <div class="step-node" data-stage="reporting">
-                <span class="step-index">05</span>
-                <span class="step-label">Rapport</span>
-              </div>
             </div>
 
-            <div class="progress-track">
-              <div id="job-progress-fill" class="progress-fill"></div>
-            </div>
-          </div>
-
-          <div class="terminal-wrap">
-            <div class="terminal-toolbar">
-              <span>FLUX JOURNAL D'EXÉCUTION (STDOUT / COLAB STREAM)</span>
-              <button id="btn-clear-logs" class="btn btn-sm" type="button" style="padding:2px 7px;">Effacer</button>
-            </div>
-            <div id="job-terminal" class="terminal-output">En attente de lancement. Configurez les paramètres à gauche puis cliquez sur « Lancer l'Exécution du Pipeline ».</div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ════════════════════════════════════════════════════════════════════
-         VUE 3 : EXPLORATEUR DE STRUCTURES 3D, MÉTRIQUES & SYNTHÈSE ADN
-         ════════════════════════════════════════════════════════════════════ -->
-    <section id="view-results" class="view-panel">
-      <div class="split-layout split-results">
-        <!-- Barre supérieure des résultats -->
-        <div class="results-topbar">
-          <div class="results-controls">
-            <select id="runs-select" class="mono" style="width:290px;"></select>
-            <button id="btn-refresh-runs" class="btn btn-sm" type="button">Actualiser</button>
-            <div class="chip-row" style="margin:0 0 0 6px;" id="results-filter-chips">
-              <button class="chip active" data-filter="all" type="button">Tous</button>
-              <button class="chip" data-filter="validated" type="button">Validés 3D</button>
-              <button class="chip" data-filter="passed" type="button">PASS strict</button>
-            </div>
-            <input id="results-search" class="input mono" type="text" placeholder="Filtrer variant..." style="width:150px; padding:4px 8px;" />
-          </div>
-
-          <div class="kpi-strip">
-            <div class="kpi-item">
-              <span class="kpi-label">Origine</span>
-              <span id="kpi-origin" class="kpi-val">—</span>
-            </div>
-            <div class="kpi-item">
-              <span class="kpi-label">Séquences</span>
-              <span id="kpi-total" class="kpi-val">0</span>
-            </div>
-            <div class="kpi-item">
-              <span class="kpi-label">PASS / Validés</span>
-              <span id="kpi-passed" class="kpi-val">0 / 0</span>
-            </div>
-            <div class="kpi-item">
-              <span class="kpi-label">Max pLDDT</span>
-              <span id="kpi-plddt" class="kpi-val">—</span>
-            </div>
-            <div class="kpi-item">
-              <span class="kpi-label">Score Max</span>
-              <span id="kpi-score" class="kpi-val">—</span>
-            </div>
-            <div style="display:flex; gap:6px; margin-left:6px;">
-              <button id="btn-dl-xlsx" class="btn btn-sm" type="button">Excel .xlsx</button>
-              <button id="btn-dl-csv" class="btn btn-sm" type="button">CSV</button>
-              <button id="btn-dl-zip" class="btn btn-sm" type="button">Archive .zip</button>
-            </div>
-          </div>
-        </div>
-
-        <!-- Corps : Tableau Scientifique + Inspecteur 3D & ADN -->
-        <div class="results-body-grid">
-          <div class="table-pane">
-            <table class="data-table" id="variants-table">
-              <thead>
-                <tr>
-                  <th data-sort="variant_name">Variant</th>
-                  <th data-sort="passed">Statut</th>
-                  <th data-sort="composite_score">Score</th>
-                  <th data-sort="plddt_mean">pLDDT</th>
-                  <th data-sort="plddt_pocket">Poche</th>
-                  <th data-sort="iptm">ipTM</th>
-                  <th data-sort="motif_rmsd_angstrom">mRMSD</th>
-                  <th data-sort="rmsd_angstrom">RMSD</th>
-                  <th data-sort="delta_sasa">ΔSASA</th>
-                  <th data-sort="hydrophobic_sasa_pct">%Hydro</th>
-                  <th data-sort="n_interface_hbonds">H-Bonds</th>
-                  <th data-sort="ramachandran_outliers_pct">Rama</th>
-                  <th data-sort="n_steric_clashes">Clashes</th>
-                  <th data-sort="solubility_score">Solub</th>
-                </tr>
-              </thead>
-              <tbody id="variants-tbody"></tbody>
-            </table>
-          </div>
-
-          <div class="inspector-pane">
-            <!-- Visualiseur 3D du Candidat Sélectionné -->
-            <div style="display:flex; flex-direction:column; height:100%; overflow:hidden;">
-              <div class="viewport-header">
-                <div class="viewport-title">
-                  <span id="insp-variant-title">Sélectionnez un candidat</span>
-                  <span id="insp-coord-badge" class="badge badge-neutral" style="display:none;"></span>
+            <div class="console-panel">
+              <div class="console-bar">
+                <span class="console-title">Journal d'exécution</span>
+                <div class="console-tools">
+                  <input id="log-search-input" class="input-compact mono" type="search" placeholder="Filtrer les logs..." aria-label="Filtrer les logs" />
+                  <button id="btn-copy-logs" class="btn btn-ghost btn-sm" type="button">Copier</button>
+                  <button id="btn-clear-logs" class="btn btn-ghost btn-sm" type="button">Effacer</button>
                 </div>
-                <div class="viewport-controls">
-                  <select id="insp-struct-kind" class="input" style="width:auto; padding:3px 6px; font-size:11px;">
-                    <option value="predicted">Chai-1 3D</option>
-                    <option value="scaffold">Squelette</option>
+              </div>
+              <div id="job-terminal" class="console-output mono" role="log" aria-live="polite">En attente de lancement. Configurez votre campagne à gauche puis cliquez sur « Lancer le pipeline ».</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ════════════════════════════════════════════════════════════════
+           VUE 4 : ANALYSE & RÉSULTATS (WORKBENCH MASTER-DETAIL)
+           ════════════════════════════════════════════════════════════════ -->
+      <section id="view-results" class="workspace-view" role="tabpanel">
+        <header class="view-header view-header-results">
+          <div class="results-selector-row">
+            <h1 class="view-title">Analyse des résultats</h1>
+            <select id="runs-select" class="select-run mono" aria-label="Sélectionner une campagne"></select>
+            <button id="btn-refresh-runs" class="btn btn-ghost btn-sm" type="button" title="Rafraîchir la liste">Actualiser</button>
+          </div>
+          <div class="header-actions">
+            <button id="btn-dl-xlsx" class="btn btn-secondary btn-sm" type="button">Excel .xlsx</button>
+            <button id="btn-dl-csv" class="btn btn-secondary btn-sm" type="button">CSV</button>
+            <button id="btn-dl-zip" class="btn btn-secondary btn-sm" type="button">Archive .zip</button>
+          </div>
+        </header>
+
+        <!-- Bandeau KPI Synthétique -->
+        <div class="kpi-bar">
+          <div class="kpi-cell">
+            <span class="kpi-name">Origine</span>
+            <span id="kpi-origin" class="kpi-num">-</span>
+          </div>
+          <div class="kpi-cell">
+            <span class="kpi-name">Séquences</span>
+            <span id="kpi-total" class="kpi-num mono">0</span>
+          </div>
+          <div class="kpi-cell">
+            <span class="kpi-name">PASS / Validés 3D</span>
+            <span id="kpi-passed" class="kpi-num mono">0 / 0</span>
+          </div>
+          <div class="kpi-cell">
+            <span class="kpi-name">Meilleur pLDDT</span>
+            <span id="kpi-plddt" class="kpi-num mono">-</span>
+          </div>
+          <div class="kpi-cell">
+            <span class="kpi-name">Meilleur mRMSD</span>
+            <span id="kpi-mrmsd" class="kpi-num mono">-</span>
+          </div>
+          <div class="kpi-cell">
+            <span class="kpi-name">Score max</span>
+            <span id="kpi-score" class="kpi-num mono">-</span>
+          </div>
+        </div>
+
+        <div class="split-pane split-results">
+          <!-- Colonne Gauche : Tableau Scientifique Épuré -->
+          <div class="pane-table">
+            <div class="table-toolbar">
+              <div class="filter-pills" id="results-filter-chips">
+                <button class="chip active" data-filter="all" type="button">Tous</button>
+                <button class="chip" data-filter="validated" type="button">Validés 3D</button>
+                <button class="chip" data-filter="passed" type="button">PASS strict</button>
+              </div>
+              <input id="results-search" class="input-compact mono" type="search" placeholder="Filtrer variant..." aria-label="Rechercher un variant" />
+            </div>
+
+            <div class="table-scroll">
+              <table class="data-table sortable" id="variants-table">
+                <thead>
+                  <tr>
+                    <th data-sort="variant_name">Variant</th>
+                    <th data-sort="passed">Statut</th>
+                    <th data-sort="composite_score" class="num">Score</th>
+                    <th data-sort="plddt_mean" class="num">pLDDT</th>
+                    <th data-sort="iptm" class="num">ipTM</th>
+                    <th data-sort="motif_rmsd_angstrom" class="num">mRMSD</th>
+                    <th data-sort="rmsd_angstrom" class="num">RMSD</th>
+                    <th data-sort="n_metal_coord" class="num">Zn²⁺</th>
+                    <th data-sort="ligand_burial_pct" class="num">Ligand</th>
+                  </tr>
+                </thead>
+                <tbody id="variants-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Colonne Droite : Inspecteur Moléculaire à 3 Sous-onglets -->
+          <aside class="pane-inspector" aria-label="Inspecteur du variant sélectionné">
+            <div class="inspector-head">
+              <div class="inspector-title-group">
+                <h2 id="insp-variant-title" class="inspector-title mono">Sélectionnez un candidat</h2>
+                <div class="inspector-badges">
+                  <span id="insp-status-badge" class="pill pill-neutral" hidden></span>
+                  <span id="insp-coord-badge" class="pill pill-accent" hidden></span>
+                </div>
+              </div>
+              <div class="subtabs" role="tablist">
+                <button class="subtab active" data-subtab="3d" role="tab" aria-selected="true" type="button">Vue 3D</button>
+                <button class="subtab" data-subtab="biophysics" role="tab" aria-selected="false" type="button">Biophysique</button>
+                <button class="subtab" data-subtab="dna" role="tab" aria-selected="false" type="button">Synthèse ADN</button>
+              </div>
+            </div>
+
+            <div id="insp-rejection-banner" class="alert-banner" hidden></div>
+
+            <!-- Sous-onglet 1 : Vue 3D spacieuse -->
+            <div id="subtab-3d" class="subtab-panel active">
+              <div class="viewport-bar viewport-bar-compact">
+                <div class="viewport-actions">
+                  <select id="insp-struct-kind" class="select-compact" aria-label="Type de structure">
+                    <option value="predicted">Chai-1 (3D)</option>
+                    <option value="scaffold">Squelette RF</option>
                   </select>
-                  <select id="insp-color-mode" class="input" style="width:auto; padding:3px 6px; font-size:11px;">
+                  <select id="insp-color-mode" class="select-compact" aria-label="Coloration 3D">
                     <option value="plddt">pLDDT</option>
-                    <option value="spectrum">Spectre</option>
+                    <option value="spectrum">Spectre N→C</option>
                     <option value="chain">Chaîne</option>
                   </select>
-                  <button id="btn-insp-surface" class="btn btn-sm" type="button">Surface</button>
+                </div>
+                <div class="viewport-actions">
+                  <button id="btn-insp-surface" class="btn btn-secondary btn-sm" type="button">Surface</button>
+                  <button id="btn-insp-reset" class="btn btn-ghost btn-sm" type="button">Centrer</button>
                 </div>
               </div>
-              <div class="mol-stage-wrap">
+
+              <div class="mol-stage mol-stage-tall">
                 <div id="insp-mol-canvas" class="mol-canvas"></div>
-                <div id="insp-mol-empty" class="viewport-empty">
-                  <span>Cliquez sur une ligne du tableau pour inspecter sa structure 3D.</span>
+                <div id="insp-mol-empty" class="mol-empty">
+                  <p>Cliquez sur un variant validé pour afficher son complexe 3D interactif.</p>
                 </div>
+                <div class="mol-legend">
+                  <span class="legend-tag"><i style="background:#3b82f6"></i>pLDDT &ge; 90</span>
+                  <span class="legend-tag"><i style="background:#18b7c9"></i>70–90 / Zn²⁺</span>
+                  <span class="legend-tag"><i style="background:#f0a830"></i>50–70</span>
+                  <span class="legend-tag"><i style="background:#1ec98a"></i>DFHBI-1T</span>
+                </div>
+              </div>
+
+              <div class="insp-quick-strip" id="insp-quick-strip"></div>
+            </div>
+
+            <!-- Sous-onglet 2 : Jauges Biophysiques & Séquence -->
+            <div id="subtab-biophysics" class="subtab-panel subtab-scroll">
+              <div class="gauges-list" id="insp-gauges-list"></div>
+
+              <div class="bio-section">
+                <div class="bio-section-head">
+                  <h3>Structure secondaire</h3>
+                  <span id="insp-ss-summary" class="mono text-secondary">-</span>
+                </div>
+                <div class="ss-bar" id="insp-ss-bar"></div>
+              </div>
+
+              <div class="bio-section">
+                <h3>Spécifications physico-chimiques</h3>
+                <dl class="spec-grid" id="insp-spec-grid"></dl>
+              </div>
+
+              <div class="bio-section">
+                <div class="bio-section-head">
+                  <h3>Séquence primaire (AA)</h3>
+                  <button id="btn-copy-prot-seq" class="btn btn-secondary btn-sm" type="button">Copier AA</button>
+                </div>
+                <div id="insp-prot-seq" class="seq-box mono">-</div>
               </div>
             </div>
 
-            <!-- Détails Biophysiques + Séquence + Optimisation ADN -->
-            <div class="inspector-details">
-              <div id="insp-rejection-banner" style="display:none; margin-bottom:10px; padding:7px 10px; border:1px solid rgba(239,68,68,0.35); background:var(--crimson-dim); color:#fca5a5; border-radius:4px; font-size:11.5px;"></div>
-
-              <div class="metrics-grid" id="insp-metrics-grid"></div>
-
-              <div class="section-header" style="margin-bottom:6px;">
-                <h3 class="section-title">Séquence Protéique Primaire</h3>
-                <button id="btn-copy-prot-seq" class="btn btn-sm" type="button">Copier AA</button>
-              </div>
-              <div id="insp-prot-seq" class="seq-box" style="margin-bottom:14px;">—</div>
-
-              <!-- Module Export ADN Synthétique (Twist / IDT) -->
-              <div class="section-block" style="margin-bottom:0;">
-                <div class="section-header">
-                  <h3 class="section-title">Préparation de Gène Synthétique (Twist / IDT)</h3>
-                  <span class="section-hint">Sans BsaI / BbsI / EcoRI</span>
+            <!-- Sous-onglet 3 : Synthèse ADN (Twist / IDT) -->
+            <div id="subtab-dna" class="subtab-panel subtab-scroll">
+              <div class="bio-section">
+                <h3>Optimisation de codons (Twist / IDT)</h3>
+                <p class="section-desc">Optimisation CAI pour l'hôte choisi avec élimination automatique des sites de restriction Golden Gate / clonage (BsaI, BbsI, EcoRI).</p>
+                <div class="grid-2">
+                  <div class="field">
+                    <label for="dna-host-select">Organisme hôte</label>
+                    <select id="dna-host-select" class="input">
+                      <option value="ecoli">E. coli BL21(DE3)</option>
+                      <option value="human">Homo sapiens (HEK293)</option>
+                    </select>
+                  </div>
+                  <div class="field field-toggle">
+                    <label class="toggle-row">
+                      <input id="dna-his-tag" type="checkbox" checked />
+                      <span>Étiquette His6-TEV N-ter</span>
+                    </label>
+                  </div>
                 </div>
-                <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
-                  <select id="dna-host-select" class="input" style="width:auto; padding:5px 8px;">
-                    <option value="ecoli">E. coli BL21(DE3)</option>
-                    <option value="human">Homo sapiens (HEK293)</option>
-                  </select>
-                  <label class="checkbox-row">
-                    <input id="dna-his-tag" type="checkbox" checked />
-                    His6-TEV N-ter
-                  </label>
-                  <button id="btn-optimize-dna" class="btn btn-sm btn-primary" type="button">Optimiser les Codons</button>
-                  <button id="btn-download-dna" class="btn btn-sm" type="button" style="display:none;">Télécharger FASTA</button>
+                <div class="btn-row">
+                  <button id="btn-optimize-dna" class="btn btn-primary" type="button">Optimiser les codons</button>
+                  <button id="btn-copy-dna" class="btn btn-secondary" type="button" hidden>Copier ADN</button>
+                  <button id="btn-download-dna" class="btn btn-secondary" type="button" hidden>Télécharger FASTA</button>
                 </div>
-                <div id="dna-output-meta" class="mono" style="font-size:11px; color:var(--text-secondary); margin-bottom:5px; display:none;"></div>
-                <div id="dna-output-box" class="seq-box" style="display:none;"></div>
               </div>
+
+              <div id="dna-output-meta" class="dna-meta mono" hidden></div>
+              <div id="dna-output-box" class="seq-box mono" hidden></div>
             </div>
-          </div>
+          </aside>
         </div>
-      </div>
-    </section>
-  </main>
+      </section>
+    </main>
+  </div>
 
-  <!-- ── Modal Connexion Google Colab GPU ────────────────────────────────── -->
-  <div id="colab-modal" class="modal-backdrop">
-    <div class="modal-card">
-      <div class="modal-header">
-        <h3 class="modal-title">Connexion au Runtime GPU Google Colab</h3>
-        <button id="btn-close-colab-modal" class="btn btn-sm" type="button">Fermer</button>
+  <!-- ── Dialogue Connexion Google Colab GPU ──────────────────────────── -->
+  <div id="colab-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="colab-modal-title">
+    <div class="modal-dialog">
+      <div class="modal-head">
+        <h2 id="colab-modal-title" class="modal-title">Connexion Google Colab GPU</h2>
+        <button id="btn-close-colab-modal" class="btn btn-ghost btn-sm" type="button">Fermer</button>
       </div>
 
-      <div class="steps-guide">
-        <ol>
-          <li>Ouvrez <span class="mono">OptoBind_AI_Colab.ipynb</span> dans Google Colab (GPU T4 / L4 / A100).</li>
-          <li>Exécutez l'installation puis la cellule <strong>Étape 4A (Remote GPU Worker)</strong>.</li>
-          <li>Collez ci-dessous la <span class="mono">Public URL</span> (<span class="mono">https://xxxx.trycloudflare.com</span>).</li>
-        </ol>
-      </div>
+      <ol class="guide-steps">
+        <li>Ouvrez <code class="mono">OptoBind_AI_Colab.ipynb</code> dans Google Colab sur un GPU (T4, L4 ou A100).</li>
+        <li>Exécutez l'installation puis la cellule <strong>Étape 4A (Remote GPU Worker)</strong>.</li>
+        <li>Collez ci-dessous l'adresse <code class="mono">https://xxxx.trycloudflare.com</code> affichée.</li>
+      </ol>
 
       <div class="field">
-        <label for="colab-url-input">URL du Worker Colab (HTTPS Cloudflare ou localhost)</label>
-        <input id="colab-url-input" class="input mono" type="text" placeholder="https://xxxx-xxxx.trycloudflare.com" />
+        <label for="colab-url-input">URL du tunnel Colab</label>
+        <input id="colab-url-input" class="input mono" type="url" placeholder="https://xxxx-xxxx.trycloudflare.com" />
       </div>
       <div class="field">
-        <label for="colab-token-input">Jeton d'accès (optionnel, laisser vide par défaut)</label>
-        <input id="colab-token-input" class="input mono" type="password" placeholder="Optionnel" />
+        <label for="colab-token-input">Jeton d'accès <span class="label-hint">(optionnel)</span></label>
+        <input id="colab-token-input" class="input mono" type="password" placeholder="Laisser vide par défaut" />
       </div>
 
-      <div id="colab-modal-telemetry" style="display:none; margin:12px 0; padding:10px 12px; border:1px solid var(--border); border-radius:4px; background:var(--bg-canvas); font-size:12px;" class="mono"></div>
+      <pre id="colab-modal-telemetry" class="telemetry-box mono" hidden></pre>
 
-      <div style="display:flex; justify-content:space-between; gap:8px; margin-top:14px;">
+      <div class="modal-foot">
         <button id="btn-disconnect-colab" class="btn btn-danger" type="button">Déconnecter</button>
-        <div style="display:flex; gap:8px;">
-          <button id="btn-test-colab" class="btn btn-primary" type="button">Connecter &amp; Vérifier le GPU</button>
-        </div>
+        <button id="btn-test-colab" class="btn btn-primary" type="button">Connecter &amp; tester le GPU</button>
       </div>
     </div>
   </div>
 
-  <div id="toast" class="toast-banner"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/static/mol_views.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>
