@@ -129,6 +129,21 @@
           ev.preventDefault();
         });
 
+        // Molette avant (deltaY < 0) = ZOOM AVANT, molette arrière = DÉZOOM (comme Mol*)
+        canvasEl.addEventListener(
+          "wheel",
+          (ev) => {
+            if (!ctrl.viewer || !ctrl.viewer.scene) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (ctrl.spinning) setSpin(false);
+            const delta = Math.max(-180, Math.min(180, ev.deltaY));
+            const factor = Math.exp(-delta * 0.0014);
+            ctrl.viewer.zoom(factor);
+          },
+          { capture: true, passive: false }
+        );
+
         // Double-clic : retour fluide à la vue complète
         canvasEl.addEventListener("dblclick", () => {
           focusAll();
