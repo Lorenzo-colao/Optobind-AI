@@ -265,14 +265,15 @@ def _patch_se3_pooling() -> None:
 
 
 def _detect_ligand_name(pdb_path: Path, ligand_file: Path) -> str:
-    """Détecte le code résidu du ligand organique en ignorant les ions métalliques."""
-    metals = {"ZN", "MG", "CA", "FE", "CU", "MN", "NA", "K", "CL"}
+    """Détecte le code résidu du ligand organique en ignorant tous les ions métalliques."""
+    from optobind_ai.modules.biophysics import ALL_METAL_SYMBOLS
+    metals = ALL_METAL_SYMBOLS | {"CL", "BR", "IOD", "HOH", "WAT", "DOD"}
     if pdb_path.exists():
         try:
             with open(pdb_path, "r", encoding="utf-8", errors="ignore") as f:
                 for line in f:
                     if line.startswith("HETATM"):
-                        res_name = line[17:20].strip()
+                        res_name = line[17:20].strip().upper()
                         if res_name and res_name not in metals:
                             return res_name
         except Exception:

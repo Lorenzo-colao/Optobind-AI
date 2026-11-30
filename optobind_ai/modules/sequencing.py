@@ -81,13 +81,14 @@ def detect_optimal_mpnn_model(
         if p_lig.exists() and p_lig.is_file() and p_lig.stat().st_size > 0:
             has_ligand_file = True
 
+    from optobind_ai.modules.biophysics import ALL_METAL_SYMBOLS, detect_target_metals
     has_hetatm = False
     has_metal = False
-    metals = {"ZN", "FE", "CU", "MG", "MN", "NI", "CO", "CD", "CA", "NA", "K"}
+    metals = ALL_METAL_SYMBOLS
     std_aa = {
         "ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE",
         "LEU", "LYS", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL",
-        "HOH", "WAT", "TIP",
+        "HOH", "WAT", "TIP", "DOD",
     }
 
     pdbs_to_scan = []
@@ -97,16 +98,18 @@ def detect_optimal_mpnn_model(
         pdbs_to_scan.append(Path(scaffold_pdb))
 
     for pdb_path in pdbs_to_scan:
+        if detect_target_metals(pdb_path):
+            has_metal = True
+            has_hetatm = True
         try:
             with open(pdb_path, "r", encoding="utf-8", errors="ignore") as f:
                 for line in f:
                     if line.startswith("HETATM"):
                         res_name = line[17:20].strip().upper()
-                        atom_name = line[12:16].strip().upper()
                         elem = line[76:78].strip().upper() if len(line) >= 78 else ""
                         if res_name not in std_aa:
                             has_hetatm = True
-                        if elem in metals or any(atom_name.startswith(m) for m in metals) or res_name in metals:
+                        if elem in metals or res_name in metals:
                             has_metal = True
                             has_hetatm = True
         except Exception as exc:
@@ -632,45 +635,132 @@ def _resolve_ligandmpnn_weights(model_weights: str, ligand_script: Path, logger:
     return target.resolve()
 
 
+def _extract_ca_coords_by_pos(pdb_path: Path) -> list[tuple[int, Any]]:
+    """Retourne la liste ordonnée ``[(res_seq, np.array([x,y,z])), ...]`` des Cα protéiques."""
+    import numpy as _np
+    out: list[tuple[int, Any]] = []
+    seen: set[tuple[str, int]] = set()
+    with open(pdb_path, "r", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            if line.startswith("ATOM  ") and line[12:16].strip() == "CA":
+                ch = line[21]
+                try:
+                    seq_i = int(line[22:26].strip())
+                    xyz = _np.array([float(line[30:38]), float(line[38:46]), float(line[46:54])], dtype=float)
+                except ValueError:
+                    continue
+                if (ch, seq_i) not in seen:
+                    seen.add((ch, seq_i))
+                    out.append((seq_i, xyz))
+    return out
+
+
 def _prepare_scaffold_for_ligandmpnn(
-    scaffold   : Scaffold,
-    target_pdb : Path | str | None,
-    tmp_dir    : Path,
-    logger     : logging.Logger,
+    scaffold        : Scaffold,
+    target_pdb      : Path | str | None,
+    tmp_dir         : Path,
+    logger          : logging.Logger,
+    fixed_positions : list[int] | None = None,
 ) -> Path:
     """
-    S'assure que le fichier PDB transmis à LigandMPNN contient à la fois
-    les résidus protéiques du scaffold ET les atomes HETATM (ligand/métal).
-    Si le scaffold est dépourvu de HETATM, ceux du target_pdb sont transférés.
+    S'assure que le fichier PDB transmis à LigandMPNN contient à la fois :
+      - le squelette protéique du scaffold,
+      - le ligand organique (DFHBI-1T / LIG),
+      - et tout ion métallique (Ca2+, Zn2+, Mg2+, Fe2+, ...) issu de ``target_pdb``.
+
+    Si RFdiffusion All-Atom a exporté le ligand organique ``LIG`` mais omis l'ion
+    métallique (RFdiffusion AA ne propage qu'un seul ``inference.ligand``), l'ion
+    métallique de ``target_pdb`` est projeté exactement dans le repère 3D du
+    scaffold via superposition Kabsch SVD sur les Cα du motif verrouillé.
     """
+    from optobind_ai.modules.biophysics import detect_target_metals
+
     scaffold_pdb = Path(scaffold.pdb_path)
-    if not scaffold_pdb.exists():
+    if not scaffold_pdb.exists() or target_pdb is None or not Path(target_pdb).exists():
         return scaffold_pdb
 
-    scaffold_has_hetatm = False
+    tgt_path = Path(target_pdb)
+    scaf_metals = detect_target_metals(scaffold_pdb)
+    tgt_metals = detect_target_metals(tgt_path)
+
+    scaffold_has_any_hetatm = False
+    max_serial = 0
     try:
         with open(scaffold_pdb, "r", encoding="utf-8", errors="ignore") as f:
             for line in f:
+                if line.startswith(("ATOM  ", "HETATM")):
+                    try:
+                        max_serial = max(max_serial, int(line[6:11].strip()))
+                    except ValueError:
+                        pass
                 if line.startswith("HETATM"):
-                    scaffold_has_hetatm = True
-                    break
+                    scaffold_has_any_hetatm = True
     except Exception:
         pass
 
-    if scaffold_has_hetatm or target_pdb is None or not Path(target_pdb).exists():
+    need_all_hetatm = not scaffold_has_any_hetatm
+    need_metal_transfer = bool(tgt_metals) and not bool(scaf_metals)
+
+    if not need_all_hetatm and not need_metal_transfer:
         return scaffold_pdb
 
-    hetatm_lines: list[str] = []
-    try:
-        with open(target_pdb, "r", encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                if line.startswith(("HETATM", "LINK", "CONECT")):
-                    hetatm_lines.append(line)
-    except Exception as exc:
-        logger.debug("  [LIGANDMPNN] Impossible d'extraire les HETATM de %s : %s", target_pdb, exc)
-        return scaffold_pdb
+    extra_lines: list[str] = []
+    if need_all_hetatm:
+        try:
+            with open(tgt_path, "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    if line.startswith(("HETATM", "LINK", "CONECT")):
+                        extra_lines.append(line)
+        except Exception as exc:
+            logger.debug("  [LIGANDMPNN] Impossible d'extraire les HETATM de %s : %s", tgt_path, exc)
+            return scaffold_pdb
+    elif need_metal_transfer:
+        # Aligner les coordonnées des métaux de target_pdb dans le repère 3D du scaffold via Kabsch SVD
+        try:
+            import numpy as _np
+            tgt_ca = _extract_ca_coords_by_pos(tgt_path)
+            scaf_ca = _extract_ca_coords_by_pos(scaffold_pdb)
+            scaf_by_pos = {idx: xyz for idx, xyz in scaf_ca}
 
-    if not hetatm_lines:
+            P_list, Q_list = [], []
+            if fixed_positions and len(fixed_positions) == len(tgt_ca) and len(tgt_ca) >= 3:
+                for (_, p_xyz), s_pos in zip(tgt_ca, fixed_positions):
+                    if s_pos in scaf_by_pos:
+                        P_list.append(p_xyz)
+                        Q_list.append(scaf_by_pos[s_pos])
+
+            if len(P_list) >= 3:
+                P = _np.array(P_list, dtype=float)
+                Q = _np.array(Q_list, dtype=float)
+                p_mean = P.mean(axis=0)
+                q_mean = Q.mean(axis=0)
+                H = (P - p_mean).T @ (Q - q_mean)
+                U, _, Vt = _np.linalg.svd(H)
+                d = _np.sign(_np.linalg.det(Vt.T @ U.T))
+                R = Vt.T @ _np.diag([1.0, 1.0, d]) @ U.T
+
+                serial = max_serial
+                for idx_m, m in enumerate(tgt_metals, 1):
+                    serial += 1
+                    m_orig = _np.array(m["pos"], dtype=float)
+                    m_new = (m_orig - p_mean) @ R.T + q_mean
+                    elem = m["element"]
+                    resn = m["res_name"][:3]
+                    atom_field = f"{elem:<2s}  " if len(elem) == 2 else f" {elem:<3s}"
+                    extra_lines.append(
+                        f"HETATM{serial:5d} {atom_field:4s} {resn:>3s} M{100 + idx_m:4d}    "
+                        f"{m_new[0]:8.3f}{m_new[1]:8.3f}{m_new[2]:8.3f}  1.00 20.00          {elem:>2s}\n"
+                    )
+                logger.info(
+                    "  ✓ [LIGANDMPNN] %d ion(s) métallique(s) (%s) projeté(s) dans %s via Kabsch SVD",
+                    len(tgt_metals),
+                    ", ".join(m["label"] for m in tgt_metals),
+                    scaffold.name,
+                )
+        except Exception as exc:
+            logger.debug("  [LIGANDMPNN] Alignement Kabsch métal ignoré : %s", exc)
+
+    if not extra_lines:
         return scaffold_pdb
 
     complex_pdb = tmp_dir / f"{scaffold.name}_complex.pdb"
@@ -680,11 +770,11 @@ def _prepare_scaffold_for_ligandmpnn(
                 if line.startswith("END"):
                     continue
                 out_f.write(line)
-        for h_line in hetatm_lines:
+        for h_line in extra_lines:
             out_f.write(h_line)
         out_f.write("END\n")
 
-    logger.debug("  [LIGANDMPNN] Complexe enrichi généré : %s (+%d lignes HETATM)", complex_pdb.name, len(hetatm_lines))
+    logger.debug("  [LIGANDMPNN] Complexe enrichi généré : %s (+%d lignes HETATM)", complex_pdb.name, len(extra_lines))
     return complex_pdb
 
 
@@ -720,12 +810,12 @@ def _invoke_ligandmpnn_batch(
     stem_by_scaffold: dict[str, str] = {}
 
     for sc in scaffolds:
-        input_pdb = _prepare_scaffold_for_ligandmpnn(sc, target_pdb, batch_dir, logger)
+        f_pos = fixed_by_scaffold.get(sc.name, [])
+        input_pdb = _prepare_scaffold_for_ligandmpnn(sc, target_pdb, batch_dir, logger, fixed_positions=f_pos)
         pdb_key = str(input_pdb.resolve())
         pdb_multi[pdb_key] = ""
         stem_by_scaffold[sc.name] = input_pdb.stem
 
-        f_pos = fixed_by_scaffold.get(sc.name, [])
         if f_pos:
             chain_id = "A"
             try:
@@ -855,7 +945,7 @@ def _invoke_ligandmpnn(
     tmp_dir = output_dir / scaffold.name
     tmp_dir.mkdir(parents=True, exist_ok=True)
 
-    input_pdb = _prepare_scaffold_for_ligandmpnn(scaffold, target_pdb, tmp_dir, logger)
+    input_pdb = _prepare_scaffold_for_ligandmpnn(scaffold, target_pdb, tmp_dir, logger, fixed_positions=fixed_positions)
     runner_script = (Path(__file__).resolve().parent.parent / "utils" / "runner.py").resolve()
 
     batch_size = min(num_seq, 8)

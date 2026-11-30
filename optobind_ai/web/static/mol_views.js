@@ -5,8 +5,17 @@
 (() => {
   "use strict";
 
-  const METALS = ["ZN", "CA", "MG", "FE", "CU", "MN", "NI", "CO", "CD"];
+  const METALS = [
+    "ZN", "CA", "MG", "FE", "FE2", "FE3", "CU", "CU1", "MN", "NI", "CO", "CD",
+    "NA", "K", "HG", "PT", "AU", "MO", "SR", "BA", "LA", "GD", "EU", "TB", "PB", "V", "W",
+  ];
   const METAL_SET = new Set(METALS);
+  const METAL_DISPLAY = {
+    ZN: "Zn²⁺", CA: "Ca²⁺", MG: "Mg²⁺", FE: "Fe²⁺", FE2: "Fe²⁺", FE3: "Fe³⁺",
+    CU: "Cu²⁺", CU1: "Cu⁺", MN: "Mn²⁺", NI: "Ni²⁺", CO: "Co²⁺", CD: "Cd²⁺",
+    NA: "Na⁺", K: "K⁺", HG: "Hg²⁺", PT: "Pt²⁺", AU: "Au⁺", MO: "Mo⁶⁺",
+    SR: "Sr²⁺", BA: "Ba²⁺", LA: "La³⁺", GD: "Gd³⁺", EU: "Eu³⁺", TB: "Tb³⁺", PB: "Pb²⁺",
+  };
   const WATER_SET = new Set(["HOH", "WAT", "DOD", "TIP"]);
 
   const $ = (id) => document.getElementById(id);
@@ -388,7 +397,13 @@
       ctrl.entities = detectEntitiesFromText(pdbText, format);
 
       const metalBtn = getToolBtn("focus-metal");
-      if (metalBtn) metalBtn.hidden = ctrl.entities.metals.length === 0;
+      if (metalBtn) {
+        metalBtn.hidden = ctrl.entities.metals.length === 0;
+        if (ctrl.entities.metals.length > 0) {
+          const sym = ctrl.entities.metals[0].auth_comp_id;
+          metalBtn.textContent = METAL_DISPLAY[sym] || sym;
+        }
+      }
       const ligBtn = getToolBtn("focus-ligand");
       if (ligBtn) ligBtn.hidden = ctrl.entities.ligands.length === 0;
 
@@ -1144,7 +1159,7 @@
         ["pLDDT", qPlddt > 0 ? qPlddt.toFixed(1) : "—"],
         ["Motif RMSD", qMrmsd > 0 ? `${qMrmsd.toFixed(2)} Å` : "—"],
         ["Ligand enfoui", variant.ligand_burial_pct && variant.ligand_burial_pct !== "N/A" ? variant.ligand_burial_pct : "—"],
-        ["Coord. Zn²⁺", variant.n_metal_coord && variant.n_metal_coord !== "N/A" ? `${variant.n_metal_coord} liaisons` : "—"],
+        ["Coord. métal", variant.n_metal_coord && variant.n_metal_coord !== "N/A" ? `${variant.n_metal_coord} liaisons` : "—"],
       ]
         .map(
           ([lbl, val]) => `<div class="quick-metric"><span class="quick-metric-lbl">${lbl}</span><span class="quick-metric-val mono">${escapeHtml(val)}</span></div>`
@@ -1233,7 +1248,9 @@
         );
         if (sdata.metal_coordination && sdata.metal_coordination.metals_count > 0) {
           coordBadge.hidden = false;
-          coordBadge.textContent = `Zn²⁺ · ${sdata.metal_coordination.coordination_number} liaisons`;
+          const mSym = sdata.metal_coordination.metal_element || "";
+          const mLabel = METAL_DISPLAY[mSym] || sdata.metal_coordination.metal_label || "Métal";
+          coordBadge.textContent = `${mLabel} · ${sdata.metal_coordination.coordination_number} liaisons`;
         } else {
           coordBadge.hidden = true;
         }

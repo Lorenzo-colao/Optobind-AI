@@ -31,11 +31,14 @@ from pathlib import Path
 from typing import Any
 
 from optobind_ai.modules.biophysics import (
+    ALL_METAL_SYMBOLS,
+    METAL_ION_SPECS,
     analyze_cysteines,
     analyze_interface_interactions,
     analyze_metal_coordination,
     analyze_secondary_structure_and_ramachandran,
     analyze_sequence_liabilities,
+    detect_target_metals,
     ensure_metal_coordination_conect,
 )
 from optobind_ai.utils.io_helpers import DesignedSequence, ValidationResult
@@ -123,7 +126,7 @@ def run_alphafold(
         logger.info("  ── %s  (len=%d AA)", seq.name, len(seq.sequence))
 
         if dry_run:
-            res = _dry_run_validation(seq, output_dir)
+            res = _dry_run_validation(seq, output_dir, target_pdb=target_pdb)
         else:
             res = _predict_and_validate(
                 seq         = seq,
@@ -466,6 +469,13 @@ def _run_chai1_batch(
     restraints_by_scaffold: dict[str, Path | None] = {}
     any_restraints = False
 
+    target_metals = detect_target_metals(target_pdb)
+    if target_metals:
+        metal_names = ", ".join(f"{m['label']} ({m['smiles']})" for m in target_metals)
+        logger.info("  ▸ Ions métalliques détectés pour Chai-1 : %s", metal_names)
+    else:
+        logger.info("  ▸ Aucun ion métallique dans la cible (repliement protéine + ligand seul)")
+
     tasks = []
     for seq in sequences:
         sc_name = seq.scaffold.name
@@ -483,6 +493,7 @@ def _run_chai1_batch(
                 target_pdb,
                 motif_positions=motif_pos,
                 protein_seq=seq.sequence,
+                has_organic_ligand=bool(ligand_smiles),
             )
             restraints_by_scaffold[sc_name] = sc_restraints_path if ok_r else None
             if ok_r:
@@ -490,7 +501,7 @@ def _run_chai1_batch(
 
         restraint_p = restraints_by_scaffold[sc_name]
         fpath = fasta_dir / f"{seq.name}.fasta"
-        _write_chai_fasta(fpath, seq.sequence, ligand_smiles)
+        _write_chai_fasta(fpath, seq.sequence, ligand_smiles, target_pdb=target_pdb)
         out_p = output_dir / seq.name
         tasks.append({
             "name": seq.name,
@@ -725,7 +736,7 @@ def _run_chai1(
     fasta_path = fasta_dir / f"{seq.name}.fasta"
 
     ligand_smiles = _sdf_to_smiles(ligand_file, logger)
-    _write_chai_fasta(fasta_path, seq.sequence, ligand_smiles)
+    _write_chai_fasta(fasta_path, seq.sequence, ligand_smiles, target_pdb=target_pdb)
 
     from optobind_ai.modules.sequencing import motif_positions_from_contigs
     from optobind_ai.utils.config import DEFAULT_CONFIG
@@ -743,6 +754,7 @@ def _run_chai1(
         target_pdb,
         motif_positions=motif_pos,
         protein_seq=seq.sequence,
+        has_organic_ligand=bool(ligand_smiles),
     )
     constraint_path_str = restraints_path.as_posix() if has_restraints else ""
 
@@ -1103,7 +1115,8 @@ def _count_clashes(
 
     VDW_RADII: dict[str, float] = {
         "H": 1.20, "C": 1.70, "N": 1.55, "O": 1.52,
-        "S": 1.80, "P": 1.80, "ZN": 1.39, "FE": 1.40, "F": 1.47,
+        "S": 1.80, "P": 1.80, "F": 1.47,
+        **{sym: float(spec["vdw"]) for sym, spec in METAL_ION_SPECS.items()},
     }
     DEFAULT_RADIUS = 1.70
 
@@ -1148,7 +1161,7 @@ def _count_clashes(
         coords_arr = np.array(coords, dtype=np.float32)
         radii_arr  = np.array(radii, dtype=np.float32)
 
-        metals = {"ZN", "FE", "CU", "MG", "MN", "NI", "CO", "CD", "CA"}
+        metals = ALL_METAL_SYMBOLS
         clash_count = 0
 
         # Optimisation haute performance O(N log N) via SciPy cKDTree
@@ -1179,11 +1192,13 @@ def _count_clashes(
                         and 1.8 <= d <= 2.5):
                     continue
 
-                # Exclure la coordination métallique légitime (métal - S/N/O entre 1.7 et 2.6 Å)
+                # Exclure la coordination métallique légitime (tout métal - S/N/O jusqu'à son rayon de coordination)
                 elem_i, elem_j = elements[i], elements[j]
-                if (elem_i in metals or elem_j in metals) and 1.7 <= d <= 2.6:
+                if elem_i in metals or elem_j in metals:
+                    m_sym = elem_i if elem_i in metals else elem_j
                     coord_elem = elem_j if elem_i in metals else elem_i
-                    if coord_elem in {"S", "N", "O"}:
+                    max_coord = float(METAL_ION_SPECS.get(m_sym, {}).get("cutoff", 2.95))
+                    if coord_elem in {"S", "N", "O"} and 1.7 <= d <= max_coord:
                         continue
 
                 clash_count += 1
@@ -1217,9 +1232,11 @@ def _count_clashes(
                         continue
 
                     elem_i, elem_j = elements[i], elements[j]
-                    if (elem_i in metals or elem_j in metals) and 1.7 <= d <= 2.6:
+                    if elem_i in metals or elem_j in metals:
+                        m_sym = elem_i if elem_i in metals else elem_j
                         coord_elem = elem_j if elem_i in metals else elem_i
-                        if coord_elem in {"S", "N", "O"}:
+                        max_coord = float(METAL_ION_SPECS.get(m_sym, {}).get("cutoff", 2.95))
+                        if coord_elem in {"S", "N", "O"} and 1.7 <= d <= max_coord:
                             continue
 
                     clash_count += 1
@@ -1637,14 +1654,33 @@ def _sdf_to_smiles(ligand_file: Path, logger: logging.Logger) -> str:
     return DFHBI1T_SMILES
 
 
-def _write_chai_fasta(fasta_path: Path, protein_seq: str, ligand_smiles: str) -> None:
-    """Écrit le fichier FASTA multi-entité au format Chai-1."""
-    content = (
-        f">protein|name=designed_protein\n{protein_seq}\n"
-        f">ligand|name=DFHBI-1T\n{ligand_smiles}\n"
-        f">ligand|name=Zn2+\n[Zn+2]\n"
-    )
-    fasta_path.write_text(content, encoding="utf-8")
+def _write_chai_fasta(
+    fasta_path: Path,
+    protein_seq: str,
+    ligand_smiles: str,
+    target_pdb: Path | str | None = None,
+) -> None:
+    """
+    Écrit le fichier FASTA multi-entité au format Chai-1 en détectant dynamiquement
+    le(s) ion(s) métallique(s) présent(s) dans ``target_pdb`` (Ca2+, Mg2+, Zn2+,
+    Fe2+, Cu2+, Mn2+, lanthanides, etc.). Si ``target_pdb`` est fourni et ne
+    contient aucun métal (mode poche ligand / binder pur), aucun ion fantôme
+    n'est injecté.
+    """
+    lines = [f">protein|name=designed_protein\n{protein_seq}\n"]
+    if ligand_smiles:
+        lines.append(f">ligand|name=DFHBI-1T\n{ligand_smiles}\n")
+
+    if target_pdb is not None:
+        metals = detect_target_metals(target_pdb)
+        for idx, m in enumerate(metals, 1):
+            suffix = f"_{idx}" if len(metals) > 1 else ""
+            lines.append(f">ligand|name={m['label']}{suffix}\n{m['smiles']}\n")
+    else:
+        # Compatibilité ascendante si appelée sans target_pdb
+        lines.append(">ligand|name=Zn2+\n[Zn+2]\n")
+
+    fasta_path.write_text("".join(lines), encoding="utf-8")
 
 
 def _write_chai_restraints(
@@ -1652,16 +1688,23 @@ def _write_chai_restraints(
     target_pdb: Path,
     motif_positions: list[int] | None = None,
     protein_seq: str | None = None,
+    has_organic_ligand: bool = True,
 ) -> bool:
     """
     Génère un fichier de contraintes CSV pour Chai-1 afin de verrouiller
-    et forcer la conservation stricte des liaisons de coordination métallique (Zn2+).
+    la coordination métallique pour n'importe quel ion métallique (Zn2+, Ca2+,
+    Mg2+, Fe2+, Cu2+, Mn2+, etc.) et n'importe quel acide aminé coordinant
+    (chaîne latérale ou oxygène carbonyle du squelette).
 
     Lorsque ``motif_positions`` est fourni (ex: ``[22, 30, 41, 45]`` sur le
     squelette généré par RFdiffusion), les indices réels de la séquence designée
-    sont utilisés au lieu des indices d'origine du ``target_pdb`` (ex: ``1..4``).
+    sont utilisés au lieu des indices d'origine du ``target_pdb`` (ex: ``1..6``).
     """
     if not target_pdb or not target_pdb.exists():
+        return False
+
+    metals = detect_target_metals(target_pdb)
+    if not metals:
         return False
 
     metal_info = analyze_metal_coordination(target_pdb)
@@ -1669,19 +1712,46 @@ def _write_chai_restraints(
     if metal_info.get("metals_count", 0) == 0 or not coord_residues:
         return False
 
+    primary_metal = metals[0]
+    metal_label = primary_metal["label"]
+    metal_elem = primary_metal["element"]
+    metal_cutoff = float(primary_metal["cutoff"])
+    # Ordre des chaînes dans le FASTA Chai-1 : A = protéine, B = ligand (si présent) sinon métal, C = métal
+    metal_chain = "C" if has_organic_ligand else "B"
+
     import re as _re
     rows = [
         "restraint_id,chainA,res_idxA,chainB,res_idxB,connection_type,confidence,min_distance_angstrom,max_distance_angstrom,comment"
     ]
-    aa_map = {"CYS": "C", "HIS": "H", "ASP": "D", "GLU": "E", "SER": "S", "THR": "T", "TYR": "Y"}
-    use_mapped = bool(motif_positions) and len(motif_positions) == len(coord_residues)
+    aa_map = {
+        "ALA": "A", "ARG": "R", "ASN": "N", "ASP": "D", "CYS": "C",
+        "GLN": "Q", "GLU": "E", "GLY": "G", "HIS": "H", "ILE": "I",
+        "LEU": "L", "LYS": "K", "MET": "M", "PHE": "F", "PRO": "P",
+        "SER": "S", "THR": "T", "TRP": "W", "TYR": "Y", "VAL": "V",
+    }
 
-    for idx, r_str in enumerate(coord_residues, 1):
+    # Dédupliquer les résidus bidentates (ex: ASP OD1+OD2) en conservant l'ordre
+    unique_coord: list[tuple[str, str, int]] = []
+    seen_orig: set[int] = set()
+    for r_str in coord_residues:
         m = _re.match(r"([A-Z]{3})(\d+)", r_str)
         if not m:
             continue
         aa_3 = m.group(1)
-        aa_1_expected = aa_map.get(aa_3, "C")
+        orig_idx = int(m.group(2))
+        if orig_idx in seen_orig:
+            continue
+        seen_orig.add(orig_idx)
+        unique_coord.append((r_str, aa_3, orig_idx))
+
+    use_mapped = bool(motif_positions) and len(motif_positions) == len(unique_coord)
+
+    seen_tokens: set[str] = set()
+    for idx, (r_str, aa_3, orig_idx) in enumerate(unique_coord, 1):
+        aa_1_expected = aa_map.get(aa_3)
+        if not aa_1_expected:
+            continue
+
         if use_mapped:
             pos_int = int(motif_positions[idx - 1])
             if protein_seq and 1 <= pos_int <= len(protein_seq):
@@ -1689,16 +1759,26 @@ def _write_chai_restraints(
             else:
                 aa_1 = aa_1_expected
         else:
-            pos_int = int(m.group(2))
+            pos_int = orig_idx
             if protein_seq:
                 if not (1 <= pos_int <= len(protein_seq)) or protein_seq[pos_int - 1] != aa_1_expected:
                     continue
             aa_1 = aa_1_expected
 
         res_token = f"{aa_1}{pos_int}"
-        max_d = 2.6 if aa_3 == "CYS" else 2.5
+        if res_token in seen_tokens:
+            continue
+        seen_tokens.add(res_token)
+
+        # Distance maximale adaptée au métal et à l'atome donneur
+        if metal_elem == "ZN":
+            max_d = 2.6 if aa_3 == "CYS" else 2.5
+        else:
+            max_d = round(metal_cutoff, 2)
+
+        tag = metal_elem.lower()
         rows.append(
-            f"restraint_zn_{idx},C,,A,{res_token},pocket,1.0,0.0,{max_d},Coordination {r_str} ({res_token}) - Zn2+"
+            f"restraint_{tag}_{idx},{metal_chain},,A,{res_token},pocket,1.0,0.0,{max_d},Coordination {r_str} ({res_token}) - {metal_label}"
         )
 
     if len(rows) > 1:
@@ -1723,6 +1803,7 @@ def _find_prediction_file(directory: Path, patterns: list[str]) -> Path | None:
 def _dry_run_validation(
     seq        : DesignedSequence,
     output_dir : Path,
+    target_pdb : Path | None = None,
 ) -> ValidationResult:
     """Génère des métriques et un PDB prédit réalistes pour les tests sans GPU."""
     import random
@@ -1755,6 +1836,13 @@ def _dry_run_validation(
     pred_pdb = pred_dir / "pred.pdb"
     _write_dummy_pdb(pred_pdb, len(seq.sequence), bfactor=plddt_mean)
 
+    tgt_metal = analyze_metal_coordination(target_pdb) if target_pdb else {}
+    dry_n_coord = int(tgt_metal.get("coordination_number", 0)) if tgt_metal.get("metals_count", 0) > 0 else 0
+    dry_coord_details = (
+        f"[DRY-RUN {tgt_metal.get('metal_label', 'Metal')}] {tgt_metal.get('coordination_details', '-')}"
+        if dry_n_coord > 0 else "-"
+    )
+
     result = ValidationResult(
         sequence                  = seq,
         pdb_path                  = pred_pdb,
@@ -1774,8 +1862,8 @@ def _dry_run_validation(
         n_interface_salt_bridges  = random.randint(0, 1),
         hbond_density             = hb_dens,
         ligand_burial_pct         = lig_burial,
-        n_metal_coord             = 4,
-        metal_coord_details       = "CYS1(SG):2.25Å, CYS2(SG):2.19Å, HIS3(NE2):2.08Å, HIS4(NE2):2.04Å",
+        n_metal_coord             = dry_n_coord,
+        metal_coord_details       = dry_coord_details,
         n_unpaired_cys            = 0,
         unpaired_details          = "-",
         helix_pct                 = helix_pct,

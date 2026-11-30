@@ -29,6 +29,116 @@ log = logging.getLogger("optobind")
 
 _STANDARD_AAS = set("ACDEFGHIKLMNPQRSTVWY")
 
+# ──────────────────────────────────────────────────────────────────────────────
+# Référentiel universel des ions métalliques (SMILES Chai-1, cutoffs, labels)
+# ──────────────────────────────────────────────────────────────────────────────
+
+METAL_ION_SPECS: dict[str, dict[str, Any]] = {
+    "ZN":  {"element": "ZN", "smiles": "[Zn+2]", "label": "Zn2+", "cutoff": 2.75, "vdw": 1.39},
+    "CA":  {"element": "CA", "smiles": "[Ca+2]", "label": "Ca2+", "cutoff": 2.95, "vdw": 1.74},
+    "MG":  {"element": "MG", "smiles": "[Mg+2]", "label": "Mg2+", "cutoff": 2.65, "vdw": 1.73},
+    "FE":  {"element": "FE", "smiles": "[Fe+2]", "label": "Fe2+", "cutoff": 2.75, "vdw": 1.40},
+    "FE2": {"element": "FE", "smiles": "[Fe+2]", "label": "Fe2+", "cutoff": 2.75, "vdw": 1.40},
+    "FE3": {"element": "FE", "smiles": "[Fe+3]", "label": "Fe3+", "cutoff": 2.75, "vdw": 1.40},
+    "CU":  {"element": "CU", "smiles": "[Cu+2]", "label": "Cu2+", "cutoff": 2.75, "vdw": 1.40},
+    "CU1": {"element": "CU", "smiles": "[Cu+]",  "label": "Cu+",  "cutoff": 2.75, "vdw": 1.40},
+    "MN":  {"element": "MN", "smiles": "[Mn+2]", "label": "Mn2+", "cutoff": 2.80, "vdw": 1.40},
+    "NI":  {"element": "NI", "smiles": "[Ni+2]", "label": "Ni2+", "cutoff": 2.75, "vdw": 1.63},
+    "CO":  {"element": "CO", "smiles": "[Co+2]", "label": "Co2+", "cutoff": 2.75, "vdw": 1.40},
+    "CD":  {"element": "CD", "smiles": "[Cd+2]", "label": "Cd2+", "cutoff": 2.85, "vdw": 1.58},
+    "NA":  {"element": "NA", "smiles": "[Na+]",  "label": "Na+",  "cutoff": 3.00, "vdw": 2.27},
+    "K":   {"element": "K",  "smiles": "[K+]",   "label": "K+",   "cutoff": 3.20, "vdw": 2.75},
+    "HG":  {"element": "HG", "smiles": "[Hg+2]", "label": "Hg2+", "cutoff": 2.90, "vdw": 1.55},
+    "PT":  {"element": "PT", "smiles": "[Pt+2]", "label": "Pt2+", "cutoff": 2.80, "vdw": 1.75},
+    "AU":  {"element": "AU", "smiles": "[Au+]",  "label": "Au+",  "cutoff": 2.85, "vdw": 1.66},
+    "MO":  {"element": "MO", "smiles": "[Mo+6]", "label": "Mo6+", "cutoff": 2.80, "vdw": 1.54},
+    "SR":  {"element": "SR", "smiles": "[Sr+2]", "label": "Sr2+", "cutoff": 3.05, "vdw": 2.15},
+    "BA":  {"element": "BA", "smiles": "[Ba+2]", "label": "Ba2+", "cutoff": 3.15, "vdw": 2.20},
+    "LA":  {"element": "LA", "smiles": "[La+3]", "label": "La3+", "cutoff": 3.00, "vdw": 2.07},
+    "GD":  {"element": "GD", "smiles": "[Gd+3]", "label": "Gd3+", "cutoff": 2.95, "vdw": 1.96},
+    "EU":  {"element": "EU", "smiles": "[Eu+3]", "label": "Eu3+", "cutoff": 2.95, "vdw": 1.98},
+    "TB":  {"element": "TB", "smiles": "[Tb+3]", "label": "Tb3+", "cutoff": 2.95, "vdw": 1.94},
+    "PB":  {"element": "PB", "smiles": "[Pb+2]", "label": "Pb2+", "cutoff": 3.00, "vdw": 2.02},
+    "V":   {"element": "V",  "smiles": "[V+3]",  "label": "V3+",  "cutoff": 2.75, "vdw": 1.40},
+    "W":   {"element": "W",  "smiles": "[W+6]",  "label": "W6+",  "cutoff": 2.80, "vdw": 1.50},
+}
+
+ALL_METAL_SYMBOLS: set[str] = set(METAL_ION_SPECS.keys())
+
+_SIDECHAIN_DONORS: dict[str, set[str]] = {
+    "CYS": {"SG"},
+    "HIS": {"ND1", "NE2"},
+    "ASP": {"OD1", "OD2"},
+    "GLU": {"OE1", "OE2"},
+    "ASN": {"OD1"},
+    "GLN": {"OE1"},
+    "SER": {"OG"},
+    "THR": {"OG1"},
+    "TYR": {"OH"},
+    "MET": {"SD"},
+}
+
+
+def _resolve_metal_spec(res_name: str, atom_name: str, elem: str) -> dict[str, Any] | None:
+    """Identifie la spécification d'un ion métallique à partir des champs HETATM PDB."""
+    for tok in (res_name.strip().upper(), elem.strip().upper(), atom_name.strip().upper()):
+        if tok in METAL_ION_SPECS:
+            return METAL_ION_SPECS[tok]
+    return None
+
+
+def _is_protein_metal_donor(res_name: str, atom_name: str) -> bool:
+    """Retourne True si l'atome protéique peut coordonner un ion métallique (chaîne latérale ou O carbonyle)."""
+    if atom_name == "O":
+        return True
+    donors = _SIDECHAIN_DONORS.get(res_name)
+    return bool(donors and atom_name in donors)
+
+
+def detect_target_metals(pdb_path: Path | str | None) -> list[dict[str, Any]]:
+    """
+    Détecte universellement tous les ions métalliques (lignes HETATM uniquement,
+    sans jamais confondre un carbone-alpha ``ATOM ... CA`` avec du Calcium) dans
+    un fichier PDB. Retourne une liste ordonnée de dicts (element, smiles, label,
+    cutoff, chain, res_seq, pos).
+    """
+    if not pdb_path:
+        return []
+    path = Path(pdb_path)
+    if not path.is_file():
+        return []
+
+    metals: list[dict[str, Any]] = []
+    try:
+        with path.open("r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                if not line.startswith("HETATM"):
+                    continue
+                res_name = line[17:20].strip().upper()
+                atom_name = line[12:16].strip().upper()
+                elem = line[76:78].strip().upper() if len(line) >= 78 else ""
+                spec = _resolve_metal_spec(res_name, atom_name, elem)
+                if not spec:
+                    continue
+                try:
+                    x = float(line[30:38].strip())
+                    y = float(line[38:46].strip())
+                    z = float(line[46:54].strip())
+                    res_seq = int(line[22:26].strip())
+                except Exception:
+                    x, y, z, res_seq = 0.0, 0.0, 0.0, 0
+                metals.append({
+                    **spec,
+                    "res_name": res_name,
+                    "atom_name": atom_name,
+                    "chain": (line[21] if len(line) > 21 else "A").strip() or "A",
+                    "res_seq": res_seq,
+                    "pos": (x, y, z),
+                })
+    except Exception as exc:
+        log.debug("[METAL] Erreur détection métaux sur %s : %s", path.name, exc)
+    return metals
+
 
 def compute_physicochemical_properties(sequence: str) -> dict[str, float]:
     """
@@ -184,34 +294,24 @@ def smart_pre_filter_sequences(
     top_k           = int(pref_cfg.get("top_k_per_scaffold", 3))
     filter_native   = bool(pref_cfg.get("filter_native", True))
 
-    # Détection automatique de présence d'un ion métallique dans la cible
-    has_metal = False
+    # Détection automatique et universelle de tout ion métallique dans la cible (CA, ZN, MG, FE, ...)
     tgt_p = Path(target_pdb) if target_pdb else None
+    has_metal = bool(detect_target_metals(tgt_p)) if (tgt_p and tgt_p.is_file()) else False
     target_cys_count = 0
     if tgt_p and tgt_p.is_file():
-        metal_symbols = {"ZN", "FE", "CU", "MG", "MN", "NI", "CO", "CD"}
-        std_aas = {
-            "ALA", "CYS", "ASP", "GLU", "PHE", "GLY", "HIS", "ILE", "LYS", "LEU",
-            "MET", "ASN", "PRO", "GLN", "ARG", "SER", "THR", "VAL", "TRP", "TYR"
-        }
         try:
             seen_cys_res = set()
             with tgt_p.open("r", encoding="utf-8", errors="ignore") as fh:
                 for line in fh:
-                    if line.startswith(("ATOM", "HETATM")):
+                    if line.startswith("ATOM  "):
                         rname = line[17:20].strip().upper()
-                        chain = line[21]
-                        r_seq = line[22:26].strip()
                         if rname == "CYS":
+                            chain = line[21]
+                            r_seq = line[22:26].strip()
                             seen_cys_res.add((chain, r_seq))
-                        elif rname not in std_aas:
-                            aname = line[12:16].strip().upper()
-                            elem = line[76:78].strip().upper() if len(line) >= 78 else aname[:2]
-                            if elem in metal_symbols or any(aname.startswith(m) for m in metal_symbols):
-                                has_metal = True
             target_cys_count = len(seen_cys_res)
         except Exception as exc:
-            _log.debug("[PRE-FILTER] Erreur lecture métaux cible : %s", exc)
+            _log.debug("[PRE-FILTER] Erreur lecture cystéines cible : %s", exc)
 
     survivors: list[Any] = []
     rejected: list[tuple[Any, str]] = []
@@ -911,14 +1011,14 @@ def analyze_secondary_structure_and_ramachandran(
 
 def ensure_metal_coordination_conect(
     pdb_path: Path | str,
-    cutoff: float = 2.8,
+    cutoff: float | None = None,
     target_pdb: Path | str | None = None,
 ) -> dict[str, Any]:
     """
-    Détecte les ions métalliques et les atomes coordinateurs (Cys SG, His NE2/ND1,
-    Asp OD, Glu OE) dans un PDB et y injecte explicitement les enregistrements LINK
-    et CONECT pour garantir le maintien visuel et structural des liaisons de coordination.
-    Transfère également les enregistrements CONECT du ligand organique depuis target_pdb.
+    Détecte tous les ions métalliques (Zn2+, Ca2+, Mg2+, Fe2+, Cu2+, Mn2+, lanthanides...)
+    et les atomes coordinateurs (chaînes latérales Cys/His/Asp/Glu/Asn/Gln/Ser/Thr/Tyr/Met
+    et oxygène carbonyle O) dans un PDB, puis injecte explicitement LINK et CONECT.
+    Reconstitue également les CONECT du ligand organique.
     """
     path = Path(pdb_path)
     if not path.is_file():
@@ -927,7 +1027,6 @@ def ensure_metal_coordination_conect(
     import numpy as _np
 
     lines = path.read_text(encoding="utf-8").splitlines()
-    metal_elements = {"ZN", "FE", "CU", "MG", "MN", "NI", "CO", "CD", "CA"}
 
     metals = []
     coord_candidates = []
@@ -950,27 +1049,22 @@ def ensure_metal_coordination_conect(
                 x = float(line[30:38].strip())
                 y = float(line[38:46].strip())
                 z = float(line[46:54].strip())
+                elem = line[76:78].strip().upper() if len(line) >= 78 else ""
                 pos = _np.array([x, y, z])
             except Exception:
                 continue
 
-            is_metal = (
-                res_name in metal_elements
-                or name in metal_elements
-                or any(name.startswith(m) for m in metal_elements)
-                or line[76:78].strip().upper() in metal_elements
-            )
-            if line.startswith("HETATM") and is_metal:
+            spec = _resolve_metal_spec(res_name, name, elem) if line.startswith("HETATM") else None
+            if line.startswith("HETATM") and spec is not None:
                 metals.append({
                     "serial": serial, "name": name, "res_name": res_name,
                     "chain": chain, "res_seq": res_seq, "pos": pos,
+                    "cutoff": float(cutoff) if cutoff is not None else float(spec["cutoff"]),
                 })
-            elif line.startswith("HETATM") and not is_metal:
-                lig_atoms.append((serial, pos))
-            elif (res_name == "CYS" and name == "SG") or \
-                 (res_name == "HIS" and name in ["NE2", "ND1"]) or \
-                 (res_name == "ASP" and name in ["OD1", "OD2"]) or \
-                 (res_name == "GLU" and name in ["OE1", "OE2"]):
+            elif line.startswith("HETATM"):
+                if res_name not in {"HOH", "WAT", "DOD"}:
+                    lig_atoms.append((serial, pos))
+            elif _is_protein_metal_donor(res_name, name):
                 coord_candidates.append({
                     "serial": serial, "name": name, "res_name": res_name,
                     "chain": chain, "res_seq": res_seq, "pos": pos,
@@ -980,12 +1074,13 @@ def ensure_metal_coordination_conect(
     new_conects = []
     bonds_count = 0
 
-    # Coordination métallique (Zn2+, etc.)
+    # Coordination métallique universelle (Zn2+, Ca2+, Mg2+, Fe2+, etc.)
     for m in metals:
         bonded_serials = []
+        m_cutoff = m["cutoff"]
         for c in coord_candidates:
             d = _np.linalg.norm(m["pos"] - c["pos"])
-            if d <= cutoff:
+            if d <= m_cutoff:
                 bonded_serials.append(c["serial"])
                 bonds_count += 1
                 link_str = (
@@ -1047,16 +1142,20 @@ def ensure_metal_coordination_conect(
 
 def analyze_metal_coordination(
     pdb_path: Path | str | None,
-    cutoff: float = 2.8,
+    cutoff: float | None = None,
     logger: logging.Logger | None = None,
 ) -> dict[str, Any]:
     """
-    Analyse quantitative de la sphère de coordination métallique (Zn2+, etc.).
-    Retourne le nombre de ligands coordinateurs, les distances et la géométrie.
+    Analyse quantitative universelle de la sphère de coordination métallique
+    (Zn2+, Ca2+, Mg2+, Fe2+, Cu2+, Mn2+, lanthanides...).
+    Retourne le métal détecté, le nombre de ligands coordinateurs, les distances
+    et la géométrie (incluant les oxygènes carbonyles O du squelette pour Ca2+/Mg2+).
     """
     _log = logger or log
     default_res: dict[str, Any] = {
         "metals_count": 0,
+        "metal_element": "",
+        "metal_label": "",
         "coordination_number": 0,
         "is_tetrahedral": False,
         "coordination_residues": [],
@@ -1072,7 +1171,6 @@ def analyze_metal_coordination(
     try:
         import numpy as _np
         lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
-        metal_elements = {"ZN", "FE", "CU", "MG", "MN", "NI", "CO", "CD", "CA"}
 
         metals = []
         candidates = []
@@ -1088,33 +1186,31 @@ def analyze_metal_coordination(
                 x = float(line[30:38].strip())
                 y = float(line[38:46].strip())
                 z = float(line[46:54].strip())
+                elem = line[76:78].strip().upper() if len(line) >= 78 else ""
                 pos = _np.array([x, y, z])
             except Exception:
                 continue
 
-            is_metal = (
-                res_name in metal_elements
-                or name in metal_elements
-                or any(name.startswith(m) for m in metal_elements)
-                or line[76:78].strip().upper() in metal_elements
-            )
-            if line.startswith("HETATM") and is_metal:
-                metals.append({"name": name, "res": res_name, "chain": chain, "seq": res_seq, "pos": pos})
-            elif (res_name == "CYS" and name == "SG") or \
-                 (res_name == "HIS" and name in ["NE2", "ND1"]) or \
-                 (res_name == "ASP" and name in ["OD1", "OD2"]) or \
-                 (res_name == "GLU" and name in ["OE1", "OE2"]):
+            spec = _resolve_metal_spec(res_name, name, elem) if line.startswith("HETATM") else None
+            if line.startswith("HETATM") and spec is not None:
+                metals.append({
+                    "name": name, "res": res_name, "chain": chain, "seq": res_seq,
+                    "pos": pos, "spec": spec,
+                })
+            elif line.startswith("ATOM") and _is_protein_metal_donor(res_name, name):
                 candidates.append({"name": name, "res": res_name, "chain": chain, "seq": res_seq, "pos": pos})
 
         if not metals:
             return default_res
 
-        # On évalue le premier métal principal (ex: Zn)
+        # Évaluer le métal principal avec son rayon de coordination physiologique
         m = metals[0]
+        m_spec = m["spec"]
+        eff_cutoff = float(cutoff) if cutoff is not None else float(m_spec["cutoff"])
         coord_bonds = []
         for c in candidates:
             d = _np.linalg.norm(m["pos"] - c["pos"])
-            if d <= cutoff:
+            if d <= eff_cutoff:
                 coord_bonds.append((f"{c['res']}{c['seq']}({c['name']})", round(float(d), 2)))
 
         cn = len(coord_bonds)
@@ -1122,6 +1218,8 @@ def analyze_metal_coordination(
 
         return {
             "metals_count": len(metals),
+            "metal_element": m_spec["element"],
+            "metal_label": m_spec["label"],
             "coordination_number": cn,
             "is_tetrahedral": cn == 4,
             "coordination_residues": [r for r, _ in coord_bonds],

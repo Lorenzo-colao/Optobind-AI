@@ -54,11 +54,14 @@ AA_3TO1 = {
     "SER": "S", "THR": "T", "TRP": "W", "TYR": "Y", "VAL": "V",
 }
 
-METAL_ELEMENTS = {
-    "ZN", "CA", "MG", "FE", "CU", "MN", "NI", "CO", "CD", "MO", "V", "W", "NA", "K",
-}
+from optobind_ai.modules.biophysics import ALL_METAL_SYMBOLS
 
-TRANSITION_METALS = {"ZN", "FE", "CU", "MN", "NI", "CO", "CD", "MO", "V", "W"}
+METAL_ELEMENTS = set(ALL_METAL_SYMBOLS)
+
+TRANSITION_METALS = {
+    "ZN", "FE", "FE2", "FE3", "CU", "CU1", "MN", "NI", "CO", "CD",
+    "MO", "V", "W", "HG", "PT", "AU", "LA", "GD", "EU", "TB", "PB",
+}
 
 CRYSTAL_ARTIFACTS = {
     "HOH", "WAT", "DOD", "SO4", "PO4", "GOL", "EDO", "PEG", "PGE", "PG4",

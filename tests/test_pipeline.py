@@ -492,5 +492,115 @@ class TestPdbBuilderAndOptimizations:
         assert len(kept) == 1
         assert kept[0].mpnn_score == pytest.approx(0.49)
 
+    def test_universal_metal_ion_pipeline_support(self, tmp_path):
+        import logging
+        from optobind_ai.modules.biophysics import (
+            analyze_metal_coordination,
+            detect_target_metals,
+            smart_pre_filter_sequences,
+        )
+        from optobind_ai.modules.validation import _write_chai_fasta, _write_chai_restraints
+        from optobind_ai.modules.sequencing import _prepare_scaffold_for_ligandmpnn
+        from optobind_ai.utils.io_helpers import Scaffold, DesignedSequence
+
+        # 1. Cible Ca2+ réelle (6jju_metal_site.pdb)
+        ca_pdb = Path("inputs/targets/6jju_metal_site.pdb")
+        if ca_pdb.is_file():
+            metals = detect_target_metals(ca_pdb)
+            assert len(metals) == 1
+            assert metals[0]["element"] == "CA"
+            assert metals[0]["smiles"] == "[Ca+2]"
+            assert metals[0]["label"] == "Ca2+"
+
+            coord = analyze_metal_coordination(ca_pdb)
+            assert coord["metals_count"] == 1
+            assert coord["metal_element"] == "CA"
+            assert coord["coordination_number"] >= 6  # 6 résidus (dont carboxylate bidentate = 7 liaisons O-Ca2+)
+
+            fa_ca = tmp_path / "ca.fasta"
+            _write_chai_fasta(fa_ca, "MVAIENDKKKKK", "CCO", target_pdb=ca_pdb)
+            fa_txt = fa_ca.read_text(encoding="utf-8")
+            assert ">ligand|name=Ca2+\n[Ca+2]" in fa_txt
+            assert "[Zn+2]" not in fa_txt
+
+            rest_ca = tmp_path / "restraints_ca.csv"
+            ok = _write_chai_restraints(
+                rest_ca,
+                ca_pdb,
+                motif_positions=[2, 3, 4, 5, 6, 7],
+                protein_seq="MVAIENDKKKKK",
+                has_organic_ligand=True,
+            )
+            assert ok is True
+            r_txt = rest_ca.read_text(encoding="utf-8")
+            assert "restraint_ca_1,C,,A,V2,pocket,1.0,0.0,2.95," in r_txt
+            assert ",A,A3," in r_txt
+            assert ",A,I4," in r_txt
+            assert ",A,E5," in r_txt
+            assert ",A,N6," in r_txt
+            assert ",A,D7," in r_txt
+            assert "Ca2+" in r_txt
+
+            # Vérifier que le pré-filtre reconnaît CA comme cible métallique
+            sc_dummy = Scaffold(index=0, pdb_path=ca_pdb, run_id="r", n_residues=10)
+            ds_cys = DesignedSequence(
+                scaffold=sc_dummy, index=1, sequence="MKELACKEAL", fasta_path=tmp_path / "d.fa", mpnn_score=0.5
+            )
+            _, rej = smart_pre_filter_sequences(
+                [ds_cys],
+                target_pdb=ca_pdb,
+                cfg={"pre_filter": {"enabled": True, "filter_cysteines": True, "avoid_neutral_pi": False, "max_mpnn_score": 2.0, "top_k_per_scaffold": 0}},
+            )
+            assert len(rej) == 1
+            assert "cible métallique sans Cys" in rej[0][1]
+
+        # 2. Cible Mg2+ + transfert Kabsch dans un scaffold contenant uniquement LIG
+        mg_tgt = tmp_path / "mg_target.pdb"
+        mg_tgt.write_text(
+            "ATOM      1  CA  ASP A   1       0.000   0.000   0.000  1.00 20.00           C\n"
+            "ATOM      2  OD1 ASP A   1       0.000   0.000   2.100  1.00 20.00           O\n"
+            "ATOM      3  CA  GLU A   2       4.000   0.000   0.000  1.00 20.00           C\n"
+            "ATOM      4  CA  SER A   3       0.000   4.000   0.000  1.00 20.00           C\n"
+            "HETATM    5 MG    MG A 100       0.000   0.000   4.200  1.00 20.00          MG\n"
+            "END\n",
+            encoding="utf-8",
+        )
+        # Scaffold décalé de (+10, +20, +30) avec LIG mais SANS MG
+        mg_scaf = tmp_path / "mg_scaf.pdb"
+        mg_scaf.write_text(
+            "ATOM      1  CA  ALA A   1      10.000  20.000  30.000  1.00 20.00           C\n"
+            "ATOM      2  CA  ALA A   2      14.000  20.000  30.000  1.00 20.00           C\n"
+            "ATOM      3  CA  ALA A   3      10.000  24.000  30.000  1.00 20.00           C\n"
+            "HETATM    4  C1  LIG B 200      18.000  20.000  30.000  1.00 20.00           C\n"
+            "END\n",
+            encoding="utf-8",
+        )
+        sc_mg = Scaffold(index=0, pdb_path=mg_scaf, run_id="r_mg", n_residues=3)
+        enriched = _prepare_scaffold_for_ligandmpnn(
+            sc_mg, mg_tgt, tmp_path, logging.getLogger("test"), fixed_positions=[1, 2, 3]
+        )
+        enr_metals = detect_target_metals(enriched)
+        assert len(enr_metals) == 1
+        assert enr_metals[0]["element"] == "MG"
+        assert enr_metals[0]["pos"][0] == pytest.approx(10.0, abs=0.05)
+        assert enr_metals[0]["pos"][1] == pytest.approx(20.0, abs=0.05)
+        assert enr_metals[0]["pos"][2] == pytest.approx(34.2, abs=0.05)
+
+        # 3. Cible SANS ion métallique : Chai-1 ne doit injecter AUCUN ion fantôme
+        no_metal = tmp_path / "no_metal.pdb"
+        no_metal.write_text(
+            "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 20.00           C\n"
+            "HETATM    2  C1  LIG B 200       5.000   0.000   0.000  1.00 20.00           C\n"
+            "END\n",
+            encoding="utf-8",
+        )
+        assert detect_target_metals(no_metal) == []
+        fa_none = tmp_path / "none.fasta"
+        _write_chai_fasta(fa_none, "MAAAA", "CCO", target_pdb=no_metal)
+        fa_none_txt = fa_none.read_text(encoding="utf-8")
+        assert "[Zn+2]" not in fa_none_txt
+        assert ">ligand|name=DFHBI-1T\nCCO" in fa_none_txt
+
+
 
 
