@@ -728,6 +728,78 @@ class TestPdbBuilderAndOptimizations:
         assert "PHE" in names
         assert roles["PHE"] == "π-stacking"
 
+    def test_universal_biosensor_mode_across_all_target_modes(self, tmp_path):
+        from optobind_ai.modules.pdb_builder import build_target_pdb, extract_biosensor_metadata
+        from optobind_ai.modules.validation import _write_chai_fasta
+
+        dfhbi = Path("inputs/ligands/DFHBI-1T.sdf")
+        if not dfhbi.is_file():
+            pytest.skip("DFHBI-1T.sdf absent")
+
+        # 1. Poche Ligand + Mode Biosenseur (LIG + FLR + FASTA ternaire Chai-1)
+        src = tmp_path / "src_lig_bio.pdb"
+        src.write_text(
+            "ATOM      1  CA  ARG A   1       0.000   3.000   0.000  1.00 85.00           C\n"
+            "ATOM      2  NH1 ARG A   1       0.000   2.600   0.000  1.00 85.00           N\n"
+            "ATOM      3  CA  ASP A   2       4.000   3.000   0.000  1.00 85.00           C\n"
+            "ATOM      4  OD1 ASP A   2       4.000   2.600   0.000  1.00 85.00           O\n"
+            "ATOM      5  CA  THR A   3       8.000   3.000   0.000  1.00 85.00           C\n"
+            "ATOM      6  OG1 THR A   3       8.000   2.600   0.000  1.00 85.00           O\n"
+            "HETATM    7  C1  ATP B 200       0.000   0.000   0.000  1.00 20.00           C\n"
+            "HETATM    8  C2  ATP B 200       1.400   0.000   0.000  1.00 20.00           C\n"
+            "HETATM    9  N1  ATP B 200       2.800   0.000   0.000  1.00 20.00           N\n"
+            "HETATM   10  O1  ATP B 200       4.200   0.000   0.000  1.00 20.00           O\n"
+            "END\n",
+            encoding="utf-8",
+        )
+        out_lp_bio = tmp_path / "lp_biosensor.pdb"
+        res_lp = build_target_pdb(
+            src, out_lp_bio,
+            mode="ligand_pocket", ligand_id="ATP",
+            reporter_ligand=dfhbi, reporter_distance=8.5,
+            pocket_cutoff=4.5, max_anchor_residues=3,
+        )
+        txt_lp = out_lp_bio.read_text(encoding="utf-8")
+        assert "OPTOBIND BIOSENSOR: true" in txt_lp
+        assert " LIG B 200" in txt_lp
+        assert " FLR C 201" in txt_lp
+        meta_lp = extract_biosensor_metadata(out_lp_bio)
+        assert meta_lp["mode"] == "ligand_pocket"
+        assert meta_lp["biosensor"] is True
+
+        fa_lp = tmp_path / "chai_lp_bio.fasta"
+        _write_chai_fasta(fa_lp, "MKEEEEEEEE", "CCO", target_pdb=out_lp_bio)
+        fa_lp_txt = fa_lp.read_text(encoding="utf-8")
+        assert ">ligand|name=target_ligand" in fa_lp_txt
+        assert ">ligand|name=fluorophore_reporter" in fa_lp_txt
+
+        # 2. Domaine Cible + Mode Biosenseur (Protéine Cible + Binder + FLR)
+        out_pb_bio = tmp_path / "pb_biosensor.pdb"
+        res_pb = build_target_pdb(
+            src, out_pb_bio,
+            mode="protein_binder", target_chain="A",
+            reporter_ligand=dfhbi, reporter_distance=8.0,
+        )
+        txt_pb = out_pb_bio.read_text(encoding="utf-8")
+        assert "OPTOBIND BIOSENSOR: true" in txt_pb
+        assert " FLR C 201" in txt_pb
+        assert res_pb.ligand_sdf is not None
+
+        fa_pb = tmp_path / "chai_pb_bio.fasta"
+        _write_chai_fasta(fa_pb, "MGGGGGG", "CCO", target_pdb=out_pb_bio)
+        fa_pb_txt = fa_pb.read_text(encoding="utf-8")
+        assert ">protein|name=target_protein\nRDT" in fa_pb_txt
+        assert ">protein|name=designed_binder\nMGGGGGG" in fa_pb_txt
+        assert ">ligand|name=fluorophore_reporter" in fa_pb_txt
+
+        # 3. Domaine Cible SANS Biosenseur -> aucun fluorophore fantôme
+        out_pb_pure = tmp_path / "pb_pure.pdb"
+        build_target_pdb(src, out_pb_pure, mode="protein_binder", target_chain="A", reporter_ligand=None)
+        fa_pb_pure = tmp_path / "chai_pb_pure.fasta"
+        _write_chai_fasta(fa_pb_pure, "MGGGGGG", "CCO", target_pdb=out_pb_pure)
+        assert "fluorophore_reporter" not in fa_pb_pure.read_text(encoding="utf-8")
+
+
 
 
 

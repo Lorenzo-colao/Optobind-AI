@@ -551,6 +551,36 @@
       reader.readAsDataURL(file);
     });
 
+    function syncBiosensorUi(updateFilename = true) {
+      const bioToggle = $("builder-biosensor-toggle");
+      const isBio = Boolean(bioToggle?.checked);
+      $("reporter-fields").hidden = !isBio;
+
+      const hint = $("biosensor-mode-hint");
+      if (hint) {
+        if (!isBio) {
+          hint.textContent = "Mode binder / récepteur pur : aucun fluorophore rapporteur co-embarqué.";
+        } else if (state.builderMode === "metal_site") {
+          hint.textContent = "Place le fluorophore à ~8,5 Å de l'ion : la coordination métallique stabilise la poche et allume la fluorescence (ON).";
+        } else if (state.builderMode === "ligand_pocket") {
+          hint.textContent = "Place le fluorophore en bordure du ligand cible : la poche ne se referme et ne brille qu'en présence de la cible (switch ON/OFF).";
+        } else {
+          hint.textContent = "Place le fluorophore à l'interface des hotspots : il ne brille que lorsque le binder est fixé sur la protéine cible.";
+        }
+      }
+
+      if (updateFilename) {
+        const src = $("pdb-source-input")?.value.trim();
+        if (src) {
+          const slug = src.split("/").pop().replace(/\.(pdb|cif|mmcif)$/i, "").toLowerCase();
+          const bioSuffix = isBio && state.builderMode !== "metal_site" ? "_biosensor" : "";
+          $("builder-out-name").value = `${slug}_${state.builderMode}${bioSuffix}.pdb`;
+        }
+      }
+    }
+
+    $("builder-biosensor-toggle").addEventListener("change", () => syncBiosensorUi(true));
+
     document.querySelectorAll("#builder-mode-cards .seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         document.querySelectorAll("#builder-mode-cards .seg-btn").forEach((b) => b.classList.remove("active"));
@@ -558,12 +588,10 @@
         state.builderMode = btn.dataset.mode;
         $("protein-binder-fields").hidden = state.builderMode !== "protein_binder";
         $("ligand-pocket-fields").hidden = state.builderMode !== "ligand_pocket";
-        $("reporter-fields").hidden = state.builderMode !== "metal_site";
-        const src = $("pdb-source-input")?.value.trim();
-        if (src) {
-          const slug = src.split("/").pop().replace(/\.(pdb|cif|mmcif)$/i, "").toLowerCase();
-          $("builder-out-name").value = `${slug}_${state.builderMode}.pdb`;
-        }
+        // Par défaut : coché en Site Métallique, librement activable en Poche Ligand et Domaine Cible
+        const bioToggle = $("builder-biosensor-toggle");
+        if (bioToggle) bioToggle.checked = state.builderMode === "metal_site";
+        syncBiosensorUi(true);
         molViews.renderEntityList();
       });
     });

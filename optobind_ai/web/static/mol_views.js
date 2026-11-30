@@ -826,13 +826,14 @@
 
       try {
         const rawAnchors = parseInt($("pocket-max-anchors")?.value, 10);
+        const isBiosensor = Boolean($("builder-biosensor-toggle")?.checked);
         const payload = {
           source: src,
           mode: state.builderMode,
           output_name: $("builder-out-name").value.trim(),
           metal_id: state.selectedMetalId,
           ligand_id: state.selectedLigandId,
-          reporter_ligand: state.builderMode === "metal_site" ? $("reporter-ligand-input").value.trim() : "",
+          reporter_ligand: isBiosensor ? $("reporter-ligand-input").value.trim() : "",
           reporter_distance: parseFloat($("reporter-dist-input").value) || 8.5,
           pocket_cutoff: parseFloat($("pocket-cutoff-input")?.value) || 4.5,
           max_anchor_residues: Number.isFinite(rawAnchors) ? rawAnchors : 4,

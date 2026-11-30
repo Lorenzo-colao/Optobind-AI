@@ -680,8 +680,8 @@ def _prepare_scaffold_for_ligandmpnn(
         return scaffold_pdb
 
     tgt_path = Path(target_pdb)
-    scaf_metals = detect_target_metals(scaffold_pdb)
-    tgt_metals = detect_target_metals(tgt_path)
+    scaf_het_resnames: set[str] = set()
+    tgt_het_lines_by_res: dict[str, list[str]] = {}
 
     scaffold_has_any_hetatm = False
     max_serial = 0
@@ -695,13 +695,24 @@ def _prepare_scaffold_for_ligandmpnn(
                         pass
                 if line.startswith("HETATM"):
                     scaffold_has_any_hetatm = True
+                    rn = line[17:20].strip().upper()
+                    if rn not in {"HOH", "WAT", "DOD"}:
+                        scaf_het_resnames.add(rn)
+        with open(tgt_path, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if line.startswith("HETATM"):
+                    rn = line[17:20].strip().upper()
+                    if rn in {"HOH", "WAT", "DOD"}:
+                        continue
+                    tgt_het_lines_by_res.setdefault(rn, []).append(line)
     except Exception:
         pass
 
+    missing_resnames = [rn for rn in tgt_het_lines_by_res if rn not in scaf_het_resnames]
     need_all_hetatm = not scaffold_has_any_hetatm
-    need_metal_transfer = bool(tgt_metals) and not bool(scaf_metals)
+    need_kabsch_transfer = bool(missing_resnames) and scaffold_has_any_hetatm
 
-    if not need_all_hetatm and not need_metal_transfer:
+    if not need_all_hetatm and not need_kabsch_transfer:
         return scaffold_pdb
 
     extra_lines: list[str] = []
@@ -714,8 +725,8 @@ def _prepare_scaffold_for_ligandmpnn(
         except Exception as exc:
             logger.debug("  [LIGANDMPNN] Impossible d'extraire les HETATM de %s : %s", tgt_path, exc)
             return scaffold_pdb
-    elif need_metal_transfer:
-        # Aligner les coordonnées des métaux de target_pdb dans le repère 3D du scaffold via Kabsch SVD
+    elif need_kabsch_transfer:
+        # Aligner tout HETATM manquant (métaux ET/OU fluorophore FLR en mode Biosenseur) via Kabsch SVD
         try:
             import numpy as _np
             tgt_ca = _extract_ca_coords_by_pos(tgt_path)
@@ -728,6 +739,12 @@ def _prepare_scaffold_for_ligandmpnn(
                     if s_pos in scaf_by_pos:
                         P_list.append(p_xyz)
                         Q_list.append(scaf_by_pos[s_pos])
+            elif len(tgt_ca) >= 3 and len(scaf_ca) >= len(tgt_ca):
+                # Mode protein_binder : la chaîne cible A est en positions 1..N du scaffold
+                for (t_pos, p_xyz) in tgt_ca:
+                    if t_pos in scaf_by_pos:
+                        P_list.append(p_xyz)
+                        Q_list.append(scaf_by_pos[t_pos])
 
             if len(P_list) >= 3:
                 P = _np.array(P_list, dtype=float)
@@ -740,25 +757,31 @@ def _prepare_scaffold_for_ligandmpnn(
                 R = Vt.T @ _np.diag([1.0, 1.0, d]) @ U.T
 
                 serial = max_serial
-                for idx_m, m in enumerate(tgt_metals, 1):
-                    serial += 1
-                    m_orig = _np.array(m["pos"], dtype=float)
-                    m_new = (m_orig - p_mean) @ R.T + q_mean
-                    elem = m["element"]
-                    resn = m["res_name"][:3]
-                    atom_field = f"{elem:<2s}  " if len(elem) == 2 else f" {elem:<3s}"
-                    extra_lines.append(
-                        f"HETATM{serial:5d} {atom_field:4s} {resn:>3s} M{100 + idx_m:4d}    "
-                        f"{m_new[0]:8.3f}{m_new[1]:8.3f}{m_new[2]:8.3f}  1.00 20.00          {elem:>2s}\n"
-                    )
+                for rn in missing_resnames:
+                    for hline in tgt_het_lines_by_res[rn]:
+                        try:
+                            hx = float(hline[30:38])
+                            hy = float(hline[38:46])
+                            hz = float(hline[46:54])
+                        except ValueError:
+                            continue
+                        serial += 1
+                        h_new = (_np.array([hx, hy, hz], dtype=float) - p_mean) @ R.T + q_mean
+                        rebuilt = (
+                            f"HETATM{serial:5d}{hline[11:30]}"
+                            f"{h_new[0]:8.3f}{h_new[1]:8.3f}{h_new[2]:8.3f}"
+                            f"{hline[54:]}"
+                        )
+                        if not rebuilt.endswith("\n"):
+                            rebuilt += "\n"
+                        extra_lines.append(rebuilt)
                 logger.info(
-                    "  ✓ [LIGANDMPNN] %d ion(s) métallique(s) (%s) projeté(s) dans %s via Kabsch SVD",
-                    len(tgt_metals),
-                    ", ".join(m["label"] for m in tgt_metals),
+                    "  ✓ [LIGANDMPNN] Entité(s) HETATM manquante(s) (%s) projetée(s) dans %s via Kabsch SVD",
+                    ", ".join(missing_resnames),
                     scaffold.name,
                 )
         except Exception as exc:
-            logger.debug("  [LIGANDMPNN] Alignement Kabsch métal ignoré : %s", exc)
+            logger.debug("  [LIGANDMPNN] Alignement Kabsch HETATM ignoré : %s", exc)
 
     if not extra_lines:
         return scaffold_pdb

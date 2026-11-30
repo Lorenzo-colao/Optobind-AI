@@ -1209,9 +1209,12 @@ def build_target_pdb(
         pdb_lines: list[str] = [
             f"REMARK   OptoBind-AI Automated Target PDB Builder (mode=metal_site, source={source})",
             f"REMARK   Metal Center : {m_elem} ({geom_info['geometry']})",
+            f"REMARK   OPTOBIND BIOSENSOR: {'true' if placed_reporter else 'false'}",
             f"REMARK   OPTOBIND CONTIGS: {contigs_str}",
             f"REMARK   OPTOBIND HOTSPOTS: {','.join(hotspots)}",
         ]
+        if resolved_sdf:
+            pdb_lines.append(f"REMARK   OPTOBIND REPORTER_SDF: {resolved_sdf.as_posix()}")
 
         # Écriture séquentielle des atomes pour connaître les numéros de série exacts
         body_lines: list[str] = []
@@ -1343,12 +1346,41 @@ def build_target_pdb(
             )
             hotspots = [f"A{i}" for i in range(1, len(anchor_res) + 1)]
 
+        # Co-positionnement optionnel d'un fluorophore rapporteur (Mode Biosenseur)
+        placed_reporter: list[dict[str, Any]] = []
+        reporter_sdf_path: Path | None = None
+        if reporter_ligand:
+            try:
+                rep_sdf, rep_atoms = fetch_ligand_3d(
+                    reporter_ligand,
+                    output_sdf=out_path.parent.parent / "ligands" / "reporter_auto.sdf"
+                    if not Path(reporter_ligand).is_file() else None,
+                )
+                reporter_sdf_path = rep_sdf
+                anchor_center = np.mean(lig_coords, axis=0)
+                obs_list = [a["coord"] for r in anchor_res for a in r["atoms"]] + [a["coord"] for a in lig_res["atoms"]]
+                obstacles = np.array(obs_list, dtype=np.float64) if obs_list else np.zeros((0, 3))
+                placed_reporter = _place_allosteric_reporter(
+                    rep_atoms, anchor_center, obstacles, target_distance=reporter_distance
+                )
+            except Exception as exc:
+                warnings_list.append(f"Fluorophore rapporteur non placé : {exc}")
+
+        # Générer également un fichier SDF 3D compagnon du ligand cible pour Chai-1
+        target_sdf_path = out_path.with_suffix(".sdf")
+        _write_minimal_sdf(lig_res["atoms"], target_sdf_path, title=lig_res["res_name"])
+        resolved_sdf = reporter_sdf_path if reporter_sdf_path else target_sdf_path
+
         pdb_lines = [
             f"REMARK   OptoBind-AI Automated Target PDB Builder (mode=ligand_pocket, source={source})",
             f"REMARK   Bound Ligand : {lig_res['res_name']} ({len(lig_res['atoms'])} heavy atoms)",
+            f"REMARK   OPTOBIND BIOSENSOR: {'true' if placed_reporter else 'false'}",
             f"REMARK   OPTOBIND CONTIGS: {contigs_str}",
             f"REMARK   OPTOBIND HOTSPOTS: {','.join(hotspots)}",
+            f"REMARK   OPTOBIND TARGET_LIGAND_SDF: {target_sdf_path.as_posix()}",
         ]
+        if reporter_sdf_path:
+            pdb_lines.append(f"REMARK   OPTOBIND REPORTER_SDF: {reporter_sdf_path.as_posix()}")
 
         serial = 1
         body_lines = []
@@ -1383,11 +1415,19 @@ def build_target_pdb(
             lig_serials_atoms.append((serial, a))
             serial += 1
 
-        # Générer également un fichier SDF 3D compagnon pour Chai-1
-        resolved_sdf = out_path.with_suffix(".sdf")
-        _write_minimal_sdf(lig_res["atoms"], resolved_sdf, title=lig_res["res_name"])
+        rep_serials_atoms = []
+        for a in placed_reporter:
+            body_lines.append(_format_pdb_atom_line(
+                serial=serial, record="HETATM", atom_name=a["atom_name"],
+                res_name="FLR", chain="C", res_seq=201,
+                coord=a["coord"], bfactor=20.0, element=a["element"],
+            ))
+            rep_serials_atoms.append((serial, a))
+            serial += 1
 
         conect_lines = _build_ligand_conect_lines(lig_serials_atoms)
+        if rep_serials_atoms:
+            conect_lines.extend(_build_ligand_conect_lines(rep_serials_atoms))
         out_path.write_text("\n".join(pdb_lines + body_lines + conect_lines + ["END", ""]), encoding="utf-8")
 
         return TargetBuildResult(
@@ -1435,12 +1475,43 @@ def build_target_pdb(
             hs_nums = [max(1, mid - 2), max(1, mid), min(n_tgt, mid + 2)]
         hotspots = [f"A{idx}" for idx in sorted(set(hs_nums))]
 
+        # Co-positionnement optionnel d'un fluorophore à l'interface des hotspots (Mode Biosenseur)
+        placed_reporter_pb: list[dict[str, Any]] = []
+        reporter_sdf_pb: Path | None = None
+        if reporter_ligand:
+            try:
+                rep_sdf, rep_atoms = fetch_ligand_3d(
+                    reporter_ligand,
+                    output_sdf=out_path.parent.parent / "ligands" / "reporter_auto.sdf"
+                    if not Path(reporter_ligand).is_file() else None,
+                )
+                reporter_sdf_pb = rep_sdf
+                hs_set = set(hs_nums)
+                hs_coords = [
+                    a["coord"] for idx_r, r in enumerate(chain_res, 1)
+                    if idx_r in hs_set for a in r["atoms"]
+                ]
+                anchor_center = (
+                    np.mean(np.array(hs_coords, dtype=np.float64), axis=0)
+                    if hs_coords else np.mean(np.array([a["coord"] for r in chain_res for a in r["atoms"]]), axis=0)
+                )
+                obstacles = np.array([a["coord"] for r in chain_res for a in r["atoms"]], dtype=np.float64)
+                placed_reporter_pb = _place_allosteric_reporter(
+                    rep_atoms, anchor_center, obstacles, target_distance=reporter_distance
+                )
+            except Exception as exc:
+                warnings_list.append(f"Fluorophore rapporteur non placé : {exc}")
+
         pdb_lines = [
             f"REMARK   OptoBind-AI Automated Target PDB Builder (mode=protein_binder, source={source})",
             f"REMARK   Target Chain : {chosen_chain} ({n_tgt} residues renumbered A1-A{n_tgt})",
+            f"REMARK   OPTOBIND BIOSENSOR: {'true' if placed_reporter_pb else 'false'}",
             f"REMARK   OPTOBIND CONTIGS: {contigs_str}",
             f"REMARK   OPTOBIND HOTSPOTS: {','.join(hotspots)}",
         ]
+        if reporter_sdf_pb:
+            pdb_lines.append(f"REMARK   OPTOBIND REPORTER_SDF: {reporter_sdf_pb.as_posix()}")
+
         serial = 1
         body_lines = []
         for new_idx, r in enumerate(chain_res, 1):
@@ -1452,16 +1523,29 @@ def build_target_pdb(
                 ))
                 serial += 1
         body_lines.append(f"TER   {serial:>5}      {chain_res[-1]['res_name']:>3} A{n_tgt:>4}")
-        out_path.write_text("\n".join(pdb_lines + body_lines + ["END", ""]), encoding="utf-8")
+        serial += 1
+
+        rep_pb_serials = []
+        for a in placed_reporter_pb:
+            body_lines.append(_format_pdb_atom_line(
+                serial=serial, record="HETATM", atom_name=a["atom_name"],
+                res_name="FLR", chain="C", res_seq=201,
+                coord=a["coord"], bfactor=20.0, element=a["element"],
+            ))
+            rep_pb_serials.append((serial, a))
+            serial += 1
+
+        conect_pb = _build_ligand_conect_lines(rep_pb_serials) if rep_pb_serials else []
+        out_path.write_text("\n".join(pdb_lines + body_lines + conect_pb + ["END", ""]), encoding="utf-8")
 
         return TargetBuildResult(
             output_pdb=out_path,
-            ligand_sdf=None,
+            ligand_sdf=reporter_sdf_pb,
             mode=mode,
             source_id=str(source),
             recommended_contigs=contigs_str,
             hotspot_residues=hotspots,
-            motif_summary=[{"target_residues": n_tgt, "original_chain": chosen_chain}],
+            motif_summary=[{"target_residues": n_tgt, "original_chain": chosen_chain, "biosensor": bool(placed_reporter_pb)}],
             warnings=warnings_list,
         )
 
@@ -1510,3 +1594,67 @@ def extract_embedded_contigs(pdb_path: Path | None) -> str | None:
     except Exception:
         pass
     return None
+
+
+def extract_biosensor_metadata(pdb_path: Path | str | None) -> dict[str, Any]:
+    """
+    Lit les métadonnées ``OPTOBIND`` embarquées dans l'en-tête d'un PDB cible :
+      - ``mode`` : 'metal_site' | 'ligand_pocket' | 'protein_binder' | None
+      - ``biosensor`` : True / False / None (si non spécifié)
+      - ``target_ligand_sdf`` : Path | None (ligand cible en mode ligand_pocket)
+      - ``reporter_sdf`` : Path | None (fluorophore rapporteur DFHBI-1T, etc.)
+      - ``target_protein_sequence`` : str (séquence de la chaîne A pour protein_binder)
+    """
+    meta: dict[str, Any] = {
+        "mode": None,
+        "biosensor": None,
+        "target_ligand_sdf": None,
+        "reporter_sdf": None,
+        "target_protein_sequence": "",
+    }
+    if not pdb_path:
+        return meta
+    p = Path(pdb_path)
+    if not p.is_file():
+        return meta
+
+    seen_res: set[int] = set()
+    seq_chars: list[str] = []
+    try:
+        with p.open("r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                if line.startswith("REMARK"):
+                    if "mode=metal_site" in line:
+                        meta["mode"] = "metal_site"
+                    elif "mode=ligand_pocket" in line:
+                        meta["mode"] = "ligand_pocket"
+                    elif "mode=protein_binder" in line:
+                        meta["mode"] = "protein_binder"
+                    if "OPTOBIND BIOSENSOR:" in line:
+                        val = line.split("OPTOBIND BIOSENSOR:", 1)[1].strip().lower()
+                        meta["biosensor"] = val in ("true", "1", "yes", "oui")
+                    elif "OPTOBIND TARGET_LIGAND_SDF:" in line:
+                        raw = line.split("OPTOBIND TARGET_LIGAND_SDF:", 1)[1].strip()
+                        if raw:
+                            meta["target_ligand_sdf"] = Path(raw)
+                    elif "OPTOBIND REPORTER_SDF:" in line:
+                        raw = line.split("OPTOBIND REPORTER_SDF:", 1)[1].strip()
+                        if raw:
+                            meta["reporter_sdf"] = Path(raw)
+                elif line.startswith("ATOM  ") and line[21:22] == "A":
+                    try:
+                        rseq = int(line[22:26].strip())
+                    except ValueError:
+                        continue
+                    if rseq not in seen_res:
+                        seen_res.add(rseq)
+                        resn = line[17:20].strip().upper()
+                        aa = AA_3TO1.get(resn)
+                        if aa:
+                            seq_chars.append(aa)
+    except Exception:
+        pass
+
+    if meta["mode"] == "protein_binder" and seq_chars:
+        meta["target_protein_sequence"] = "".join(seq_chars)
+    return meta

@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/vendor/molstar/molstar.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261130" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261130c" />
   <script src="/static/vendor/molstar/molstar.js"></script>
 </head>
 <body>
@@ -304,10 +304,19 @@
             </div>
 
             <div class="form-section">
-              <h2 class="section-label">Rapporteur &amp; paramètres de sortie</h2>
+              <h2 class="section-label">Biosenseur &amp; paramètres de sortie</h2>
+              <div class="field field-toggle">
+                <label class="toggle-row">
+                  <input id="builder-biosensor-toggle" type="checkbox" checked />
+                  <span><strong>Mode Biosenseur</strong> (co-embarquer un fluorophore ON/OFF)</span>
+                </label>
+                <div id="biosensor-mode-hint" class="text-muted" style="font-size:11.5px;margin-top:2px;">
+                  Place le fluorophore à ~8,5 Å de l'ion : la fixation du métal stabilise la poche et allume la fluorescence (ON).
+                </div>
+              </div>
               <div id="reporter-fields">
                 <div class="field">
-                  <label for="reporter-ligand-input">Fluorophore ou cofacteur co-embarqué (optionnel)</label>
+                  <label for="reporter-ligand-input">Fluorophore rapporteur (DFHBI-1T, PubChem ou .sdf)</label>
                   <div class="input-group">
                     <input id="reporter-ligand-input" class="input mono" type="text" value="inputs/ligands/DFHBI-1T.sdf" placeholder="Nom PubChem, CID ou .sdf" />
                     <button id="btn-fetch-pubchem" class="btn btn-secondary" type="button" title="Télécharger le conformère 3D depuis PubChem">PubChem 3D</button>
@@ -888,7 +897,7 @@
   </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="/static/mol_views.js?v=20261130"></script>
-  <script src="/static/app.js?v=20261130"></script>
+  <script src="/static/mol_views.js?v=20261130c"></script>
+  <script src="/static/app.js?v=20261130c"></script>
 </body>
 </html>

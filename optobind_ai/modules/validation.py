@@ -1661,15 +1661,45 @@ def _write_chai_fasta(
     target_pdb: Path | str | None = None,
 ) -> None:
     """
-    Écrit le fichier FASTA multi-entité au format Chai-1 en détectant dynamiquement
-    le(s) ion(s) métallique(s) présent(s) dans ``target_pdb`` (Ca2+, Mg2+, Zn2+,
-    Fe2+, Cu2+, Mn2+, lanthanides, etc.). Si ``target_pdb`` est fourni et ne
-    contient aucun métal (mode poche ligand / binder pur), aucun ion fantôme
-    n'est injecté.
+    Écrit le fichier FASTA multi-entité au format Chai-1 en gérant dynamiquement :
+      - Tout ion métallique présent dans ``target_pdb`` (Ca2+, Mg2+, Zn2+, Fe2+, ...).
+      - Le mode **Biosenseur** sur ``ligand_pocket`` (complexe ternaire Protéine +
+        Ligand cible + Fluorophore rapporteur) et sur ``protein_binder`` (complexe
+        ternaire Protéine cible + Binder conçu + Fluorophore rapporteur).
+      - Le mode **non-biosenseur** (``OPTOBIND BIOSENSOR: false``) sans injecter
+        de fluorophore fantôme.
     """
-    lines = [f">protein|name=designed_protein\n{protein_seq}\n"]
-    if ligand_smiles:
-        lines.append(f">ligand|name=DFHBI-1T\n{ligand_smiles}\n")
+    from optobind_ai.modules.pdb_builder import extract_biosensor_metadata
+
+    meta = extract_biosensor_metadata(target_pdb) if target_pdb is not None else {}
+    mode = meta.get("mode")
+    is_biosensor = meta.get("biosensor")
+    target_lig_sdf = meta.get("target_ligand_sdf")
+    reporter_sdf = meta.get("reporter_sdf")
+    target_prot_seq = meta.get("target_protein_sequence") or ""
+
+    lines: list[str] = []
+
+    if mode == "protein_binder" and target_prot_seq:
+        lines.append(f">protein|name=target_protein\n{target_prot_seq}\n")
+        lines.append(f">protein|name=designed_binder\n{protein_seq}\n")
+        if is_biosensor:
+            rep_smi = _sdf_to_smiles(reporter_sdf, logging.getLogger("optobind")) if (reporter_sdf and reporter_sdf.is_file()) else ligand_smiles
+            if rep_smi:
+                lines.append(f">ligand|name=fluorophore_reporter\n{rep_smi}\n")
+    elif mode == "ligand_pocket" and is_biosensor:
+        lines.append(f">protein|name=designed_protein\n{protein_seq}\n")
+        tgt_smi = _sdf_to_smiles(target_lig_sdf, logging.getLogger("optobind")) if (target_lig_sdf and target_lig_sdf.is_file()) else ""
+        rep_smi = _sdf_to_smiles(reporter_sdf, logging.getLogger("optobind")) if (reporter_sdf and reporter_sdf.is_file()) else ligand_smiles
+        if tgt_smi:
+            lines.append(f">ligand|name=target_ligand\n{tgt_smi}\n")
+        if rep_smi:
+            lines.append(f">ligand|name=fluorophore_reporter\n{rep_smi}\n")
+    else:
+        lines.append(f">protein|name=designed_protein\n{protein_seq}\n")
+        # En mode metal_site non-biosenseur explicite, ne pas injecter de fluorophore fantôme
+        if ligand_smiles and not (mode == "metal_site" and is_biosensor is False):
+            lines.append(f">ligand|name=DFHBI-1T\n{ligand_smiles}\n")
 
     if target_pdb is not None:
         metals = detect_target_metals(target_pdb)
