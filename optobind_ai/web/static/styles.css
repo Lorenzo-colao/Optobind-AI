@@ -992,14 +992,8 @@ html, body {
   position: relative;
   flex: 1;
   min-height: 300px;
-  background: radial-gradient(circle at 50% 42%, #131e2c 0%, #090f17 100%);
+  background: var(--bg-canvas-3d);
   overflow: hidden;
-}
-
-.mol-stage:fullscreen {
-  width: 100vw;
-  height: 100vh;
-  background: radial-gradient(circle at 50% 42%, #131e2c 0%, #090f17 100%);
 }
 
 .mol-stage-tall { min-height: 360px; }
@@ -1009,26 +1003,65 @@ html, body {
   inset: 0;
   width: 100%;
   height: 100%;
-  cursor: grab;
-  touch-action: none;
-  user-select: none;
 }
 
-.mol-canvas:active { cursor: grabbing; }
-.mol-canvas.is-panning { cursor: move !important; }
-.mol-stage.measuring .mol-canvas { cursor: crosshair; }
+/* ── Mol* Integration Overrides (Clean, Borderless Instrument Look) ──── */
+.mol-stage .msp-plugin {
+  font-family: var(--font-sans);
+}
+
+.mol-stage .msp-plugin .msp-layout-standard {
+  border: none !important;
+}
+
+.mol-stage .msp-plugin .msp-layout-expanded {
+  z-index: 250 !important;
+}
+
+.mol-stage .msp-plugin .msp-viewport-controls-buttons {
+  gap: 3px;
+}
+
+[data-theme="dark"] .mol-stage .msp-plugin .msp-viewport-controls-buttons .msp-btn {
+  background: oklch(15% 0.018 230 / 0.82) !important;
+  color: oklch(88% 0.012 220) !important;
+  border: 1px solid oklch(30% 0.022 226 / 0.72) !important;
+  border-radius: 5px;
+}
+
+[data-theme="dark"] .mol-stage .msp-plugin .msp-viewport-controls-buttons .msp-btn:hover {
+  background: oklch(24% 0.024 226 / 0.94) !important;
+  color: oklch(98% 0.005 220) !important;
+  outline: none !important;
+}
+
+[data-theme="dark"] .mol-stage .msp-plugin .msp-highlight-info {
+  background: oklch(13% 0.016 232 / 0.88) !important;
+  color: oklch(92% 0.01 220) !important;
+  border: 1px solid oklch(30% 0.02 228 / 0.7) !important;
+  border-radius: 5px;
+}
 
 .mol-hud-top {
   position: absolute;
   top: 10px;
   left: 10px;
-  right: 10px;
-  z-index: 6;
+  right: auto;
+  z-index: 20;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 6px;
   pointer-events: none;
+}
+
+.mol-stage.mol-controls-open .mol-hud-top {
+  top: auto;
+  bottom: 10px;
+}
+
+.mol-stage.mol-controls-open .mol-legend {
+  display: none;
 }
 
 .mol-float-bar {

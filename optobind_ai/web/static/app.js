@@ -77,6 +77,8 @@
     return data;
   }
 
+  let activeMolViews = null;
+
   // ── Theme Switcher (Dark Lab / Light Clinical) ──────────────────────────
   function applyTheme(theme) {
     const t = theme === "light" ? "light" : "dark";
@@ -84,6 +86,7 @@
     localStorage.setItem("optobind_theme", t);
     const lbl = $("theme-toggle-label");
     if (lbl) lbl.textContent = t === "light" ? "Mode sombre" : "Mode clair";
+    if (activeMolViews) activeMolViews.syncViewerThemes(t);
   }
 
   // ── Navigation Rail ─────────────────────────────────────────────────────
@@ -97,16 +100,7 @@
     document.querySelectorAll(".workspace-view").forEach((panel) => {
       panel.classList.toggle("active", panel.id === `view-${tabName}`);
     });
-    setTimeout(() => {
-      if (tabName === "builder" && state.builderViewer) {
-        state.builderViewer.resize();
-        state.builderViewer.render();
-      }
-      if (tabName === "results" && state.inspViewer) {
-        state.inspViewer.resize();
-        state.inspViewer.render();
-      }
-    }, 45);
+    if (activeMolViews) activeMolViews.onTabActivated(tabName);
   }
 
   // ── Workspace & Config Form ─────────────────────────────────────────────
@@ -583,7 +577,7 @@
 
     $("btn-build-pdb").addEventListener("click", molViews.buildTargetPdb);
     $("builder-style-select").addEventListener("change", () => {
-      if (state.builderPdbText) molViews.renderBuilderStructure(state.builderPdbText, state.builderFormat, "", true);
+      if (state.builderPdbText) molViews.applyBuilderStyle();
     });
     $("btn-builder-reset-cam").addEventListener("click", () => {
       molViews.handleViewerToolbarAction("builder", "focus-all");
@@ -703,16 +697,16 @@
 
     $("insp-struct-kind").addEventListener("change", molViews.loadVariantStructure3D);
     $("insp-color-mode").addEventListener("change", () => {
-      if (state.inspPdbText) molViews.renderInspectorStructure(state.inspPdbText, state.inspFormat, true);
+      if (state.inspPdbText) molViews.applyInspectorColor();
     });
     $("insp-repr-mode").addEventListener("change", () => {
-      if (state.inspPdbText) molViews.renderInspectorStructure(state.inspPdbText, state.inspFormat, true);
+      if (state.inspPdbText) molViews.applyInspectorRepr();
     });
     $("btn-insp-surface").addEventListener("click", () => {
       state.showSurface = !state.showSurface;
       $("btn-insp-surface").classList.toggle("btn-primary", state.showSurface);
       $("btn-insp-surface").classList.toggle("btn-secondary", !state.showSurface);
-      if (state.inspPdbText) molViews.renderInspectorStructure(state.inspPdbText, state.inspFormat, true);
+      if (state.inspPdbText) molViews.applyInspectorSurface();
     });
     $("btn-insp-reset").addEventListener("click", () => {
       molViews.handleViewerToolbarAction("insp", "focus-all");
@@ -760,6 +754,7 @@
       switchTab,
       loadWorkspace,
     });
+    activeMolViews = molViews;
 
     bindEvents(molViews);
     await loadWorkspace();

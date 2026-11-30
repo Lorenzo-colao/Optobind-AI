@@ -8,8 +8,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/vendor/molstar/molstar.css" />
   <link rel="stylesheet" href="/static/styles.css" />
-  <script src="/static/vendor/3Dmol-min.js"></script>
+  <script src="/static/vendor/molstar/molstar.js"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -361,31 +362,19 @@
             <div class="mol-stage" id="builder-mol-stage">
               <div id="builder-mol-canvas" class="mol-canvas"></div>
               <div id="builder-mol-empty" class="mol-empty">
-                <p>Inspectez un code PDB ou générez une cible pour visualiser le complexe 3D.</p>
+                <p>Inspectez un code PDB ou générez une cible pour visualiser le complexe 3D dans Mol*.</p>
               </div>
 
               <div class="mol-hud-top">
-                <div class="mol-float-bar" role="toolbar" aria-label="Contrôles caméra 3D">
-                  <button class="mol-tool-btn" data-viewer="builder" data-mol-action="focus-all" type="button" title="Vue complète (double-clic)">Tout</button>
-                  <button class="mol-tool-btn" data-viewer="builder" data-mol-action="focus-metal" type="button" title="Zoomer sur le site métallique" hidden>Zn²⁺</button>
-                  <button class="mol-tool-btn" data-viewer="builder" data-mol-action="focus-ligand" type="button" title="Zoomer sur la poche ligand" hidden>Ligand</button>
+                <div class="mol-float-bar" role="toolbar" aria-label="Raccourcis Mol* 3D">
+                  <button class="mol-tool-btn" data-viewer="builder" data-mol-action="focus-all" type="button" title="Vue complète">Tout</button>
+                  <button class="mol-tool-btn" data-viewer="builder" data-mol-action="focus-metal" type="button" title="Focus Mol* sur le site métallique" hidden>Zn²⁺</button>
+                  <button class="mol-tool-btn" data-viewer="builder" data-mol-action="focus-ligand" type="button" title="Focus Mol* sur la poche ligand" hidden>Ligand</button>
                   <span class="mol-tool-sep" aria-hidden="true"></span>
-                  <button class="mol-tool-btn active" data-viewer="builder" data-mol-action="toggle-bonds" type="button" title="Afficher ou masquer les liaisons en pointillé (coordination + H-bonds)">Liaisons</button>
-                  <button class="mol-tool-btn" data-viewer="builder" data-mol-action="toggle-dists" type="button" title="Afficher ou masquer les distances (Å)">Å</button>
-                  <button class="mol-tool-btn" data-viewer="builder" data-mol-action="toggle-measure" type="button" title="Mesurer la distance entre 2 atomes">Mesurer</button>
+                  <button class="mol-tool-btn active" data-viewer="builder" data-mol-action="toggle-bonds" type="button" title="Afficher ou masquer les interactions non-covalentes en pointillé">Liaisons</button>
                   <button class="mol-tool-btn" data-viewer="builder" data-mol-action="toggle-spin" type="button" title="Rotation douce">Spin</button>
-                  <button class="mol-tool-btn" data-viewer="builder" data-mol-action="fullscreen" type="button" title="Plein écran">Plein écran</button>
-                  <button class="mol-tool-btn" data-viewer="builder" data-mol-action="snapshot" type="button" title="Télécharger une capture PNG">PNG</button>
+                  <button class="mol-tool-btn" data-viewer="builder" data-mol-action="toggle-controls" type="button" title="Ouvrir la séquence et les contrôles avancés Mol*">Mol*</button>
                 </div>
-                <div id="builder-mol-hud" class="mol-atom-badge mono">Gauche : pivoter · Droit : déplacer · Molette : zoom</div>
-              </div>
-
-              <div class="mol-legend" aria-label="Légende couleurs 3D">
-                <span class="legend-tag"><i style="background:#7c90a6"></i>Squelette</span>
-                <span class="legend-tag"><i style="background:#f0a830"></i>Motif coordinant</span>
-                <span class="legend-tag"><i class="dash" style="border-color:#22d3ee"></i>Coord. Zn²⁺</span>
-                <span class="legend-tag"><i class="dash" style="border-color:#fbbf24"></i>Liaisons H</span>
-                <span class="legend-tag"><i style="background:#1ec98a"></i>Ligand</span>
               </div>
             </div>
 
@@ -748,8 +737,9 @@
                   </select>
                   <select id="insp-color-mode" class="select-compact" aria-label="Coloration 3D">
                     <option value="plddt">pLDDT</option>
-                    <option value="spectrum">Spectre N→C</option>
                     <option value="chain">Chaîne</option>
+                    <option value="spectrum">Spectre N→C</option>
+                    <option value="illustrative">Illustratif</option>
                   </select>
                   <select id="insp-repr-mode" class="select-compact" aria-label="Représentation 3D">
                     <option value="cartoon">Ruban</option>
@@ -765,30 +755,26 @@
               <div class="mol-stage mol-stage-tall" id="insp-mol-stage">
                 <div id="insp-mol-canvas" class="mol-canvas"></div>
                 <div id="insp-mol-empty" class="mol-empty">
-                  <p>Cliquez sur un variant validé pour afficher son complexe 3D interactif.</p>
+                  <p>Cliquez sur un variant validé pour afficher son complexe 3D dans Mol*.</p>
                 </div>
 
                 <div class="mol-hud-top">
-                  <div class="mol-float-bar" role="toolbar" aria-label="Outils 3D interactifs">
-                    <button class="mol-tool-btn" data-viewer="insp" data-mol-action="focus-all" type="button" title="Vue complète (double-clic)">Tout</button>
-                    <button class="mol-tool-btn" data-viewer="insp" data-mol-action="focus-metal" type="button" title="Zoomer sur le site Zn²⁺" hidden>Zn²⁺</button>
-                    <button class="mol-tool-btn" data-viewer="insp" data-mol-action="focus-ligand" type="button" title="Zoomer sur le ligand / fluorophore" hidden>Ligand</button>
+                  <div class="mol-float-bar" role="toolbar" aria-label="Raccourcis Mol* 3D">
+                    <button class="mol-tool-btn" data-viewer="insp" data-mol-action="focus-all" type="button" title="Vue complète">Tout</button>
+                    <button class="mol-tool-btn" data-viewer="insp" data-mol-action="focus-metal" type="button" title="Focus Mol* sur le site Zn²⁺ et ses liaisons" hidden>Zn²⁺</button>
+                    <button class="mol-tool-btn" data-viewer="insp" data-mol-action="focus-ligand" type="button" title="Focus Mol* sur la poche ligand et ses liaisons H" hidden>Ligand</button>
                     <span class="mol-tool-sep" aria-hidden="true"></span>
-                    <button class="mol-tool-btn active" data-viewer="insp" data-mol-action="toggle-bonds" type="button" title="Afficher ou masquer les liaisons en pointillé (coordination + liaisons H)">Liaisons</button>
-                    <button class="mol-tool-btn" data-viewer="insp" data-mol-action="toggle-dists" type="button" title="Afficher ou masquer les distances (Å)">Å</button>
-                    <button class="mol-tool-btn" data-viewer="insp" data-mol-action="toggle-measure" type="button" title="Mesurer la distance entre 2 atomes">Mesurer</button>
+                    <button class="mol-tool-btn active" data-viewer="insp" data-mol-action="toggle-bonds" type="button" title="Afficher ou masquer les interactions non-covalentes en pointillé">Liaisons</button>
                     <button class="mol-tool-btn" data-viewer="insp" data-mol-action="toggle-spin" type="button" title="Rotation douce">Spin</button>
-                    <button class="mol-tool-btn" data-viewer="insp" data-mol-action="fullscreen" type="button" title="Plein écran">⛶</button>
-                    <button class="mol-tool-btn" data-viewer="insp" data-mol-action="snapshot" type="button" title="Capture PNG">PNG</button>
+                    <button class="mol-tool-btn" data-viewer="insp" data-mol-action="toggle-controls" type="button" title="Ouvrir la séquence et les contrôles avancés Mol*">Mol*</button>
                   </div>
-                  <div id="insp-mol-hud" class="mol-atom-badge mono">Gauche : pivoter · Droit : déplacer · Clic : zoomer</div>
                 </div>
 
-                <div class="mol-legend">
-                  <span class="legend-tag"><i style="background:#3b82f6"></i>pLDDT &ge; 90</span>
-                  <span class="legend-tag"><i class="dash" style="border-color:#22d3ee"></i>Coord. Zn²⁺</span>
-                  <span class="legend-tag"><i class="dash" style="border-color:#fbbf24"></i>Liaisons H</span>
-                  <span class="legend-tag"><i style="background:#1ec98a"></i>DFHBI-1T</span>
+                <div class="mol-legend" id="insp-plddt-legend">
+                  <span class="legend-tag"><i style="background:#0053d6"></i>&ge; 90</span>
+                  <span class="legend-tag"><i style="background:#65cbf3"></i>70–90</span>
+                  <span class="legend-tag"><i style="background:#ffdb13"></i>50–70</span>
+                  <span class="legend-tag"><i style="background:#ff7d45"></i>&lt; 50</span>
                 </div>
               </div>
 
