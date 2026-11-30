@@ -276,6 +276,19 @@
                 </div>
               </div>
 
+              <div id="ligand-pocket-fields" hidden>
+                <div class="grid-2">
+                  <div class="field">
+                    <label for="pocket-max-anchors">Résidus d'ancrage <span class="label-hint">(0 = de novo)</span></label>
+                    <input id="pocket-max-anchors" class="input mono" type="number" min="0" max="12" value="4" />
+                  </div>
+                  <div class="field">
+                    <label for="pocket-cutoff-input">Rayon de poche (Å)</label>
+                    <input id="pocket-cutoff-input" class="input mono" type="number" step="0.5" min="3.0" max="6.5" value="4.5" />
+                  </div>
+                </div>
+              </div>
+
               <div id="protein-binder-fields" hidden>
                 <div class="grid-2">
                   <div class="field">
@@ -291,7 +304,7 @@
             </div>
 
             <div class="form-section">
-              <h2 class="section-label">Rapporteur allostérique &amp; sortie</h2>
+              <h2 class="section-label">Rapporteur &amp; paramètres de sortie</h2>
               <div id="reporter-fields">
                 <div class="field">
                   <label for="reporter-ligand-input">Fluorophore ou cofacteur co-embarqué (optionnel)</label>
@@ -300,16 +313,15 @@
                     <button id="btn-fetch-pubchem" class="btn btn-secondary" type="button" title="Télécharger le conformère 3D depuis PubChem">PubChem 3D</button>
                   </div>
                 </div>
-                <div class="grid-2">
-                  <div class="field">
-                    <label for="reporter-dist-input">Distance allostérique (Å)</label>
-                    <input id="reporter-dist-input" class="input mono" type="number" step="0.5" min="5.5" max="15.0" value="8.5" />
-                  </div>
-                  <div class="field">
-                    <label for="builder-out-name">Fichier PDB généré</label>
-                    <input id="builder-out-name" class="input mono" type="text" value="zn2+_1a1l_auto.pdb" />
-                  </div>
+                <div class="field">
+                  <label for="reporter-dist-input">Distance allostérique (Å)</label>
+                  <input id="reporter-dist-input" class="input mono" type="number" step="0.5" min="5.5" max="15.0" value="8.5" />
                 </div>
+              </div>
+
+              <div class="field">
+                <label for="builder-out-name">Fichier PDB généré</label>
+                <input id="builder-out-name" class="input mono" type="text" value="zn2+_1a1l_auto.pdb" />
               </div>
 
               <div class="grid-2">

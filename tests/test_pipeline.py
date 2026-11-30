@@ -503,8 +503,25 @@ class TestPdbBuilderAndOptimizations:
         from optobind_ai.modules.sequencing import _prepare_scaffold_for_ligandmpnn
         from optobind_ai.utils.io_helpers import Scaffold, DesignedSequence
 
-        # 1. Cible Ca2+ réelle (6jju_metal_site.pdb)
-        ca_pdb = Path("inputs/targets/6jju_metal_site.pdb")
+        # 1. Cible Ca2+ octaédrique autonome (géométrie 6JJU : VAL1/ALA2/ILE3/GLU4/ASN5/ASP6 + CA)
+        ca_pdb = tmp_path / "ca_6jju_site.pdb"
+        ca_pdb.write_text(
+            "ATOM      1  CA  VAL A   1      32.525  19.581  58.477  1.00 86.62           C\n"
+            "ATOM      2  O   VAL A   1      30.849  18.304  57.308  1.00 88.05           O\n"
+            "ATOM      3  CA  ALA A   2      29.065  18.291  59.387  1.00 89.02           C\n"
+            "ATOM      4  O   ALA A   2      27.499  18.104  57.580  1.00 89.55           O\n"
+            "ATOM      5  CA  ILE A   3      29.378  20.633  54.199  1.00 86.43           C\n"
+            "ATOM      6  O   ILE A   3      29.049  18.260  54.069  1.00 88.19           O\n"
+            "ATOM      7  CA  GLU A   4      31.497  16.384  51.233  1.00 89.77           C\n"
+            "ATOM      8  OE2 GLU A   4      29.481  15.664  54.117  1.00 85.81           O\n"
+            "ATOM      9  CA  ASN A   5      28.686  13.856  59.932  1.00 84.69           C\n"
+            "ATOM     10  OD1 ASN A   5      30.172  15.505  57.758  1.00 85.85           O\n"
+            "ATOM     11  CA  ASP A   6      26.132  12.369  55.437  1.00 77.67           C\n"
+            "ATOM     12  OD2 ASP A   6      26.381  15.936  56.267  1.00 83.19           O\n"
+            "HETATM   13 CA    CA A 100      28.997  16.832  55.978  1.00 20.00          CA\n"
+            "END\n",
+            encoding="utf-8",
+        )
         if ca_pdb.is_file():
             metals = detect_target_metals(ca_pdb)
             assert len(metals) == 1
@@ -600,6 +617,56 @@ class TestPdbBuilderAndOptimizations:
         fa_none_txt = fa_none.read_text(encoding="utf-8")
         assert "[Zn+2]" not in fa_none_txt
         assert ">ligand|name=DFHBI-1T\nCCO" in fa_none_txt
+
+    def test_ligand_pocket_configurable_anchor_residues(self, tmp_path):
+        from optobind_ai.modules.pdb_builder import build_target_pdb
+
+        # Construire un PDB synthétique avec 1 ligand LIG entouré de 8 résidus protéiques à < 4.5 Å
+        lines = []
+        serial = 1
+        for i in range(1, 9):
+            x = float(i) * 1.2
+            lines.append(
+                f"ATOM  {serial:5d}  CA  ALA A{i:4d}    {x:8.3f}   0.000   0.000  1.00 80.00           C"
+            )
+            serial += 1
+        for j in range(4):
+            lines.append(
+                f"HETATM{serial:5d}  C{j+1:<2d} ATP B 200    {3.0 + j*1.2:8.3f}   3.000   0.000  1.00 20.00           C"
+            )
+            serial += 1
+        lines.append("END\n")
+        src = tmp_path / "pocket_src.pdb"
+        src.write_text("\n".join(lines), encoding="utf-8")
+
+        # 7 résidus d'ancrage demandés
+        res7 = build_target_pdb(
+            src,
+            tmp_path / "out7.pdb",
+            mode="ligand_pocket",
+            ligand_id="ATP",
+            pocket_cutoff=6.0,
+            max_anchor_residues=7,
+            min_length=80,
+            max_length=120,
+        )
+        assert len(res7.motif_summary) == 7
+        assert len(res7.hotspot_residues) == 7
+
+        # 0 résidu d'ancrage (100 % de novo autour du ligand)
+        res0 = build_target_pdb(
+            src,
+            tmp_path / "out0.pdb",
+            mode="ligand_pocket",
+            ligand_id="ATP",
+            pocket_cutoff=6.0,
+            max_anchor_residues=0,
+            min_length=70,
+            max_length=100,
+        )
+        assert len(res0.motif_summary) == 0
+        assert res0.recommended_contigs == "70-100"
+
 
 
 

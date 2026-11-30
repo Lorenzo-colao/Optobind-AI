@@ -557,7 +557,13 @@
         btn.classList.add("active");
         state.builderMode = btn.dataset.mode;
         $("protein-binder-fields").hidden = state.builderMode !== "protein_binder";
+        $("ligand-pocket-fields").hidden = state.builderMode !== "ligand_pocket";
         $("reporter-fields").hidden = state.builderMode !== "metal_site";
+        const src = $("pdb-source-input")?.value.trim();
+        if (src) {
+          const slug = src.split("/").pop().replace(/\.(pdb|cif|mmcif)$/i, "").toLowerCase();
+          $("builder-out-name").value = `${slug}_${state.builderMode}.pdb`;
+        }
         molViews.renderEntityList();
       });
     });

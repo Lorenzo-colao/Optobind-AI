@@ -983,7 +983,8 @@ def build_target_pdb(
     reporter_distance: float = 8.5,
     target_chain: str | None = None,
     residue_range: tuple[int, int] | None = None,
-    pocket_cutoff: float = 4.2,
+    pocket_cutoff: float = 4.5,
+    max_anchor_residues: int = 4,
     min_length: int = 70,
     max_length: int = 100,
     cache_dir: Path | None = None,
@@ -1189,14 +1190,24 @@ def build_target_pdb(
 
         lig_coords = np.array([a["coord"] for a in lig_res["atoms"]], dtype=np.float64)
         pocket_candidates = _find_pocket_residues(lig_coords, prot_residues, cutoff=pocket_cutoff)
-        # Conserver les 3 à 4 résidus d'ancrage polaires/aromatiques les plus proches
-        anchor_res = pocket_candidates[:4]
-        anchor_res.sort(key=lambda r: (r["chain"], r["res_seq"]))
-
-        contigs_str, gap_details = synthesize_optimal_contigs(
-            anchor_res, min_length=min_length, max_length=max_length, chain_id="A"
-        )
-        hotspots = [f"A{i}" for i in range(1, len(anchor_res) + 1)]
+        n_anchors = max(0, min(12, int(max_anchor_residues)))
+        if n_anchors == 0:
+            anchor_res = []
+            contigs_str = f"{min_length}-{max_length}"
+            gap_details = []
+            hotspots = []
+        else:
+            anchor_res = pocket_candidates[:n_anchors]
+            anchor_res.sort(key=lambda r: (r["chain"], r["res_seq"]))
+            if len(anchor_res) > 6 and max_length < 110:
+                warnings_list.append(
+                    f"{len(anchor_res)} résidus d'ancrage fixés pour max_length={max_length} AA : "
+                    "pensez à augmenter la longueur max (110–150 AA) pour faciliter la fermeture des boucles RFdiffusion."
+                )
+            contigs_str, gap_details = synthesize_optimal_contigs(
+                anchor_res, min_length=min_length, max_length=max_length, chain_id="A"
+            )
+            hotspots = [f"A{i}" for i in range(1, len(anchor_res) + 1)]
 
         pdb_lines = [
             f"REMARK   OptoBind-AI Automated Target PDB Builder (mode=ligand_pocket, source={source})",

@@ -825,6 +825,7 @@
       btn.textContent = "Synthèse 3D en cours...";
 
       try {
+        const rawAnchors = parseInt($("pocket-max-anchors")?.value, 10);
         const payload = {
           source: src,
           mode: state.builderMode,
@@ -833,6 +834,8 @@
           ligand_id: state.selectedLigandId,
           reporter_ligand: state.builderMode === "metal_site" ? $("reporter-ligand-input").value.trim() : "",
           reporter_distance: parseFloat($("reporter-dist-input").value) || 8.5,
+          pocket_cutoff: parseFloat($("pocket-cutoff-input")?.value) || 4.5,
+          max_anchor_residues: Number.isFinite(rawAnchors) ? rawAnchors : 4,
           target_chain: $("binder-chain-input").value.trim(),
           residue_range: $("binder-range-input").value.trim(),
           min_length: parseInt($("builder-min-len").value, 10) || 70,
