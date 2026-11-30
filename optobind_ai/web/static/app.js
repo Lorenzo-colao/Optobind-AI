@@ -583,13 +583,16 @@
 
     $("btn-build-pdb").addEventListener("click", molViews.buildTargetPdb);
     $("builder-style-select").addEventListener("change", () => {
-      if (state.builderPdbText) molViews.renderBuilderStructure(state.builderPdbText, state.builderFormat);
+      if (state.builderPdbText) molViews.renderBuilderStructure(state.builderPdbText, state.builderFormat, "", true);
     });
     $("btn-builder-reset-cam").addEventListener("click", () => {
-      if (state.builderViewer) {
-        state.builderViewer.zoomTo();
-        state.builderViewer.render();
-      }
+      molViews.handleViewerToolbarAction("builder", "focus-all");
+    });
+
+    document.querySelectorAll(".mol-tool-btn[data-viewer]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        molViews.handleViewerToolbarAction(btn.dataset.viewer, btn.dataset.molAction);
+      });
     });
 
     $("btn-apply-to-pipeline").addEventListener("click", async () => {
@@ -700,19 +703,19 @@
 
     $("insp-struct-kind").addEventListener("change", molViews.loadVariantStructure3D);
     $("insp-color-mode").addEventListener("change", () => {
-      if (state.inspPdbText) molViews.renderInspectorStructure(state.inspPdbText, state.inspFormat);
+      if (state.inspPdbText) molViews.renderInspectorStructure(state.inspPdbText, state.inspFormat, true);
+    });
+    $("insp-repr-mode").addEventListener("change", () => {
+      if (state.inspPdbText) molViews.renderInspectorStructure(state.inspPdbText, state.inspFormat, true);
     });
     $("btn-insp-surface").addEventListener("click", () => {
       state.showSurface = !state.showSurface;
       $("btn-insp-surface").classList.toggle("btn-primary", state.showSurface);
       $("btn-insp-surface").classList.toggle("btn-secondary", !state.showSurface);
-      if (state.inspPdbText) molViews.renderInspectorStructure(state.inspPdbText, state.inspFormat);
+      if (state.inspPdbText) molViews.renderInspectorStructure(state.inspPdbText, state.inspFormat, true);
     });
     $("btn-insp-reset").addEventListener("click", () => {
-      if (state.inspViewer) {
-        state.inspViewer.zoomTo();
-        state.inspViewer.render();
-      }
+      molViews.handleViewerToolbarAction("insp", "focus-all");
     });
 
     $("btn-copy-prot-seq").addEventListener("click", () => {

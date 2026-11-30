@@ -27,62 +27,437 @@
       .replace(/"/g, "&quot;");
   }
 
-  function ensureViewer(containerId, existing) {
-    if (existing) {
-      existing.resize();
-      return existing;
+  function formatAtomReadout(atom, hasPlddt) {
+    if (!atom) return "";
+    const elem = (atom.elem || "").toUpperCase();
+    const resn = (atom.resn || "").toUpperCase();
+    const atomName = (atom.atom || "").trim();
+    const chain = atom.chain ? `Ch.${atom.chain}` : "";
+    if (METAL_SET.has(elem) || METAL_SET.has(resn)) {
+      return `${resn || elem} ${atom.resi ?? ""} ${chain} · Ion métallique`.replace(/\s+/g, " ").trim();
     }
-    const el = $(containerId);
-    if (!el || typeof $3Dmol === "undefined") return null;
-    return $3Dmol.createViewer(el, {
-      backgroundColor: "#0b1118",
-      antialias: true,
-    });
+    if (atom.hetflag) {
+      return `${resn || "LIG"} ${atom.resi ?? ""} · ${atomName || elem} (Ligand)`.replace(/\s+/g, " ").trim();
+    }
+    const plddtPart = hasPlddt && Number.isFinite(atom.b) && atom.b > 0 ? ` · pLDDT ${atom.b.toFixed(1)}` : "";
+    return `${resn} ${atom.resi ?? ""} · ${atomName} (${chain || "A"})${plddtPart}`.replace(/\s+/g, " ").trim();
   }
 
-  function drawMetalCoordination(viewer, model) {
-    const atoms = model.selectedAtoms({});
-    const metalAtoms = atoms.filter(
-      (a) => METAL_SET.has((a.elem || "").toUpperCase()) || METAL_SET.has((a.resn || "").toUpperCase())
-    );
-    const donorAtoms = atoms.filter((a) => DONOR_SET.has((a.atom || "").trim().toUpperCase()));
+  function createInteractiveController({ key, stageId, canvasId, hudId, defaultHint, onRestyle }) {
+    const ctrl = {
+      key,
+      stageId,
+      canvasId,
+      hudId,
+      defaultHint,
+      onRestyle,
+      viewer: null,
+      model: null,
+      hasPlddt: false,
+      showMetalDistances: false,
+      measureMode: false,
+      measureAnchor: null,
+      measureShapes: [],
+      measureLabels: [],
+      metalBonds: [],
+      metalLabels: [],
+      metalAtoms: [],
+      ligandAtoms: [],
+      focusedAtom: null,
+      spinning: false,
+      resizeBound: false,
+    };
 
-    metalAtoms.forEach((m) => {
-      donorAtoms.forEach((d) => {
-        const dx = m.x - d.x;
-        const dy = m.y - d.y;
-        const dz = m.z - d.z;
-        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-        if (dist <= 2.95) {
-          viewer.addCylinder({
-            start: { x: m.x, y: m.y, z: m.z },
-            end: { x: d.x, y: d.y, z: d.z },
-            radius: 0.07,
+    function getToolBtn(action) {
+      return document.querySelector(`.mol-tool-btn[data-viewer="${key}"][data-mol-action="${action}"]`);
+    }
+
+    function setHud(text, mode = "") {
+      const el = $(hudId);
+      if (!el) return;
+      el.textContent = text || defaultHint;
+      el.classList.toggle("is-active", mode === "active");
+      el.classList.toggle("is-measure", mode === "measure");
+    }
+
+    function restoreIdleHud() {
+      if (ctrl.measureMode) {
+        if (ctrl.measureAnchor) {
+          setHud(`Atome 1 : ${ctrl.measureAnchor.short} · cliquez un 2e atome`, "measure");
+        } else {
+          setHud("Mode mesure : cliquez 2 atomes pour mesurer (Å)", "measure");
+        }
+        return;
+      }
+      if (ctrl.focusedAtom) {
+        setHud(`Focus : ${ctrl.focusedAtom.short} · double-clic pour vue complète`, "active");
+        return;
+      }
+      setHud(defaultHint, "");
+    }
+
+    function ensure() {
+      const canvasEl = $(canvasId);
+      const stageEl = $(stageId);
+      if (!canvasEl || typeof $3Dmol === "undefined") return null;
+
+      if (!ctrl.viewer) {
+        ctrl.viewer = $3Dmol.createViewer(canvasEl, {
+          backgroundColor: "#0c141f",
+          antialias: true,
+        });
+
+        // Arrêter la rotation douce dès que l'utilisateur saisit la molécule
+        canvasEl.addEventListener("pointerdown", () => {
+          if (ctrl.spinning) setSpin(false);
+        });
+
+        // Double-clic : retour fluide à la vue complète
+        canvasEl.addEventListener("dblclick", () => {
+          focusAll();
+        });
+
+        if (!ctrl.resizeBound) {
+          ctrl.resizeBound = true;
+          if (typeof ResizeObserver !== "undefined" && stageEl) {
+            const ro = new ResizeObserver(() => {
+              if (ctrl.viewer && canvasEl.offsetWidth > 20 && canvasEl.offsetHeight > 20) {
+                ctrl.viewer.resize();
+                ctrl.viewer.render();
+              }
+            });
+            ro.observe(stageEl);
+          }
+          document.addEventListener("fullscreenchange", () => {
+            if (ctrl.viewer) {
+              setTimeout(() => {
+                ctrl.viewer.resize();
+                ctrl.viewer.render();
+              }, 60);
+            }
+          });
+        }
+      } else {
+        ctrl.viewer.resize();
+      }
+      return ctrl.viewer;
+    }
+
+    function clearMetalLabels() {
+      if (!ctrl.viewer) return;
+      ctrl.metalLabels.forEach((lbl) => {
+        try { ctrl.viewer.removeLabel(lbl); } catch { /* ignore */ }
+      });
+      ctrl.metalLabels = [];
+    }
+
+    function syncMetalDistanceLabels() {
+      if (!ctrl.viewer) return;
+      clearMetalLabels();
+      if (ctrl.showMetalDistances) {
+        ctrl.metalBonds.forEach(({ m, d, dist }) => {
+          const lbl = ctrl.viewer.addLabel(`${dist.toFixed(2)} Å`, {
+            position: { x: (m.x + d.x) / 2, y: (m.y + d.y) / 2, z: (m.z + d.z) / 2 },
+            fontSize: 10,
+            fontColor: "#eef5fa",
+            backgroundColor: "#0d1722",
+            backgroundOpacity: 0.86,
+            borderColor: "#18b7c9",
+            borderThickness: 1,
+            inFront: true,
+          });
+          ctrl.metalLabels.push(lbl);
+        });
+      }
+      const btn = getToolBtn("toggle-dists");
+      if (btn) btn.classList.toggle("active", ctrl.showMetalDistances);
+      ctrl.viewer.render();
+    }
+
+    function drawMetalBonds() {
+      if (!ctrl.viewer || !ctrl.model) return;
+      const atoms = ctrl.model.selectedAtoms({});
+      ctrl.metalAtoms = atoms.filter(
+        (a) => METAL_SET.has((a.elem || "").toUpperCase()) || METAL_SET.has((a.resn || "").toUpperCase())
+      );
+      ctrl.ligandAtoms = atoms.filter((a) => {
+        const resn = (a.resn || "").toUpperCase();
+        const elem = (a.elem || "").toUpperCase();
+        return a.hetflag && resn !== "HOH" && resn !== "WAT" && !METAL_SET.has(elem) && !METAL_SET.has(resn);
+      });
+
+      const donorAtoms = atoms.filter((a) => DONOR_SET.has((a.atom || "").trim().toUpperCase()));
+      ctrl.metalBonds = [];
+
+      ctrl.metalAtoms.forEach((m) => {
+        donorAtoms.forEach((d) => {
+          const dist = Math.hypot(m.x - d.x, m.y - d.y, m.z - d.z);
+          if (dist <= 2.95) {
+            ctrl.metalBonds.push({ m, d, dist });
+            ctrl.viewer.addCylinder({
+              start: { x: m.x, y: m.y, z: m.z },
+              end: { x: d.x, y: d.y, z: d.z },
+              radius: 0.065,
+              dashed: true,
+              dashLength: 0.18,
+              gapLength: 0.14,
+              color: "#18b7c9",
+              fromCap: 1,
+              toCap: 1,
+            });
+          }
+        });
+      });
+
+      const metalBtn = getToolBtn("focus-metal");
+      if (metalBtn) metalBtn.hidden = ctrl.metalAtoms.length === 0;
+      const ligBtn = getToolBtn("focus-ligand");
+      if (ligBtn) ligBtn.hidden = ctrl.ligandAtoms.length === 0;
+      const distBtn = getToolBtn("toggle-dists");
+      if (distBtn) distBtn.hidden = ctrl.metalBonds.length === 0;
+
+      syncMetalDistanceLabels();
+    }
+
+    function clearMeasurements() {
+      if (ctrl.viewer) {
+        ctrl.measureShapes.forEach((s) => {
+          try { ctrl.viewer.removeShape(s); } catch { /* ignore */ }
+        });
+        ctrl.measureLabels.forEach((l) => {
+          try { ctrl.viewer.removeLabel(l); } catch { /* ignore */ }
+        });
+        ctrl.viewer.render();
+      }
+      ctrl.measureShapes = [];
+      ctrl.measureLabels = [];
+      ctrl.measureAnchor = null;
+    }
+
+    function setMeasureMode(active) {
+      ctrl.measureMode = active;
+      const stageEl = $(stageId);
+      if (stageEl) stageEl.classList.toggle("measuring", active);
+      const btn = getToolBtn("toggle-measure");
+      if (btn) btn.classList.toggle("active", active);
+      if (!active) clearMeasurements();
+      restoreIdleHud();
+    }
+
+    function setSpin(active) {
+      ctrl.spinning = active;
+      if (ctrl.viewer) {
+        ctrl.viewer.spin(active ? "y" : false, active ? 0.45 : 0);
+      }
+      const btn = getToolBtn("toggle-spin");
+      if (btn) btn.classList.toggle("active", active);
+    }
+
+    function handleAtomClick(atom) {
+      if (!atom || !ctrl.viewer) return;
+      const short = `${(atom.resn || atom.elem || "").toUpperCase()} ${atom.resi ?? ""}:${(atom.atom || atom.elem || "").trim()}`;
+
+      if (ctrl.measureMode) {
+        if (!ctrl.measureAnchor) {
+          ctrl.measureAnchor = { x: atom.x, y: atom.y, z: atom.z, short };
+          const sp = ctrl.viewer.addSphere({
+            center: { x: atom.x, y: atom.y, z: atom.z },
+            radius: 0.34,
+            color: "#f0a830",
+            opacity: 0.85,
+          });
+          ctrl.measureShapes.push(sp);
+          ctrl.viewer.render();
+          setHud(`Atome 1 : ${short} · cliquez un 2e atome`, "measure");
+        } else {
+          const a = ctrl.measureAnchor;
+          const dist = Math.hypot(atom.x - a.x, atom.y - a.y, atom.z - a.z);
+          const sp2 = ctrl.viewer.addSphere({
+            center: { x: atom.x, y: atom.y, z: atom.z },
+            radius: 0.34,
+            color: "#f0a830",
+            opacity: 0.85,
+          });
+          const cyl = ctrl.viewer.addCylinder({
+            start: { x: a.x, y: a.y, z: a.z },
+            end: { x: atom.x, y: atom.y, z: atom.z },
+            radius: 0.08,
             dashed: true,
-            dashLength: 0.18,
+            dashLength: 0.22,
             gapLength: 0.14,
-            color: "#18b7c9",
+            color: "#f0a830",
             fromCap: 1,
             toCap: 1,
           });
-          viewer.addLabel(`${dist.toFixed(2)} Å`, {
-            position: { x: (m.x + d.x) / 2, y: (m.y + d.y) / 2, z: (m.z + d.z) / 2 },
-            fontSize: 10,
-            fontColor: "#eef3f8",
-            backgroundColor: "#0e1721",
-            backgroundOpacity: 0.84,
-            borderThickness: 0,
+          const lbl = ctrl.viewer.addLabel(`${dist.toFixed(2)} Å`, {
+            position: { x: (a.x + atom.x) / 2, y: (a.y + atom.y) / 2, z: (a.z + atom.z) / 2 },
+            fontSize: 11,
+            fontColor: "#fff8eb",
+            backgroundColor: "#231a0d",
+            backgroundOpacity: 0.9,
+            borderColor: "#f0a830",
+            borderThickness: 1,
+            inFront: true,
           });
+          ctrl.measureShapes.push(sp2, cyl);
+          ctrl.measureLabels.push(lbl);
+          ctrl.measureAnchor = null;
+          ctrl.viewer.render();
+          setHud(`Distance ${a.short} ↔ ${short} : ${dist.toFixed(2)} Å`, "measure");
         }
-      });
-    });
+        return;
+      }
+
+      // Mode exploration : centrage fluide + révélation des chaînes latérales voisines (4.2 Å)
+      ctrl.focusedAtom = { chain: atom.chain, resi: atom.resi, short };
+      const targetSel = { chain: atom.chain, resi: atom.resi };
+      ctrl.viewer.addStyle(
+        { hetflag: false, byres: true, within: { distance: 4.2, sel: targetSel } },
+        { stick: { radius: 0.13, colorscheme: "Jmol" } }
+      );
+      ctrl.viewer.zoomTo({ within: { distance: 4.5, sel: targetSel } }, 440);
+      ctrl.viewer.render();
+      restoreIdleHud();
+    }
+
+    function bindInteractions() {
+      if (!ctrl.viewer) return;
+      ctrl.viewer.setHoverDuration(40);
+      ctrl.viewer.setHoverable(
+        {},
+        true,
+        (atom) => {
+          setHud(formatAtomReadout(atom, ctrl.hasPlddt), "active");
+        },
+        () => {
+          restoreIdleHud();
+        }
+      );
+      ctrl.viewer.setClickable({}, true, handleAtomClick);
+    }
+
+    function focusAll() {
+      if (!ctrl.viewer) return;
+      ctrl.focusedAtom = null;
+      if (typeof ctrl.onRestyle === "function") {
+        ctrl.onRestyle(false);
+      }
+      ctrl.viewer.zoomTo({}, 440);
+      ctrl.viewer.render();
+      restoreIdleHud();
+    }
+
+    function focusMetal(specificSel = null) {
+      if (!ctrl.viewer || !ctrl.metalAtoms.length) return;
+      const metalSel = specificSel || {
+        or: METALS.map((m) => ({ elem: m })).concat(METALS.map((m) => ({ resn: m }))),
+      };
+      ctrl.viewer.addStyle(
+        { hetflag: false, byres: true, within: { distance: 4.2, sel: metalSel } },
+        { stick: { radius: 0.15, colorscheme: "Jmol" } }
+      );
+      ctrl.focusedAtom = { short: specificSel ? `${specificSel.resn || "ZN"} ${specificSel.resi}` : "Site Zn²⁺" };
+      ctrl.viewer.zoomTo({ within: { distance: 5.0, sel: metalSel } }, 460);
+      ctrl.viewer.render();
+      restoreIdleHud();
+    }
+
+    function focusLigand(specificSel = null) {
+      if (!ctrl.viewer || !ctrl.ligandAtoms.length) return;
+      const ligSel = specificSel || {
+        hetflag: true,
+        not: { resn: ["HOH", "WAT"].concat(METALS) },
+      };
+      ctrl.viewer.addStyle(
+        { hetflag: false, byres: true, within: { distance: 4.5, sel: ligSel } },
+        { stick: { radius: 0.13, colorscheme: "Jmol" } }
+      );
+      ctrl.focusedAtom = { short: specificSel ? `${specificSel.resn} ${specificSel.resi}` : "Poche Ligand" };
+      ctrl.viewer.zoomTo({ within: { distance: 4.6, sel: ligSel } }, 460);
+      ctrl.viewer.render();
+      restoreIdleHud();
+    }
+
+    function toggleFullscreen() {
+      const stageEl = $(stageId);
+      if (!stageEl) return;
+      if (document.fullscreenElement === stageEl) {
+        document.exitFullscreen().catch(() => {});
+      } else if (stageEl.requestFullscreen) {
+        stageEl.requestFullscreen().catch(() => {});
+      }
+    }
+
+    function downloadSnapshot(filenameBase) {
+      if (!ctrl.viewer) return;
+      const uri = ctrl.viewer.pngURI();
+      const a = document.createElement("a");
+      a.href = uri;
+      a.download = `${filenameBase || "optobind_3d"}.png`;
+      a.click();
+    }
+
+    function handleAction(action, filenameBase) {
+      if (action === "focus-all") focusAll();
+      else if (action === "focus-metal") focusMetal();
+      else if (action === "focus-ligand") focusLigand();
+      else if (action === "toggle-dists") {
+        ctrl.showMetalDistances = !ctrl.showMetalDistances;
+        syncMetalDistanceLabels();
+      } else if (action === "toggle-measure") {
+        setMeasureMode(!ctrl.measureMode);
+      } else if (action === "toggle-spin") {
+        setSpin(!ctrl.spinning);
+      } else if (action === "fullscreen") {
+        toggleFullscreen();
+      } else if (action === "snapshot") {
+        downloadSnapshot(filenameBase);
+      }
+    }
+
+    return {
+      ctrl,
+      ensure,
+      drawMetalBonds,
+      bindInteractions,
+      clearMeasurements,
+      setMeasureMode,
+      setSpin,
+      focusAll,
+      focusMetal,
+      focusLigand,
+      handleAction,
+      restoreIdleHud,
+    };
   }
 
   function createMolViews(ctx) {
     const { state, apiFetch, showToast, switchTab, loadWorkspace } = ctx;
 
+    const builder3D = createInteractiveController({
+      key: "builder",
+      stageId: "builder-mol-stage",
+      canvasId: "builder-mol-canvas",
+      hudId: "builder-mol-hud",
+      defaultHint: "Glisser : pivoter · Molette : zoom · Clic : centrer",
+      onRestyle: (preserve) => {
+        if (state.builderPdbText) renderBuilderStructure(state.builderPdbText, state.builderFormat, "", preserve);
+      },
+    });
+
+    const insp3D = createInteractiveController({
+      key: "insp",
+      stageId: "insp-mol-stage",
+      canvasId: "insp-mol-canvas",
+      hudId: "insp-mol-hud",
+      defaultHint: "Survol : résidu · Clic : zoomer · Double-clic : tout",
+      onRestyle: (preserve) => {
+        if (state.inspPdbText) renderInspectorStructure(state.inspPdbText, state.inspFormat, preserve);
+      },
+    });
+
     // ── 3Dmol Renderers ───────────────────────────────────────────────────
-    function renderBuilderStructure(pdbText, format = "pdb", filename = "") {
+    function renderBuilderStructure(pdbText, format = "pdb", filename = "", preserveView = false) {
       if (!pdbText) return;
       state.builderPdbText = pdbText;
       state.builderFormat = format;
@@ -92,22 +467,26 @@
         $("builder-viewer-filename").textContent = filename;
       }
 
-      state.builderViewer = ensureViewer("builder-mol-canvas", state.builderViewer);
-      const v = state.builderViewer;
+      const v = builder3D.ensure();
+      state.builderViewer = v;
       if (!v) return;
 
+      const savedView = preserveView ? v.getView() : null;
+      builder3D.clearMeasurements();
       v.removeAllModels();
       v.removeAllShapes();
       v.removeAllLabels();
       v.removeAllSurfaces();
 
       const model = v.addModel(pdbText, format);
+      builder3D.ctrl.model = model;
+      builder3D.ctrl.hasPlddt = false;
       const styleMode = $("builder-style-select")?.value || "cartoon_sticks";
 
       if (styleMode === "sticks") {
         v.setStyle({}, { stick: { radius: 0.16, colorscheme: "Jmol" } });
       } else {
-        v.setStyle({ hetflag: false }, { cartoon: { color: "#7c90a6", thickness: 0.28 } });
+        v.setStyle({ hetflag: false }, { cartoon: { color: "#7c90a6", thickness: 0.28, style: "oval" } });
         const protAtoms = model.selectedAtoms({ hetflag: false });
         const resCount = new Set(protAtoms.map((a) => `${a.chain}:${a.resi}`)).size;
         if (resCount <= 12) {
@@ -115,16 +494,16 @@
             { hetflag: false },
             {
               stick: { radius: 0.18, colorscheme: "orangeCarbon" },
-              cartoon: { color: "#7c90a6", opacity: 0.5 },
+              cartoon: { color: "#7c90a6", opacity: 0.48 },
             }
           );
           model.selectedAtoms({ hetflag: false, atom: "CA" }).forEach((ca) => {
             v.addLabel(`${ca.resn}${ca.resi}`, {
               position: { x: ca.x, y: ca.y, z: ca.z },
-              fontSize: 10.5,
+              fontSize: 10,
               fontColor: "#fcd34d",
               backgroundColor: "#0e1721",
-              backgroundOpacity: 0.85,
+              backgroundOpacity: 0.82,
             });
           });
         } else {
@@ -139,37 +518,49 @@
       v.setStyle({ resn: ["HOH", "WAT"] }, {});
 
       METALS.forEach((m) => {
-        v.setStyle({ elem: m }, { sphere: { scale: 0.55, color: "#18b7c9" } });
-        v.setStyle({ resn: m }, { sphere: { scale: 0.55, color: "#18b7c9" } });
+        v.setStyle({ elem: m }, { sphere: { scale: 0.56, color: "#18b7c9" } });
+        v.setStyle({ resn: m }, { sphere: { scale: 0.56, color: "#18b7c9" } });
       });
 
       if (styleMode === "surface") {
-        v.addSurface($3Dmol.SurfaceType.VDW, { opacity: 0.52, color: "#1b2838" }, { hetflag: false });
+        v.addSurface($3Dmol.SurfaceType.VDW, { opacity: 0.48, color: "#1b2838" }, { hetflag: false });
       }
 
-      drawMetalCoordination(v, model);
-      v.zoomTo();
+      builder3D.drawMetalBonds();
+      builder3D.bindInteractions();
+      if (savedView) {
+        v.setView(savedView);
+      } else {
+        builder3D.ctrl.focusedAtom = null;
+        v.zoomTo({}, 380);
+      }
+      builder3D.restoreIdleHud();
       v.render();
     }
 
-    function renderInspectorStructure(pdbText, format = "pdb") {
+    function renderInspectorStructure(pdbText, format = "pdb", preserveView = false) {
       if (!pdbText) return;
       state.inspPdbText = pdbText;
       state.inspFormat = format;
       const emptyEl = $("insp-mol-empty");
       if (emptyEl) emptyEl.hidden = true;
 
-      state.inspViewer = ensureViewer("insp-mol-canvas", state.inspViewer);
-      const v = state.inspViewer;
+      const v = insp3D.ensure();
+      state.inspViewer = v;
       if (!v) return;
 
+      const savedView = preserveView ? v.getView() : null;
+      insp3D.clearMeasurements();
       v.removeAllModels();
       v.removeAllShapes();
       v.removeAllLabels();
       v.removeAllSurfaces();
 
       const model = v.addModel(pdbText, format);
+      insp3D.ctrl.model = model;
+      insp3D.ctrl.hasPlddt = ($("insp-struct-kind")?.value || "predicted") === "predicted";
       const colorMode = $("insp-color-mode")?.value || "plddt";
+      const reprMode = $("insp-repr-mode")?.value || "cartoon";
 
       const plddtColor = (atom) => {
         const b = atom.b || 0;
@@ -179,18 +570,28 @@
         return "#eb5757";
       };
 
-      if (colorMode === "plddt") {
-        v.setStyle({ hetflag: false }, { cartoon: { colorfunc: plddtColor } });
-      } else if (colorMode === "spectrum") {
-        v.setStyle({ hetflag: false }, { cartoon: { color: "spectrum" } });
+      if (reprMode === "sticks") {
+        if (colorMode === "plddt") {
+          v.setStyle({ hetflag: false }, { stick: { radius: 0.15, colorfunc: plddtColor } });
+        } else if (colorMode === "spectrum") {
+          v.setStyle({ hetflag: false }, { stick: { radius: 0.15, color: "spectrum" } });
+        } else {
+          v.setStyle({ hetflag: false }, { stick: { radius: 0.15, colorscheme: "Jmol" } });
+        }
       } else {
-        v.setStyle({ hetflag: false }, { cartoon: { color: "#8ba1b8" } });
+        if (colorMode === "plddt") {
+          v.setStyle({ hetflag: false }, { cartoon: { colorfunc: plddtColor, style: "oval", thickness: 0.28 } });
+        } else if (colorMode === "spectrum") {
+          v.setStyle({ hetflag: false }, { cartoon: { color: "spectrum", style: "oval", thickness: 0.28 } });
+        } else {
+          v.setStyle({ hetflag: false }, { cartoon: { color: "#8ba1b8", style: "oval", thickness: 0.28 } });
+        }
+        v.addStyle(
+          { hetflag: false, resn: ["CYS", "HIS"] },
+          { stick: { radius: 0.14, colorscheme: "Jmol" } }
+        );
       }
 
-      v.addStyle(
-        { hetflag: false, resn: ["CYS", "HIS"] },
-        { stick: { radius: 0.14, colorscheme: "Jmol" } }
-      );
       v.setStyle({ hetflag: true }, { stick: { radius: 0.22, colorscheme: "greenCarbon" } });
       v.setStyle({ resn: ["HOH", "WAT"] }, {});
 
@@ -203,9 +604,26 @@
         v.addSurface($3Dmol.SurfaceType.MS, { opacity: 0.34, color: "#2d3f54" }, { hetflag: false });
       }
 
-      drawMetalCoordination(v, model);
-      v.zoomTo();
+      insp3D.drawMetalBonds();
+      insp3D.bindInteractions();
+      if (savedView) {
+        v.setView(savedView);
+      } else {
+        insp3D.ctrl.focusedAtom = null;
+        v.zoomTo({}, 380);
+      }
+      insp3D.restoreIdleHud();
       v.render();
+    }
+
+    function handleViewerToolbarAction(viewerKey, action) {
+      if (viewerKey === "builder") {
+        const slug = ($("builder-viewer-filename")?.textContent || "cible_pdb").replace(/[^\w.-]+/g, "_");
+        builder3D.handleAction(action, slug);
+      } else {
+        const slug = (state.selectedVariant?.variant_name || "optobind_3d").replace(/[^\w.-]+/g, "_");
+        insp3D.handleAction(action, slug);
+      }
     }
 
     // ── PDB Target Builder ────────────────────────────────────────────────
@@ -267,6 +685,12 @@
           div.addEventListener("click", () => {
             state.selectedMetalId = m.id;
             renderEntityList();
+            const parts = String(m.id || "").split(":");
+            if (parts.length === 3) {
+              builder3D.focusMetal({ resn: parts[0], chain: parts[1], resi: parseInt(parts[2], 10) });
+            } else {
+              builder3D.focusMetal();
+            }
           });
           listEl.appendChild(div);
         });
@@ -288,6 +712,12 @@
           div.addEventListener("click", () => {
             state.selectedLigandId = l.id;
             renderEntityList();
+            const parts = String(l.id || "").split(":");
+            if (parts.length === 3) {
+              builder3D.focusLigand({ resn: parts[0], chain: parts[1], resi: parseInt(parts[2], 10) });
+            } else {
+              builder3D.focusLigand();
+            }
           });
           listEl.appendChild(div);
         });
@@ -788,6 +1218,7 @@
     return {
       renderBuilderStructure,
       renderInspectorStructure,
+      handleViewerToolbarAction,
       inspectPdbSource,
       renderEntityList,
       buildTargetPdb,
