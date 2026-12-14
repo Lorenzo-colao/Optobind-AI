@@ -203,19 +203,24 @@ def run_proteinmpnn(
             all_sequences.extend(seqs)
         return all_sequences
 
-    # Pré-calcul des positions exactes du motif par squelette (.trb + géométrie 3D + contigs)
+    # Pré-calcul des positions exactes du motif par squelette (.trb + géométrie 3D + contigs),
+    # ou masque personnalisé fourni par Module 3-Refine (custom_fixed_positions)
     fixed_by_scaffold: dict[str, list[int]] = {}
     for scaffold in scaffolds:
-        fixed_by_scaffold[scaffold.name] = (
-            motif_positions_from_contigs(
-                contigs,
-                scaffold.n_residues,
-                logger,
-                scaffold_pdb=scaffold.pdb_path,
-                target_pdb=target_pdb,
+        custom_fixed = (scaffold.metadata or {}).get("custom_fixed_positions")
+        if custom_fixed is not None:
+            fixed_by_scaffold[scaffold.name] = [int(p) for p in custom_fixed]
+        else:
+            fixed_by_scaffold[scaffold.name] = (
+                motif_positions_from_contigs(
+                    contigs,
+                    scaffold.n_residues,
+                    logger,
+                    scaffold_pdb=scaffold.pdb_path,
+                    target_pdb=target_pdb,
+                )
+                if fix_motif else []
             )
-            if fix_motif else []
-        )
 
     # Optimisation Batch GPU : Chargement unique de LigandMPNN en VRAM si > 1 squelette
     omit_aa = str(cfg.get("omit_aa", "C")).strip().upper()

@@ -84,6 +84,20 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "min_hbond_density"             : 0.15,  # Densité min de liaisons H (H-bonds / 100 Å² de ΔSASA)
         "max_liabilities"               : 1,     # Nombre max de pièges chimiques tolérés (NG, DG, DP...)
     },
+    "refinement": {
+        "enabled"              : True,   # Boucle itérative d'affinement ciblé (Auto-Refine)
+        "cycles"               : 1,      # Nombre de cycles LigandMPNN (T=0.06) -> Chai-1
+        "top_k"                : 3,      # Top-K champions quasi-PASS affinés par cycle
+        "target_min_pass"      : 2,      # Déclenche si nb de PASS < target_min_pass
+        "always_run"           : False,  # True = affiner même si target_min_pass déjà atteint
+        "min_parent_plddt"     : 60.0,   # pLDDT min d'un parent éligible à l'affinement
+        "lock_plddt_threshold" : 85.0,   # Verrouille les résidus propres avec pLDDT >= seuil
+        "min_redesign_frac"    : 0.20,   # Fraction min de résidus non-motif ré-échantillonnés
+        "max_redesign_frac"    : 0.55,   # Fraction max de résidus non-motif ré-échantillonnés
+        "sampling_temp"        : 0.06,   # Température basse pour consolidation locale de la poche
+        "num_seq_per_parent"   : 8,      # Séquences LigandMPNN générées par parent affiné
+        "top_k_per_scaffold"   : 2,      # Séquences d'élite validées par Chai-1 par parent
+    },
     "allostery": {
         "enabled"          : True,   # Validation différentielle Apo vs Holo (ON/OFF) & sélectivité
         "top_k"            : 3,      # Nombre de meilleurs candidats évalués en session batch GPU unique

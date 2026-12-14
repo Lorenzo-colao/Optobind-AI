@@ -285,6 +285,28 @@ def main() -> int:
         )
         logger.info("└─ Validation terminée en %.1fs.", time.time() - t0)
 
+        # ── MODULE 3-Refine : Boucle Itérative d'Affinement Ciblé (Auto-Refine) ──
+        if validation_results and cfg.get("refinement", {}).get("enabled", True):
+            from optobind_ai.modules.refinement import run_iterative_refinement
+            logger.info("")
+            logger.info("┌─ MODULE 3-Refine : Affinement Itératif (Auto-Refine) ───────")
+            t_ref = time.time()
+            scaffolds, sequences, validation_results = run_iterative_refinement(
+                validation_results = validation_results,
+                scaffolds          = scaffolds,
+                sequences          = sequences,
+                target_pdb         = target_path,
+                ligand_file        = ligand_path,
+                pdbs_dir           = out_dirs["pdbs"],
+                fasta_dir          = out_dirs["fasta"],
+                resolved_contigs   = resolved_contigs,
+                run_id             = run_id,
+                dry_run            = args.dry_run,
+                cfg                = cfg,
+                logger             = logger,
+            )
+            logger.info("└─ Affinement itératif terminé en %.1fs.", time.time() - t_ref)
+
         # ── MODULE 3bis : Validation Différentielle Apo/Holo (ON/OFF) & Sélectivité ──
         if validation_results and cfg.get("allostery", {}).get("enabled", True):
             logger.info("")

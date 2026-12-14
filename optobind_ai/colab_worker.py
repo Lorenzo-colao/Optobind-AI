@@ -62,6 +62,9 @@ class JobRecord:
         elif "Smart Pre-Filter" in line:
             self.stage = "prefilter"
             self.progress_pct = max(self.progress_pct, 55)
+        elif "MODULE 3-Refine" in line or "AUTO-REFINE" in line:
+            self.stage = "refinement"
+            self.progress_pct = max(self.progress_pct, 80)
         elif "MODULE 3ter" in line or "BOLTZ-2 BATCH" in line or "Validation Orthogonale & Affinité Boltz-2" in line:
             self.stage = "boltz2"
             self.progress_pct = max(self.progress_pct, 90)

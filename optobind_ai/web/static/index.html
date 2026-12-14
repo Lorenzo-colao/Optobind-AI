@@ -602,6 +602,18 @@
                   </div>
                   <div class="grid-2">
                     <div class="field field-toggle">
+                      <label class="toggle-row" title="Ré-optimise automatiquement par LigandMPNN (T=0.06) + Chai-1 les résidus faibles (pLDDT < 85, BUNS, liabilities) des Top-3 champions">
+                        <input id="cfg-refine-enabled" type="checkbox" checked />
+                        <span>Affinement Itératif (Auto-Refine)</span>
+                      </label>
+                    </div>
+                    <div class="field">
+                      <label for="cfg-refine-cycles">Cycles d'affinement</label>
+                      <input id="cfg-refine-cycles" class="input mono" type="number" min="1" max="3" value="1" />
+                    </div>
+                  </div>
+                  <div class="grid-2">
+                    <div class="field field-toggle">
                       <label class="toggle-row" title="Validation orthogonale Chai-1 ↔ Boltz-2 et prédiction quantitative d'affinité ΔG / Kd sur les meilleurs candidats">
                         <input id="cfg-boltz2-enabled" type="checkbox" checked />
                         <span>Boltz-2 Affinité (ΔG / Kd) &amp; Consensus</span>
@@ -933,7 +945,7 @@
   </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="/static/mol_views.js?v=20261214d"></script>
-  <script src="/static/app.js?v=20261214d"></script>
+  <script src="/static/mol_views.js?v=20261214e"></script>
+  <script src="/static/app.js?v=20261214e"></script>
 </body>
 </html>

@@ -106,6 +106,22 @@ validation:
   max_liabilities         : 1      # Tolérance pièges chimiques de séquence (1 = 1 motif mineur DG/DP toléré)
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Module 3-Refine — Boucle Itérative d'Affinement Ciblé (Auto-Refine)
+# ─────────────────────────────────────────────────────────────────────────────
+refinement:
+  enabled             : true       # Active 1 cycle d'affinement sur les Top-3 quasi-PASS
+  cycles              : 1          # Nombre de cycles itératifs (LigandMPNN T=0.06 -> Chai-1)
+  top_k               : 3          # Nombre de champions parents ré-optimisés
+  target_min_pass     : 2          # Lance l'affinement tant que PASS < 2
+  always_run          : false      # true = toujours affiner le Top-K
+  lock_plddt_threshold: 85.0       # Verrouille les résidus propres avec pLDDT >= 85
+  min_redesign_frac   : 0.20       # Au moins 20% des résidus non-motif ré-échantillonnés
+  max_redesign_frac   : 0.55       # Au plus 55% des résidus non-motif ré-échantillonnés
+  sampling_temp       : 0.06       # Température basse (consolidation fine poche & BUNS)
+  num_seq_per_parent  : 8          # Séquences générées par parent
+  top_k_per_scaffold  : 2          # Meilleures séquences affinées validées par Chai-1
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Validation Différentielle Allostérique (Apo vs Holo ON/OFF & Sélectivité)
 # ─────────────────────────────────────────────────────────────────────────────
 allostery:

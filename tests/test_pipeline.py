@@ -1326,6 +1326,69 @@ class TestPdbBuilderAndOptimizations:
             assert len(sh) == 2
             assert len({t["group"] for t in sh}) == 1
 
+    def test_iterative_refinement_smart_lock_mask_and_dry_run(self, tmp_path):
+        """Vérifie le masque Smart Lock (motif verrouillé, BUNS/Liab/pLDDT faible ouverts) et la boucle dry-run."""
+        import logging
+        from optobind_ai.colab_worker import JobRecord
+        from optobind_ai.modules.refinement import (
+            build_refinement_fixed_positions,
+            run_iterative_refinement,
+        )
+        from optobind_ai.modules.scaffolding import _write_dummy_pdb
+        from optobind_ai.utils.config import DEFAULT_CONFIG
+        from optobind_ai.utils.io_helpers import DesignedSequence, Scaffold, ValidationResult
+
+        logger = logging.getLogger("test_refine")
+        pred_pdb = tmp_path / "pred.pdb"
+        _write_dummy_pdb(pred_pdb, 40, bfactor=92.0)
+
+        scaf = Scaffold(index=0, pdb_path=pred_pdb, run_id="r_ref", n_residues=40)
+        seq = DesignedSequence(index=1, scaffold=scaf, sequence="A" * 40, fasta_path=tmp_path / "s1.fasta")
+        vr = ValidationResult(
+            sequence=seq, pdb_path=pred_pdb, plddt_mean=86.0, rmsd=2.4, motif_rmsd=1.8,
+            n_buns=2, buns_details="HIS12:ND1, LIG1:O1",
+            ramachandran_details="GLY25",
+            liabilities_details="DP(pos:30:acid_cleavage)",
+            passed=False,
+        )
+        vr.compute_composite_score()
+
+        motif = [5, 10, 15]
+        fixed, redesign = build_refinement_fixed_positions(
+            vr, motif, lock_plddt_threshold=85.0, min_redesign_frac=0.20, max_redesign_frac=0.50, logger=logger
+        )
+        # Motif strictement verrouillé ; BUNS(12), Rama(25), Liability(30,31) ouverts
+        assert all(m in fixed for m in motif)
+        assert {12, 25, 30, 31}.issubset(set(redesign))
+        assert set(fixed).isdisjoint(set(redesign))
+        assert len(fixed) + len(redesign) == 40
+        assert 7 <= len(redesign) <= 20
+
+        # Exécution dry-run complète de run_iterative_refinement
+        tgt = Path("inputs/targets/zn2+_1a1l_auto.pdb")
+        lig = Path("inputs/ligands/DFHBI-1T.sdf")
+        cfg = {
+            **DEFAULT_CONFIG,
+            "refinement": {
+                **DEFAULT_CONFIG["refinement"],
+                "enabled": True, "cycles": 1, "top_k": 1, "target_min_pass": 2, "num_seq_per_parent": 4,
+            },
+        }
+        scafs_out, seqs_out, vals_out = run_iterative_refinement(
+            validation_results=[vr], scaffolds=[scaf], sequences=[seq],
+            target_pdb=tgt, ligand_file=lig,
+            pdbs_dir=tmp_path / "pdbs", fasta_dir=tmp_path / "fasta",
+            resolved_contigs="auto", run_id="r_ref", dry_run=True, cfg=cfg, logger=logger,
+        )
+        assert len(scafs_out) == 2 and scafs_out[-1].index == 101
+        assert len(seqs_out) > len([seq])
+        assert len(vals_out) > len([vr])
+
+        job = JobRecord("test_ref_stage")
+        job.append_log("MODULE 3-Refine : Affinement Itératif (Auto-Refine)")
+        assert job.stage == "refinement" and job.progress_pct >= 80
+
+
 
 
 

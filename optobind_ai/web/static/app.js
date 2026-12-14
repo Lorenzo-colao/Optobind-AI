@@ -10,6 +10,7 @@
     sequencing: "Design des séquences optimisées autour du ligand via LigandMPNN...",
     prefilter: "Criblage analytique CPU (liabilities, cystéines, solubilité, quota Top-K)...",
     validation: "Repliement structural complet, BUNS & photophysique via Chai-1...",
+    refinement: "Affinement itératif ciblé (Auto-Refine LigandMPNN T=0.06 → Chai-1)...",
     allostery: "Validation différentielle allostérique ON/OFF (Apo vs Holo & compétiteur)...",
     boltz2: "Validation orthogonale Boltz-2 (consensus RMSD & affinité ΔG / Kd Top-5)...",
     solubility: "Annotation de solubilité des meilleurs candidats via Protein-Sol...",
@@ -251,6 +252,11 @@
       rmsd_threshold: parseFloat($("cfg-rmsd-thresh").value) || 2.0,
       motif_rmsd_threshold: parseFloat($("cfg-mrmsd-thresh").value) || 1.5,
     };
+    base.refinement = {
+      ...(base.refinement || {}),
+      enabled: Boolean($("cfg-refine-enabled")?.checked ?? true),
+      cycles: parseInt($("cfg-refine-cycles")?.value, 10) || 1,
+    };
     base.allostery = {
       ...(base.allostery || {}),
       enabled: Boolean($("cfg-allostery-enabled").checked),
@@ -371,7 +377,7 @@
     const normalized =
       stage === "solubility"
         ? "reporting"
-        : stage === "allostery" || stage === "boltz2"
+        : stage === "allostery" || stage === "boltz2" || stage === "refinement"
           ? "validation"
           : stage;
     const curIdx = order.indexOf(normalized);
