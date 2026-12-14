@@ -87,7 +87,8 @@ L'intégralité des **14 anomalies et dettes techniques** identifiées lors de l
 
 ## 4. Avancées scientifiques récentes & Feuille de route (*Roadmap*)
 
-### Implémenté et vérifié (`34 / 34` tests `pytest`, `61` colonnes CSV/XLSX)
+### Implémenté et vérifié (`35 / 35` tests `pytest`, `69` colonnes CSV/XLSX)
+- **Module 3ter — Validation Orthogonale & Affinité Quantitative Boltz-2 ([boltz2.py](optobind_ai/modules/boltz2.py))** : session batch GPU unique sur les **Top-5** candidats (`msa: empty` pour les protéines *de novo*, cache persistant Drive), calcul du consensus structural orthogonal `RMSD Cα Chai-1 ↔ Boltz-2`, probabilité de liaison `affinity_probability_binary`, énergie libre $\Delta G \approx -1.364 \times (6 - y)$ kcal/mol, $K_d$ (µM / nM) et score `boltz2_consensus_score` (0–100). Installable isolément via `bash scripts/install_nextgen_generators.sh --boltz2`.
 - **Module 3bis — Validation différentielle Allostérique ON/OFF & Contre-sélection ([validation.py](optobind_ai/modules/validation.py))** : repliement batch VRAM unique des Top-K candidats à l'état **OFF (Apo)** et sur **compétiteur physiologique** (`Mg²⁺` face à `Zn²⁺`/`Ca²⁺`, ou SMILES/SDF utilisateur), calcul de `delta_burial_pct`, `delta_iptm_on_off`, `holo_apo_pocket_rmsd`, `selectivity_margin`, `allosteric_switch_score` (0–100) avec logs live streaming `subprocess.Popen` et suivi temps réel dans OptoBind Studio (`stage = "allostery"`).
 - **Moteurs génératifs nouvelle génération ([generators.py](optobind_ai/modules/generators.py))** : adaptateurs **BoltzGen** (YAML tout-atome multi-ligands/métaux, conversion CIF→PDB parallélisée) et **BindCraft** (AF2-Multimer + MPNNsol + garde VRAM JAX `XLA_PYTHON_CLIENT_PREALLOCATE=false`) avec routage `auto` et script d'installation isolé [scripts/install_nextgen_generators.sh](scripts/install_nextgen_generators.sh).
 - **Biophysique vectorisée haute vitesse ([biophysics.py](optobind_ai/modules/biophysics.py))** :

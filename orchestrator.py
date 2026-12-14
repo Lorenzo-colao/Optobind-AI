@@ -301,6 +301,23 @@ def main() -> int:
             )
             logger.info("└─ Validation allostérique terminée en %.1fs.", time.time() - t_allo)
 
+        # ── MODULE 3ter : Validation Orthogonale & Affinité ΔG / Kd (Boltz-2 Top-5) ──
+        if validation_results and cfg.get("boltz2", {}).get("enabled", True):
+            from optobind_ai.modules.boltz2 import run_boltz2_orthogonal_validation
+            logger.info("")
+            logger.info("┌─ MODULE 3ter : Boltz-2 (Consensus Orthogonal & Affinité ΔG/Kd) ──")
+            t_b2 = time.time()
+            run_boltz2_orthogonal_validation(
+                validation_results = validation_results,
+                ligand_file        = ligand_path,
+                target_pdb         = target_path,
+                output_dir         = out_dirs["pdbs"],
+                dry_run            = args.dry_run,
+                cfg                = cfg,
+                logger             = logger,
+            )
+            logger.info("└─ Validation Boltz-2 terminée en %.1fs.", time.time() - t_b2)
+
         # ── Annotation de solubilité (API Protein-Sol sur le Top 3) ───────────
         if validation_results:
             from optobind_ai.modules.biophysics import annotate_top_candidates_solubility

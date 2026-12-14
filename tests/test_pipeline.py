@@ -1185,14 +1185,122 @@ class TestPdbBuilderAndOptimizations:
 
         job = JobRecord("test_run")
         job.append_log("MODULE 3bis : Validation Différentielle Allostérique")
-        assert job.stage == "allostery" and job.progress_pct >= 86
+        assert job.stage == "allostery" and job.progress_pct >= 85
 
         try:
             from optobind_ai.web.server import _stage_from_log_line
             stage, pct = _stage_from_log_line("MODULE 3bis : Validation Différentielle Allostérique", "validation", 75)
-            assert stage == "allostery" and pct >= 86
+            assert stage == "allostery" and pct >= 85
         except ImportError:
             pass
+
+    def test_boltz2_yaml_thermodynamics_parsing_and_consensus(self, tmp_path):
+        """Vérifie Boltz-2 : YAML (3 modes), conversion ΔG/Kd, parsing JSON, consensus et export 69 colonnes."""
+        import csv
+        import json
+        import logging
+        import yaml
+        from optobind_ai.colab_worker import JobRecord
+        from optobind_ai.modules.boltz2 import (
+            build_boltz2_yaml,
+            compute_boltz2_consensus_score,
+            convert_boltz2_affinity,
+            parse_boltz2_outputs,
+            run_boltz2_orthogonal_validation,
+        )
+        from optobind_ai.modules.reporting import build_report
+        from optobind_ai.utils.config import DEFAULT_CONFIG
+        from optobind_ai.utils.io_helpers import DesignedSequence, Scaffold, ValidationResult
+
+        # 1. Conversions thermodynamiques exactes (298.15 K : RT ln 10 = 1.364 kcal/mol)
+        c_1um = convert_boltz2_affinity(0.0)
+        assert c_1um["pic50"] == 6.0
+        assert abs(c_1um["delta_g_kcal"] - (-8.18)) < 0.02
+        assert abs(c_1um["kd_um"] - 1.0) < 1e-4
+
+        c_1nm = convert_boltz2_affinity(-3.0)
+        assert c_1nm["pic50"] == 9.0
+        assert abs(c_1nm["delta_g_kcal"] - (-12.28)) < 0.02
+        assert abs(c_1nm["kd_um"] - 0.001) < 1e-5
+
+        # 2. Génération YAML officielle (site Zn2+ + DFHBI-1T)
+        zn_pdb = Path("inputs/targets/zn2+_1a1l_auto.pdb")
+        dfhbi = Path("inputs/ligands/DFHBI-1T.sdf")
+        y_path, binder_id = build_boltz2_yaml("MKEAEKLAKELK", zn_pdb, dfhbi, tmp_path / "b2_zn.yaml")
+        assert binder_id == "B"
+        spec = yaml.safe_load(y_path.read_text(encoding="utf-8"))
+        assert spec["version"] == 1
+        assert spec["sequences"][0]["protein"]["msa"] == "empty"
+        assert "smiles" in spec["sequences"][1]["ligand"]
+        assert spec["sequences"][2]["ligand"]["ccd"] == "ZN"
+        assert spec["properties"] == [{"affinity": {"binder": "B"}}]
+
+        # 3. Mode protein_binder pur (sans ligand organique) -> pas de bloc properties.affinity
+        pb_pdb = tmp_path / "pb_pure.pdb"
+        pb_pdb.write_text(
+            "REMARK   OptoBind-AI Automated Target PDB Builder (mode=protein_binder, source=TEST)\n"
+            "REMARK   OPTOBIND BIOSENSOR: false\n"
+            "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 20.00           C\n"
+            "ATOM      2  CA  GLY A   2       3.800   0.000   0.000  1.00 20.00           C\n"
+            "END\n",
+            encoding="utf-8",
+        )
+        y_pb, pb_binder = build_boltz2_yaml("MKEAEK", pb_pdb, dfhbi, tmp_path / "b2_pb.yaml")
+        assert pb_binder is None
+        spec_pb = yaml.safe_load(y_pb.read_text(encoding="utf-8"))
+        assert "properties" not in spec_pb
+        assert len(spec_pb["sequences"]) == 2
+
+        # 4. Parsing exact des sorties Boltz-2 (confidence + affinity + cif)
+        job_name = "r1_scaffold_000_seq_01"
+        pred_dir = tmp_path / "b2_out" / "boltz_results__boltz2_inputs" / "predictions" / job_name
+        pred_dir.mkdir(parents=True)
+        (pred_dir / f"{job_name}_model_0.cif").write_text("data_test\n#\n", encoding="utf-8")
+        (pred_dir / f"confidence_{job_name}_model_0.json").write_text(
+            json.dumps({"complex_plddt": 0.912, "ligand_iptm": 0.875, "ptm": 0.89}),
+            encoding="utf-8",
+        )
+        (pred_dir / f"affinity_{job_name}.json").write_text(
+            json.dumps({"affinity_probability_binary": 0.91, "affinity_pred_value": -1.5}),
+            encoding="utf-8",
+        )
+        parsed = parse_boltz2_outputs(tmp_path / "b2_out", job_name)
+        assert parsed["boltz2_plddt"] == 91.2
+        assert parsed["boltz2_iptm"] == 0.875
+        assert parsed["boltz2_bind_prob"] == 0.91
+        assert abs(parsed["boltz2_delta_g_kcal"] - (-10.23)) < 0.02
+        assert parsed["structure_path"] is not None
+
+        # 5. Score consensus orthogonal + dry-run + export CSV 69 colonnes + stage tracking
+        s_good = compute_boltz2_consensus_score(
+            chai_rmsd=0.7, boltz2_plddt=92.0, boltz2_iptm=0.88, bind_prob=0.92, delta_g_kcal=-10.5
+        )
+        s_bad = compute_boltz2_consensus_score(
+            chai_rmsd=4.2, boltz2_plddt=55.0, boltz2_iptm=0.20, bind_prob=0.10, delta_g_kcal=-4.8
+        )
+        assert s_good >= 85.0 and s_bad <= 15.0
+
+        logger = logging.getLogger("test_b2")
+        scaf = Scaffold(index=0, pdb_path=tmp_path / "scaf.pdb", run_id="r1", n_residues=80)
+        seq = DesignedSequence(index=1, scaffold=scaf, sequence="A" * 80, fasta_path=tmp_path / "s1.fasta")
+        vr = ValidationResult(sequence=seq, pdb_path=tmp_path / "pred.pdb", plddt_mean=93.0, iptm=0.84, passed=True)
+        vr.compute_composite_score()
+
+        run_boltz2_orthogonal_validation([vr], dfhbi, zn_pdb, tmp_path / "pdbs", True, DEFAULT_CONFIG, logger)
+        assert vr.boltz2_consensus_score is not None and vr.boltz2_delta_g_kcal is not None and vr.boltz2_kd_um is not None
+
+        rep_csv = build_report([scaf], [seq], [vr], tmp_path / "report.csv", "r1", DEFAULT_CONFIG, logger)
+        with rep_csv.open("r", encoding="utf-8-sig") as fh:
+            reader = csv.DictReader(fh)
+            assert len(reader.fieldnames or []) == 69
+            rows = list(reader)
+        assert rows[0]["boltz2_delta_g_kcal"] != "N/A"
+        assert rows[0]["boltz2_consensus_score"] != "N/A"
+
+        job = JobRecord("test_b2_stage")
+        job.append_log("MODULE 3ter : Boltz-2 (Consensus Orthogonal & Affinité ΔG/Kd)")
+        assert job.stage == "boltz2" and job.progress_pct >= 90
+
 
 
 

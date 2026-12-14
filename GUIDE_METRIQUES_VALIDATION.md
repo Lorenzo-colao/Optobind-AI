@@ -143,11 +143,20 @@ Implémenté dans `analyze_secondary_structure_and_ramachandran()` :
   - **Stabilisation phénolate (`fluorophore_phenolate_hbonds`)** : donneurs protéiques à `≤ 3.4 Å` des atomes `O` / `N` terminaux.
   - **Score photophysique (`photophysics_score`, 0–100)** : pondération `35% planarité + 30% torsion + 20% confinement stérique (≤ 4.5 Å) + 15% H-bonds phénolate`.
 
+### 4.8 Validation Orthogonale & Affinité Quantitative **Boltz-2** (`optobind_ai/modules/boltz2.py`)
+Exécuté en **une seule session batch GPU** sur le **Top-5** (`boltz2.top_k: 5`, `msa: empty` pour les séquences *de novo*) :
+- **Consensus structural orthogonal (`boltz2_chai_rmsd`, Å)** : RMSD $C\alpha$ entre la prédiction Chai-1 et la prédiction Boltz-2 (cible `≤ 1.5 Å` + `boltz2_iptm ≥ 0.70` pour éliminer toute hallucination d'un modèle unique).
+- **Affinité thermodynamique (298.15 K, $2.303\,RT = 1.364\text{ kcal/mol}$)** à partir de `affinity_pred_value` ($y \approx \log_{10}(\text{IC}_{50}\text{ en }\mu\text{M})$) et `affinity_probability_binary` :
+  - $\text{pIC}_{50} = 6 - y$
+  - $\Delta G_{\text{bind}} \approx -1.364 \times (6 - y)\text{ kcal/mol}$ (`boltz2_delta_g_kcal`)
+  - $K_d \approx 10^y\;\mu\text{M}$ (`boltz2_kd_um`, affiché en `nM` dans OptoBind Studio si $< 1\,\mu\text{M}$)
+- **Score synthétique (`boltz2_consensus_score`, 0–100)** : `35% accord RMSD Chai↔B2 + 25% confiance B2 (ipTM/pLDDT) + 20% P(bind) + 20% puissance ΔG` (renormalisé automatiquement s'il n'y a pas de petite molécule organique).
+
 ---
 
-## 5. Schéma exact des rapports (`report.csv` & `report.xlsx` — 61 colonnes)
+## 5. Schéma exact des rapports (`report.csv` & `report.xlsx` — 69 colonnes)
 
-Triés par `(passed == True, composite_score ↓, _rank_nll ↑)` dans [reporting.py](optobind_ai/modules/reporting.py#L30-L92) :
+Triés par `(passed == True, composite_score ↓, _rank_nll ↑)` dans [reporting.py](optobind_ai/modules/reporting.py#L30-L100) :
 
 | Groupe | Colonnes exactes |
 | :--- | :--- |
@@ -159,6 +168,7 @@ Triés par `(passed == True, composite_score ↓, _rank_nll ↑)` dans [reportin
 | **Architecture 2D & Rama (6)** | `helix_pct`, `beta_pct`, `coil_pct`, `ramachandran_outliers_pct`, `n_ramachandran_outliers`, `ramachandran_details` |
 | **Géométrie & Métal (6)** | `rmsd_angstrom`, `motif_rmsd_angstrom`, `n_steric_clashes`, `ligand_burial_pct`, `n_metal_coord`, `metal_coord_details` |
 | **Allostérie ON/OFF & Sélectivité (10)** | `apo_plddt`, `apo_iptm`, `apo_ligand_burial_pct`, `holo_apo_pocket_rmsd`, `delta_burial_pct`, `delta_iptm_on_off`, `offtarget_name`, `offtarget_iptm`, `selectivity_margin`, `allosteric_switch_score` |
+| **Boltz-2 Orthogonal & Affinité (8)** | `boltz2_plddt`, `boltz2_iptm`, `boltz2_chai_rmsd`, `boltz2_bind_prob`, `boltz2_affinity_log10_ic50`, `boltz2_delta_g_kcal`, `boltz2_kd_um`, `boltz2_consensus_score` |
 | **Verdict & Traçabilité (6)** | `composite_score`, `passed`, `sequence`, `scaffold_pdb`, `predicted_pdb`, `fasta_path` |
 
 ---

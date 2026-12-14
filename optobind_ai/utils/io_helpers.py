@@ -110,6 +110,14 @@ class ValidationResult:
     offtarget_iptm           : float | None = None  # ipTM sur le compétiteur (doit être << ipTM Holo)
     selectivity_margin       : float | None = None  # Marge de sélectivité : ipTM(Holo) - ipTM(OffTarget)
     allosteric_switch_score  : float | None = None  # Score synthétique ON/OFF & sélectivité (0–100)
+    boltz2_plddt                 : float | None = None  # pLDDT complexe prédit par Boltz-2 (0–100)
+    boltz2_iptm                  : float | None = None  # ipTM ligand/interface prédit par Boltz-2 (0–1)
+    boltz2_chai_rmsd             : float | None = None  # Consensus orthogonal : RMSD Cα Chai-1 ↔ Boltz-2 (Å)
+    boltz2_bind_prob             : float | None = None  # Probabilité de liaison Boltz-2 (affinity_probability_binary)
+    boltz2_affinity_log10_ic50   : float | None = None  # Affinité brute Boltz-2 log10(IC50 µM) (plus négatif = plus fort)
+    boltz2_delta_g_kcal          : float | None = None  # Énergie libre estimée ΔG ≈ -1.364*(6 - y) (kcal/mol)
+    boltz2_kd_um                 : float | None = None  # Constante d'affinité estimée Kd / IC50 (µM)
+    boltz2_consensus_score       : float | None = None  # Score orthogonal Consensus + Affinité Boltz-2 (0–100)
     composite_score          : float = 0.0          # Score global multi-critères sur 100
     passed               : bool  = False
     metadata             : dict  = field(default_factory=dict)

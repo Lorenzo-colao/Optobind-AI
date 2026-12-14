@@ -62,11 +62,14 @@ class JobRecord:
         elif "Smart Pre-Filter" in line:
             self.stage = "prefilter"
             self.progress_pct = max(self.progress_pct, 55)
+        elif "MODULE 3ter" in line or "BOLTZ-2 BATCH" in line or "Validation Orthogonale & Affinité Boltz-2" in line:
+            self.stage = "boltz2"
+            self.progress_pct = max(self.progress_pct, 90)
         elif "MODULE 3bis" in line or "ALLOSTERY BATCH" in line or "Validation Allostérique" in line:
             self.stage = "allostery"
-            self.progress_pct = max(self.progress_pct, 86)
+            self.progress_pct = max(self.progress_pct, 85)
         elif "[Allostery " in line and "terminé" in line:
-            self.progress_pct = min(91, self.progress_pct + 2)
+            self.progress_pct = min(89, self.progress_pct + 2)
         elif "MODULE 3" in line or "Validation (" in line:
             self.stage = "validation"
             self.progress_pct = max(self.progress_pct, 60)
@@ -339,12 +342,14 @@ def make_handler(state: WorkerState):
             if path in ("", "/api/worker/health"):
                 gpu = probe_gpu_hardware()
                 w_dir = PROJECT_ROOT / "weights"
+                from optobind_ai.modules.boltz2 import find_boltz_bin
                 from optobind_ai.modules.generators import find_bindcraft_script, find_boltzgen_bin
                 bc_script, _ = find_bindcraft_script()
                 weights = {
                     "rfdiffusion": (w_dir / "RFDiffusionAA_paper_weights.pt").is_file(),
                     "ligandmpnn": (w_dir / "ligandmpnn_v_32_010_25.pt").is_file(),
                     "proteinmpnn": (w_dir / "ProteinMPNN_v_48_020.pt").is_file() or (w_dir / "v_48_020.pt").is_file(),
+                    "boltz2": find_boltz_bin() is not None,
                     "boltzgen": find_boltzgen_bin() is not None,
                     "bindcraft": bc_script is not None,
                 }

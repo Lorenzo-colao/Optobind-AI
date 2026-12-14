@@ -510,10 +510,12 @@ def _stage_from_log_line(line: str, cur_stage: str, cur_pct: int) -> tuple[str, 
         return "sequencing", max(cur_pct, 40)
     if "Smart Pre-Filter" in line:
         return "prefilter", max(cur_pct, 55)
+    if "MODULE 3ter" in line or "BOLTZ-2 BATCH" in line or "Validation Orthogonale & Affinité Boltz-2" in line:
+        return "boltz2", max(cur_pct, 90)
     if "MODULE 3bis" in line or "ALLOSTERY BATCH" in line or "Validation Allostérique" in line:
-        return "allostery", max(cur_pct, 86)
+        return "allostery", max(cur_pct, 85)
     if "[Allostery " in line and "terminé" in line:
-        return cur_stage, min(91, cur_pct + 2)
+        return cur_stage, min(89, cur_pct + 2)
     if "MODULE 3" in line or "Validation (" in line:
         return "validation", max(cur_pct, 62)
     if "pLDDT=" in line and ("PASS" in line or "FAIL" in line):

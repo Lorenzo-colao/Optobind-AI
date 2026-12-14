@@ -11,6 +11,7 @@
     prefilter: "Criblage analytique CPU (liabilities, cystéines, solubilité, quota Top-K)...",
     validation: "Repliement structural complet, BUNS & photophysique via Chai-1...",
     allostery: "Validation différentielle allostérique ON/OFF (Apo vs Holo & compétiteur)...",
+    boltz2: "Validation orthogonale Boltz-2 (consensus RMSD & affinité ΔG / Kd Top-5)...",
     solubility: "Annotation de solubilité des meilleurs candidats via Protein-Sol...",
     reporting: "Compilation des métriques biophysiques et export Excel / CSV...",
     completed: "Campagne terminée — tous les rapports et structures 3D sont synchronisés.",
@@ -255,6 +256,11 @@
       enabled: Boolean($("cfg-allostery-enabled").checked),
       competitor: $("cfg-allostery-competitor").value.trim() || "auto",
     };
+    base.boltz2 = {
+      ...(base.boltz2 || {}),
+      enabled: Boolean($("cfg-boltz2-enabled")?.checked ?? true),
+      top_k: parseInt($("cfg-boltz2-topk")?.value, 10) || 5,
+    };
     return base;
   }
 
@@ -363,7 +369,11 @@
   function setStepperState(stage, status) {
     const order = ["scaffolding", "sequencing", "prefilter", "validation", "reporting"];
     const normalized =
-      stage === "solubility" ? "reporting" : stage === "allostery" ? "validation" : stage;
+      stage === "solubility"
+        ? "reporting"
+        : stage === "allostery" || stage === "boltz2"
+          ? "validation"
+          : stage;
     const curIdx = order.indexOf(normalized);
 
     document.querySelectorAll("#pipeline-stepper .signal-node").forEach((node, idx) => {

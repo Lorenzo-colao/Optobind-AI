@@ -91,6 +91,16 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "check_competitor" : True,   # Contre-sélection : replier avec un compétiteur physiologique / leurre
         "competitor"       : "auto", # "auto" (ex: Zn2+->Mg2+, Ca2+->Mg2+), symbole métal ("MG","CA"), SMILES ou .sdf
     },
+    "boltz2": {
+        "enabled"          : True,   # Validation orthogonale & affinité quantitative ΔG / Kd (Boltz-2 MIT)
+        "top_k"            : 5,      # Top-K candidats Chai-1 évalués en une session batch GPU unique
+        "recycling_steps"  : 3,      # Recycles PairFormer Boltz-2
+        "sampling_steps"   : 100,    # Pas de diffusion Boltz-2 (100 = rapide & précis, 200 = production max)
+        "diffusion_samples": 1,      # Échantillons par candidat
+        "use_msa_server"   : False,  # False (msa: empty) optimal et 10x plus rapide pour les protéines de novo
+        "boltz_bin"        : "",     # Chemin explicite vers CLI `boltz` (auto-détecté si vide)
+        "cache_dir"        : "",     # Répertoire cache poids Boltz-2 (auto Drive sur Colab si vide)
+    },
 }
 
 

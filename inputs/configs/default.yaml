@@ -114,3 +114,16 @@ allostery:
   check_apo        : true          # Repliement état OFF (sans cible) pour quantifier le contraste ON/OFF
   check_competitor : true          # Contre-sélection sur compétiteur (ex: Mg2+ pour Zn2+/Ca2+)
   competitor       : "auto"        # "auto" | symbole métal ("MG","CA","ZN") | SMILES | chemin .sdf
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Module 3ter — Validation Orthogonale & Affinité Quantitative (Boltz-2 MIT)
+# ─────────────────────────────────────────────────────────────────────────────
+boltz2:
+  enabled          : true          # Active le consensus Chai-1 ↔ Boltz-2 + prédiction ΔG / Kd sur le Top-K
+  top_k            : 5             # Nombre de meilleurs candidats ré-évalués en une session batch GPU unique
+  recycling_steps  : 3             # Recycles PairFormer Boltz-2
+  sampling_steps   : 100           # Pas de diffusion Boltz-2 (100 = rapide/précis, 200 = production max)
+  diffusion_samples: 1             # Nombre de poses échantillonnées par candidat
+  use_msa_server   : false         # false (msa: empty) recommandé pour les protéines de novo (zéro latence MSA)
+  boltz_bin        : ""            # Chemin explicite vers CLI `boltz` (auto-détecté si vide)
+  cache_dir        : ""            # Cache des poids Boltz-2 (persistant Google Drive sur Colab)

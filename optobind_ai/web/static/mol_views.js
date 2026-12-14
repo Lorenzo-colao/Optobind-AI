@@ -1207,6 +1207,10 @@
       if (swScore >= 0) {
         gaugesHtml.push(buildGaugeRow("Switch ON/OFF & Sélectivité", swScore.toFixed(1), " /100", swScore, swScore >= 60 ? "pass" : swScore >= 35 ? "warn" : "fail", "cible ≥ 60", 60));
       }
+      const b2Score = parseNum(variant.boltz2_consensus_score);
+      if (b2Score >= 0) {
+        gaugesHtml.push(buildGaugeRow("Consensus Boltz-2 & Affinité (ΔG)", b2Score.toFixed(1), " /100", b2Score, b2Score >= 65 ? "pass" : b2Score >= 40 ? "warn" : "fail", "cible ≥ 65", 65));
+      }
 
       $("insp-gauges-list").innerHTML = gaugesHtml.length
         ? gaugesHtml.join("")
@@ -1254,6 +1258,16 @@
           ["Contraste ON/OFF (ΔBurial · ΔipTM)", `${variant.delta_burial_pct || "—"} · ${variant.delta_iptm_on_off || "—"}`],
           ["Amplitude poche Holo↔Apo", variant.holo_apo_pocket_rmsd && variant.holo_apo_pocket_rmsd !== "N/A" ? `${variant.holo_apo_pocket_rmsd} Å (Apo pLDDT ${variant.apo_plddt || "—"})` : "—"],
           [`Sélectivité (vs ${variant.offtarget_name && variant.offtarget_name !== "N/A" ? variant.offtarget_name : "leurre"})`, variant.selectivity_margin && variant.selectivity_margin !== "N/A" ? `ΔipTM ${variant.selectivity_margin} (off ${variant.offtarget_iptm || "—"})` : "—"],
+        );
+      }
+      if (variant.boltz2_consensus_score && variant.boltz2_consensus_score !== "N/A") {
+        const kdNum = parseNum(variant.boltz2_kd_um);
+        const kdFmt = kdNum >= 0 ? (kdNum < 1.0 ? `${(kdNum * 1000).toFixed(1)} nM` : `${kdNum.toFixed(2)} µM`) : "—";
+        const dgFmt = variant.boltz2_delta_g_kcal && variant.boltz2_delta_g_kcal !== "N/A" ? `${variant.boltz2_delta_g_kcal} kcal/mol` : "—";
+        const pbFmt = variant.boltz2_bind_prob && variant.boltz2_bind_prob !== "N/A" ? `${(parseFloat(variant.boltz2_bind_prob) * 100).toFixed(0)}%` : "—";
+        specs.push(
+          ["Consensus Chai-1 ↔ Boltz-2", `RMSD ${variant.boltz2_chai_rmsd || "—"} Å · B2 pLDDT ${variant.boltz2_plddt || "—"} · ipTM ${variant.boltz2_iptm || "—"}`],
+          ["Affinité Boltz-2 (ΔG · Kd · P)", `${dgFmt} · Kd ${kdFmt} · P(bind) ${pbFmt}`],
         );
       }
 

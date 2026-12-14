@@ -600,6 +600,18 @@
                       <input id="cfg-allostery-competitor" class="input mono" type="text" value="auto" placeholder="auto, MG, CA, SMILES..." />
                     </div>
                   </div>
+                  <div class="grid-2">
+                    <div class="field field-toggle">
+                      <label class="toggle-row" title="Validation orthogonale Chai-1 ↔ Boltz-2 et prédiction quantitative d'affinité ΔG / Kd sur les meilleurs candidats">
+                        <input id="cfg-boltz2-enabled" type="checkbox" checked />
+                        <span>Boltz-2 Affinité (ΔG / Kd) &amp; Consensus</span>
+                      </label>
+                    </div>
+                    <div class="field">
+                      <label for="cfg-boltz2-topk">Boltz-2 Top-K candidats</label>
+                      <input id="cfg-boltz2-topk" class="input mono" type="number" min="1" max="20" value="5" />
+                    </div>
+                  </div>
                 </div>
               </details>
             </div>
@@ -921,7 +933,7 @@
   </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="/static/mol_views.js?v=20261214c"></script>
-  <script src="/static/app.js?v=20261214c"></script>
+  <script src="/static/mol_views.js?v=20261214d"></script>
+  <script src="/static/app.js?v=20261214d"></script>
 </body>
 </html>
