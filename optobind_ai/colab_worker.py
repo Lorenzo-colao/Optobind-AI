@@ -59,12 +59,15 @@ class JobRecord:
         elif "MODULE 2" in line or "Séquençage" in line:
             self.stage = "sequencing"
             self.progress_pct = max(self.progress_pct, 38)
-        elif "Smart Pre-Filter" in line and self.stage != "refinement":
+        elif "Smart Pre-Filter" in line and self.stage not in ("refinement", "allostery"):
             self.stage = "prefilter"
             self.progress_pct = max(self.progress_pct, 55)
         elif "MODULE 3-Refine" in line or "AUTO-REFINE" in line:
             self.stage = "refinement"
             self.progress_pct = max(self.progress_pct, 80)
+        elif "MODULE 3bis-Switch" in line or "MULTI-STATE SWITCH" in line:
+            self.stage = "allostery"
+            self.progress_pct = max(self.progress_pct, 88)
         elif "MODULE 3ter" in line or "BOLTZ-2 BATCH" in line or "Validation Orthogonale & Affinité Boltz-2" in line:
             self.stage = "boltz2"
             self.progress_pct = max(self.progress_pct, 90)

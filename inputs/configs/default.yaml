@@ -13,8 +13,8 @@ inputs:
 # ─────────────────────────────────────────────────────────────────────────────
 design:
   n_variants  : 2         # Nombre de variants à générer (1–50, 2 pour test CPU rapide)
-  min_length  : 70        # Longueur minimale du squelette (en AA)
-  max_length  : 100       # Longueur maximale du squelette (en AA)
+  min_length  : 105       # Longueur minimale du squelette (en AA, sweet spot biosenseur 105–130)
+  max_length  : 130       # Longueur maximale du squelette (en AA)
   pH          : 7.4       # pH cible (impact sur protonation des His)
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -120,6 +120,12 @@ refinement:
   sampling_temp       : 0.06       # Température basse (consolidation fine poche & BUNS)
   num_seq_per_parent  : 8          # Séquences générées par parent
   top_k_per_scaffold  : 2          # Meilleures séquences affinées validées par Chai-1
+  unlock_weak_pocket  : true       # Libère la coquille fluorophore (≤ 6 Å) si Photo < 65 ou Burial < 75%
+  multistate_switch   : true       # Active le cycle multi-états ON/OFF (Holo/Apo) si Switch < target_min_switch
+  target_min_switch   : 35.0       # Seuil minimal de score allostérique (0–100) avant déclenchement ON/OFF
+  switch_top_k        : 2          # Nombre de champions ré-optimisés en design multi-états ON/OFF
+  switch_sampling_temp: 0.08       # Température LigandMPNN pour le pont allostérique ON/OFF
+  switch_top_k_per_scaffold: 2     # Meilleures séquences ON/OFF re-validées (Holo + Apo)
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Validation Différentielle Allostérique (Apo vs Holo ON/OFF & Sélectivité)

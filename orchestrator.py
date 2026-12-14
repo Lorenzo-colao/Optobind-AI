@@ -323,6 +323,28 @@ def main() -> int:
             )
             logger.info("└─ Validation allostérique terminée en %.1fs.", time.time() - t_allo)
 
+            # ── MODULE 3bis-Switch : Affinement Multi-États ON/OFF (si Switch insuffisant) ──
+            if cfg.get("refinement", {}).get("enabled", True) and cfg.get("refinement", {}).get("multistate_switch", True):
+                from optobind_ai.modules.refinement import run_multistate_switch_refinement
+                logger.info("")
+                logger.info("┌─ MODULE 3bis-Switch : Design Multi-États ON/OFF (Holo/Apo) ─")
+                t_sw = time.time()
+                scaffolds, sequences, validation_results = run_multistate_switch_refinement(
+                    validation_results = validation_results,
+                    scaffolds          = scaffolds,
+                    sequences          = sequences,
+                    target_pdb         = target_path,
+                    ligand_file        = ligand_path,
+                    pdbs_dir           = out_dirs["pdbs"],
+                    fasta_dir          = out_dirs["fasta"],
+                    resolved_contigs   = resolved_contigs,
+                    run_id             = run_id,
+                    dry_run            = args.dry_run,
+                    cfg                = cfg,
+                    logger             = logger,
+                )
+                logger.info("└─ Design multi-états ON/OFF terminé en %.1fs.", time.time() - t_sw)
+
         # ── MODULE 3ter : Validation Orthogonale & Affinité ΔG / Kd (Boltz-2 Top-5) ──
         if validation_results and cfg.get("boltz2", {}).get("enabled", True):
             from optobind_ai.modules.boltz2 import run_boltz2_orthogonal_validation

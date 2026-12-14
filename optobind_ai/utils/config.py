@@ -97,6 +97,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "sampling_temp"        : 0.06,   # Température basse pour consolidation locale de la poche
         "num_seq_per_parent"   : 8,      # Séquences LigandMPNN générées par parent affiné
         "top_k_per_scaffold"   : 2,      # Séquences d'élite validées par Chai-1 par parent
+        "unlock_weak_pocket"   : True,   # Libère la coquille fluorophore (≤ 6 Å) si Photo < 65 ou Burial < 75%
+        "multistate_switch"    : True,   # Active le cycle multi-états ON/OFF (Holo/Apo) si Switch < target_min_switch
+        "target_min_switch"    : 35.0,   # Score allostérique min (0–100) avant déclenchement multi-états
+        "switch_top_k"         : 2,      # Top-K champions ré-optimisés pour le contraste ON/OFF
+        "switch_sampling_temp" : 0.08,   # Température LigandMPNN pour le pont allostérique ON/OFF
+        "switch_top_k_per_scaffold": 2,  # Séquences ON/OFF validées par Chai-1 (Holo + Apo)
     },
     "allostery": {
         "enabled"          : True,   # Validation différentielle Apo vs Holo (ON/OFF) & sélectivité

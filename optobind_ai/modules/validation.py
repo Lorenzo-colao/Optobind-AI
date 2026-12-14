@@ -2237,11 +2237,13 @@ def compute_allosteric_switch_score(
     holo_apo_pocket_rmsd: float | None = None,
     selectivity_margin: float | None = None,
     apo_plddt: float | None = None,
+    delta_photophysics: float | None = None,
 ) -> float:
     """
     Calcule le score calibré **Allosteric Switch & Selectivity (0–100)** :
       - Contraste de fermeture de poche (ΔBurial = Holo - Apo)
       - Contraste d'affinité ON/OFF (ΔipTM = Holo - Apo)
+      - Contraste photophysique TICT (ΔPhoto = Photo_Holo - Photo_Apo, planarité ON vs torsion OFF)
       - Amplitude du réarrangement conformationnel de la poche (RMSD Holo ↔ Apo)
       - Marge de sélectivité contre le compétiteur (ipTM_Holo - ipTM_OffTarget)
     """
@@ -2252,19 +2254,23 @@ def compute_allosteric_switch_score(
     acc = 0.0
 
     if delta_burial_pct is not None:
-        acc += 30.0 * _cl(delta_burial_pct / 30.0)
-        total_w += 30.0
+        acc += 25.0 * _cl(delta_burial_pct / 30.0)
+        total_w += 25.0
     if delta_iptm_on_off is not None:
-        acc += 30.0 * _cl(delta_iptm_on_off / 0.35)
-        total_w += 30.0
+        acc += 25.0 * _cl(delta_iptm_on_off / 0.35)
+        total_w += 25.0
+    if delta_photophysics is not None:
+        # Contraste TICT : +35 pts (ex: plan 55 en Holo -> tordu 20 en Apo) = 100%
+        acc += 25.0 * _cl(delta_photophysics / 35.0)
+        total_w += 25.0
     if holo_apo_pocket_rmsd is not None:
         # Réarrangement idéal ~1.0–2.5 Å sans effondrement total du repliement Apo
         fold_factor = _cl(((apo_plddt if apo_plddt is not None else 80.0) - 45.0) / 30.0, 0.3, 1.0)
         acc += 15.0 * _cl(holo_apo_pocket_rmsd / 2.5) * fold_factor
         total_w += 15.0
     if selectivity_margin is not None:
-        acc += 25.0 * _cl(selectivity_margin / 0.30)
-        total_w += 25.0
+        acc += 20.0 * _cl(selectivity_margin / 0.30)
+        total_w += 20.0
 
     if total_w <= 0.0:
         return 0.0
@@ -2332,6 +2338,10 @@ def run_differential_allostery_validation(
                 cand.holo_apo_pocket_rmsd = pocket_rmsd
                 cand.delta_burial_pct = round(cand.ligand_burial_pct - apo_burial, 1)
                 cand.delta_iptm_on_off = round(cand.iptm - apo_iptm, 4)
+                if cand.photophysics_score is not None:
+                    apo_photo = round(max(5.0, cand.photophysics_score - random.uniform(12.0, 38.0)), 1)
+                    cand.apo_photophysics_score = apo_photo
+                    cand.delta_photophysics_on_off = round(cand.photophysics_score - apo_photo, 1)
             if comp_spec:
                 off_iptm = round(max(0.05, cand.iptm - random.uniform(0.12, 0.38)), 4)
                 cand.offtarget_name = comp_spec["name"]
@@ -2343,13 +2353,15 @@ def run_differential_allostery_validation(
                 holo_apo_pocket_rmsd=cand.holo_apo_pocket_rmsd,
                 selectivity_margin=cand.selectivity_margin,
                 apo_plddt=cand.apo_plddt,
+                delta_photophysics=cand.delta_photophysics_on_off,
             )
             logger.info(
-                "    ✓ [DRY-RUN] %s | Switch=%.1f/100 | ΔBurial=%s%% | ΔipTM(ON/OFF)=%s | Sel(%s)=%s",
+                "    ✓ [DRY-RUN] %s | Switch=%.1f/100 | ΔBurial=%s%% | ΔipTM(ON/OFF)=%s | ΔPhoto=%s | Sel(%s)=%s",
                 cand.sequence.name,
                 cand.allosteric_switch_score or 0.0,
                 f"{cand.delta_burial_pct:+.1f}" if cand.delta_burial_pct is not None else "N/A",
                 f"{cand.delta_iptm_on_off:+.2f}" if cand.delta_iptm_on_off is not None else "N/A",
+                f"{cand.delta_photophysics_on_off:+.1f}" if cand.delta_photophysics_on_off is not None else "N/A",
                 cand.offtarget_name or "-",
                 f"{cand.selectivity_margin:+.2f}" if cand.selectivity_margin is not None else "N/A",
             )
@@ -2561,6 +2573,13 @@ for i, t in enumerate(task_list, 1):
                 _, _, _, apo_burial = _compute_sasa_and_burial(pred_pdb, logger, structure=struct_apo)
                 cand.apo_ligand_burial_pct = apo_burial
                 cand.delta_burial_pct = round(cand.ligand_burial_pct - apo_burial, 1)
+                apo_photo_info = analyze_fluorophore_photophysics(pred_pdb, structure=struct_apo, logger=logger)
+                if apo_photo_info.get("has_fluorophore") and apo_photo_info.get("photophysics_score") is not None:
+                    cand.apo_photophysics_score = float(apo_photo_info["photophysics_score"])
+                    if cand.photophysics_score is not None:
+                        cand.delta_photophysics_on_off = round(
+                            cand.photophysics_score - cand.apo_photophysics_score, 1
+                        )
             cand.delta_iptm_on_off = round(cand.iptm - t_iptm, 4)
 
             if pred_pdb and cand.pdb_path and cand.pdb_path.exists():
@@ -2583,13 +2602,15 @@ for i, t in enumerate(task_list, 1):
             holo_apo_pocket_rmsd=cand.holo_apo_pocket_rmsd,
             selectivity_margin=cand.selectivity_margin,
             apo_plddt=cand.apo_plddt,
+            delta_photophysics=cand.delta_photophysics_on_off,
         )
         logger.info(
-            "    ✓ %s | Switch=%.1f/100 | ΔBurial=%s%% | ΔipTM(ON/OFF)=%s | PocketΔRMSD=%s Å | Sel(%s)=%s",
+            "    ✓ %s | Switch=%.1f/100 | ΔBurial=%s%% | ΔipTM(ON/OFF)=%s | ΔPhoto=%s | PocketΔRMSD=%s Å | Sel(%s)=%s",
             cand.sequence.name,
             cand.allosteric_switch_score or 0.0,
             f"{cand.delta_burial_pct:+.1f}" if cand.delta_burial_pct is not None else "N/A",
             f"{cand.delta_iptm_on_off:+.2f}" if cand.delta_iptm_on_off is not None else "N/A",
+            f"{cand.delta_photophysics_on_off:+.1f}" if cand.delta_photophysics_on_off is not None else "N/A",
             f"{cand.holo_apo_pocket_rmsd:.2f}" if cand.holo_apo_pocket_rmsd is not None else "N/A",
             cand.offtarget_name or "-",
             f"{cand.selectivity_margin:+.2f}" if cand.selectivity_margin is not None else "N/A",

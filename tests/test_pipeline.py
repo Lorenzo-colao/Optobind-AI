@@ -1292,10 +1292,11 @@ class TestPdbBuilderAndOptimizations:
         rep_csv = build_report([scaf], [seq], [vr], tmp_path / "report.csv", "r1", DEFAULT_CONFIG, logger)
         with rep_csv.open("r", encoding="utf-8-sig") as fh:
             reader = csv.DictReader(fh)
-            assert len(reader.fieldnames or []) == 69
+            assert len(reader.fieldnames or []) == 73
             rows = list(reader)
         assert rows[0]["boltz2_delta_g_kcal"] != "N/A"
         assert rows[0]["boltz2_consensus_score"] != "N/A"
+        assert rows[0]["boltz2_ligand_shift_a"] != "N/A"
 
         job = JobRecord("test_b2_stage")
         job.append_log("MODULE 3ter : Boltz-2 (Consensus Orthogonal & Affinité ΔG/Kd)")
@@ -1412,6 +1413,105 @@ class TestPdbBuilderAndOptimizations:
         out_p = _prepare_scaffold_for_ligandmpnn(sc_chai, tgt_zn, tmp_path / "mpnn_tmp", logger)
         assert out_p == chai_like
         assert _build_boltz2_env().get("TRITON_DEFAULT_FP_FUSION") == "1"
+
+    def test_orthogonal_shifts_tict_switch_and_multistate_refinement(self, tmp_path):
+        """Vérifie LigΔ/MetΔ Boltz-2, ΔPhoto TICT, fermeture poche et cycle multi-états ON/OFF."""
+        import logging
+        from optobind_ai.modules.boltz2 import (
+            compute_boltz2_consensus_score,
+            compute_cross_model_ligand_metal_shifts,
+        )
+        from optobind_ai.modules.refinement import (
+            build_multistate_switch_fixed_positions,
+            build_refinement_fixed_positions,
+            run_multistate_switch_refinement,
+        )
+        from optobind_ai.modules.scaffolding import _write_dummy_pdb
+        from optobind_ai.modules.validation import compute_allosteric_switch_score
+        from optobind_ai.utils.config import DEFAULT_CONFIG
+        from optobind_ai.utils.io_helpers import DesignedSequence, Scaffold, ValidationResult
+
+        logger = logging.getLogger("test_multistate")
+
+        # 1. Cross-model ligand & metal shifts (Chai-1 vs Boltz-2) + pénalité anti-faux-positif
+        p1 = tmp_path / "c1.pdb"
+        p2 = tmp_path / "b2.pdb"
+        _write_dummy_pdb(p1, 20, bfactor=92.0)
+        base_txt = p1.read_text(encoding="utf-8").replace("END\n", "")
+        p1.write_text(
+            base_txt
+            + "HETATM  900  C1  LIG B   1       5.000   5.000   5.000  1.00 90.00           C\n"
+            + "HETATM  901  ZN  LIG C   1       1.000   1.000   1.000  1.00 90.00          ZN\nEND\n",
+            encoding="utf-8",
+        )
+        # Boltz-2 avec ligand déplacé de 5.0 Å et Zn déplacé de 0.5 Å
+        p2.write_text(
+            base_txt
+            + "HETATM  900  C1  LIG B   1      10.000   5.000   5.000  1.00 90.00           C\n"
+            + "HETATM  901  ZN  LIG C   1       1.500   1.000   1.000  1.00 90.00          ZN\nEND\n",
+            encoding="utf-8",
+        )
+        prmsd, lshift, mshift = compute_cross_model_ligand_metal_shifts(p1, p2)
+        assert prmsd is not None and prmsd < 0.05
+        assert lshift is not None and abs(lshift - 5.0) < 0.05
+        assert mshift is not None and abs(mshift - 0.5) < 0.05
+
+        s_true = compute_boltz2_consensus_score(
+            chai_rmsd=1.2, boltz2_plddt=90.0, boltz2_iptm=0.85, bind_prob=0.80,
+            delta_g_kcal=-9.0, ligand_shift_a=0.8, metal_shift_a=0.6,
+        )
+        s_halluc = compute_boltz2_consensus_score(
+            chai_rmsd=1.2, boltz2_plddt=90.0, boltz2_iptm=0.85, bind_prob=0.80,
+            delta_g_kcal=-9.0, ligand_shift_a=9.5, metal_shift_a=6.0,
+        )
+        assert s_true > s_halluc + 30.0
+
+        # 2. Score Switch intégrant ΔPhotophysics (TICT)
+        sw_no_tict = compute_allosteric_switch_score(
+            delta_burial_pct=4.5, delta_iptm_on_off=0.02, holo_apo_pocket_rmsd=0.47, selectivity_margin=0.0
+        )
+        sw_with_tict = compute_allosteric_switch_score(
+            delta_burial_pct=4.5, delta_iptm_on_off=0.02, holo_apo_pocket_rmsd=0.47,
+            selectivity_margin=0.0, delta_photophysics=29.6,
+        )
+        assert sw_with_tict > sw_no_tict + 15.0
+
+        # 3. Pocket-closing & Multi-State Switch mask + dry-run cycle 2
+        scaf = Scaffold(index=0, pdb_path=p1, run_id="r_sw", n_residues=20)
+        seq = DesignedSequence(index=1, scaffold=scaf, sequence="A" * 20, fasta_path=tmp_path / "s1.fasta")
+        vr = ValidationResult(
+            sequence=seq, pdb_path=p1, plddt_mean=88.0, rmsd=1.2, motif_rmsd=0.7,
+            photophysics_score=40.0, ligand_burial_pct=60.0, allosteric_switch_score=12.0,
+            passed=True,
+        )
+        vr.compute_composite_score()
+        fixed_p, open_p = build_refinement_fixed_positions(
+            vr, [1, 2, 3], unlock_weak_pocket=True, min_redesign_frac=0.15, max_redesign_frac=0.50
+        )
+        assert {1, 2, 3}.issubset(set(fixed_p)) and len(open_p) >= 3
+
+        fixed_sw, open_sw = build_multistate_switch_fixed_positions(vr, [1, 2, 3], apo_pdb=p1)
+        assert {1, 2, 3}.issubset(set(fixed_sw)) and len(open_sw) >= 3
+
+        tgt = Path("inputs/targets/zn2+_1a1l_auto.pdb")
+        lig = Path("inputs/ligands/DFHBI-1T.sdf")
+        cfg = {
+            **DEFAULT_CONFIG,
+            "refinement": {
+                **DEFAULT_CONFIG["refinement"],
+                "enabled": True, "multistate_switch": True, "target_min_switch": 40.0,
+                "switch_top_k": 1, "num_seq_per_parent": 4, "switch_top_k_per_scaffold": 1,
+            },
+        }
+        sc_out, seq_out, val_out = run_multistate_switch_refinement(
+            validation_results=[vr], scaffolds=[scaf], sequences=[seq],
+            target_pdb=tgt, ligand_file=lig,
+            pdbs_dir=tmp_path / "pdbs", fasta_dir=tmp_path / "fasta",
+            resolved_contigs="auto", run_id="r_sw", dry_run=True, cfg=cfg, logger=logger,
+        )
+        assert any(s.index == 201 for s in sc_out)
+        assert len(val_out) > 1
+        assert val_out[-1].allosteric_switch_score is not None
 
 
 

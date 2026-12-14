@@ -90,55 +90,174 @@ def convert_boltz2_affinity(affinity_pred_value: float) -> dict[str, float]:
     }
 
 
+def compute_cross_model_ligand_metal_shifts(
+    chai_pdb: Path,
+    boltz2_pdb: Path,
+) -> tuple[float | None, float | None, float | None]:
+    """
+    Superpose la chaîne protéique A de Boltz-2 sur celle de Chai-1 (Cα Kabsch SVD),
+    puis mesure dans le même repère 3D :
+      1. ``protein_ca_rmsd`` : RMSD Cα global protéine (Å)
+      2. ``ligand_shift_a``  : décalage du centroïde du ligand organique (Å, idéal < 2.0 Å)
+      3. ``metal_shift_a``   : décalage de l'ion métallique (Å, idéal < 1.5 Å)
+    """
+    try:
+        import numpy as np
+        from Bio.PDB import PDBParser, Superimposer
+        from optobind_ai.modules.biophysics import ALL_METAL_SYMBOLS
+    except Exception:
+        return None, None, None
+
+    metal_elems = {k.upper() for k in ALL_METAL_SYMBOLS} | {
+        "ZN", "MG", "CA", "FE", "MN", "CU", "CO", "NI", "NA", "K", "CD", "HG", "PB",
+    }
+    water_res = {"HOH", "WAT", "TIP", "DOD"}
+
+    try:
+        parser = PDBParser(QUIET=True)
+        s1 = parser.get_structure("chai", str(chai_pdb))
+        s2 = parser.get_structure("b2", str(boltz2_pdb))
+        m1 = next(s1.get_models())
+        m2 = next(s2.get_models())
+
+        def _prot_ca(model):
+            if "A" in model:
+                cas = [r["CA"] for r in model["A"] if r.id[0] == " " and "CA" in r]
+                if cas:
+                    return cas
+            for ch in model:
+                cas = [r["CA"] for r in ch if r.id[0] == " " and "CA" in r]
+                if cas:
+                    return cas
+            return []
+
+        ca1 = _prot_ca(m1)
+        ca2 = _prot_ca(m2)
+        n = min(len(ca1), len(ca2))
+        if n < 5:
+            return None, None, None
+
+        sup = Superimposer()
+        sup.set_atoms(ca1[:n], ca2[:n])
+        rot, tran = sup.rotran
+        prot_rmsd = round(float(sup.rms), 3)
+
+        def _extract_het(model, transform: bool = False):
+            lig_pts: list[np.ndarray] = []
+            met_pts: list[np.ndarray] = []
+            for ch in model:
+                for res in ch:
+                    if res.id[0] == " ":
+                        continue
+                    rn = res.get_resname().strip().upper()
+                    if rn in water_res:
+                        continue
+                    for atom in res:
+                        elem = (atom.element or "").strip().upper()
+                        if not elem:
+                            elem = "".join(c for c in atom.get_name().strip().upper() if c.isalpha())[:2]
+                        if elem == "H":
+                            continue
+                        xyz = np.asarray(atom.get_coord(), dtype=float)
+                        if transform:
+                            xyz = xyz @ rot + tran
+                        if elem in metal_elems or rn in metal_elems:
+                            met_pts.append(xyz)
+                        else:
+                            lig_pts.append(xyz)
+            return lig_pts, met_pts
+
+        lig1, met1 = _extract_het(m1, transform=False)
+        lig2, met2 = _extract_het(m2, transform=True)
+
+        lig_shift: float | None = None
+        if lig1 and lig2:
+            c1 = np.mean(np.vstack(lig1), axis=0)
+            c2 = np.mean(np.vstack(lig2), axis=0)
+            lig_shift = round(float(np.linalg.norm(c1 - c2)), 2)
+
+        met_shift: float | None = None
+        if met1 and met2:
+            d_min = min(float(np.linalg.norm(a - b)) for a in met1 for b in met2)
+            met_shift = round(d_min, 2)
+
+        return prot_rmsd, lig_shift, met_shift
+    except Exception:
+        return None, None, None
+
+
 def compute_boltz2_consensus_score(
     chai_rmsd: float | None = None,
     boltz2_plddt: float | None = None,
     boltz2_iptm: float | None = None,
     bind_prob: float | None = None,
     delta_g_kcal: float | None = None,
+    ligand_shift_a: float | None = None,
+    metal_shift_a: float | None = None,
 ) -> float:
     """
     Calcule le score calibré **Boltz-2 Orthogonal Consensus & Affinity (0–100)** :
-      - Accord structural Chai-1 ↔ Boltz-2 (``chai_rmsd`` : 0 Å → 100%, ≥ 3.5 Å → 0%) : **35 pts**
-      - Confiance Boltz-2 (``iptm`` & ``plddt``) : **25 pts**
-      - Probabilité de liaison Boltz-2 (``affinity_probability_binary``) : **20 pts**
-      - Affinité thermodynamique (``ΔG`` de -5.0 à -11.0 kcal/mol) : **20 pts**
-    Les poids sont automatiquement renormalisés sur 100 si aucune petite molécule organique
-    n'est présente (ex. ``protein_binder`` pur sans fluorophore).
+      - Accord squelette Chai-1 ↔ Boltz-2 (``chai_rmsd`` : 0 Å → 100%, ≥ 3.5 Å → 0%) : **25 pts** (35 pts sans shifts)
+      - Accord pose ligand Chai-1 ↔ Boltz-2 (``ligand_shift_a`` : 0 Å → 100%, ≥ 4.5 Å → 0%) : **20 pts**
+      - Accord site métal Chai-1 ↔ Boltz-2 (``metal_shift_a`` : 0 Å → 100%, ≥ 3.5 Å → 0%) : **15 pts**
+      - Confiance Boltz-2 (``iptm`` & ``plddt``) : **20 pts**
+      - Probabilité de liaison Boltz-2 (``affinity_probability_binary``) : **10 pts**
+      - Affinité thermodynamique (``ΔG`` de -5.0 à -11.0 kcal/mol) : **10 pts**
+    Les poids sont automatiquement renormalisés sur 100 selon les métriques disponibles.
+    Une divergence sévère de pose ligand (> 4.0 Å) ou métal (> 3.0 Å) applique un malus anti-faux-positif.
     """
     def _cl(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
         return max(lo, min(hi, v))
 
+    has_shifts = (ligand_shift_a is not None) or (metal_shift_a is not None)
     acc = 0.0
     total_w = 0.0
 
     if chai_rmsd is not None and math.isfinite(chai_rmsd):
-        acc += 35.0 * _cl(1.0 - chai_rmsd / 3.5)
-        total_w += 35.0
+        w_rmsd = 25.0 if has_shifts else 35.0
+        acc += w_rmsd * _cl(1.0 - chai_rmsd / 3.5)
+        total_w += w_rmsd
+
+    if ligand_shift_a is not None and math.isfinite(ligand_shift_a):
+        acc += 20.0 * _cl(1.0 - ligand_shift_a / 4.5)
+        total_w += 20.0
+
+    if metal_shift_a is not None and math.isfinite(metal_shift_a):
+        acc += 15.0 * _cl(1.0 - metal_shift_a / 3.5)
+        total_w += 15.0
 
     if boltz2_iptm is not None or boltz2_plddt is not None:
+        w_conf = 20.0 if has_shifts else 25.0
         s_iptm = _cl(boltz2_iptm) if (boltz2_iptm is not None and boltz2_iptm > 0) else None
         s_plddt = _cl((boltz2_plddt - 50.0) / 45.0) if boltz2_plddt is not None else None
         if s_iptm is not None and s_plddt is not None:
             conf_part = 0.6 * s_iptm + 0.4 * s_plddt
         else:
             conf_part = s_iptm if s_iptm is not None else (s_plddt or 0.0)
-        acc += 25.0 * conf_part
-        total_w += 25.0
+        acc += w_conf * conf_part
+        total_w += w_conf
 
     if bind_prob is not None:
-        acc += 20.0 * _cl(bind_prob)
-        total_w += 20.0
+        w_prob = 10.0 if has_shifts else 20.0
+        acc += w_prob * _cl(bind_prob)
+        total_w += w_prob
 
     if delta_g_kcal is not None:
+        w_dg = 10.0 if has_shifts else 20.0
         # -5.0 kcal/mol (~215 µM) -> 0.0 ; -11.0 kcal/mol (~8.6 nM) -> 1.0
         s_dg = _cl((-delta_g_kcal - 5.0) / 6.0)
-        acc += 20.0 * s_dg
-        total_w += 20.0
+        acc += w_dg * s_dg
+        total_w += w_dg
 
     if total_w <= 0.0:
         return 0.0
-    return round(_cl(100.0 * acc / total_w, 0.0, 100.0), 1)
+    score = 100.0 * acc / total_w
+    # Garde-fou anti-faux-positif : si le ligand ou le métal diverge fortement entre Chai-1 et Boltz-2
+    if ligand_shift_a is not None and math.isfinite(ligand_shift_a) and ligand_shift_a > 4.0:
+        score *= _cl(1.0 - 0.08 * (ligand_shift_a - 4.0), 0.45, 1.0)
+    if metal_shift_a is not None and math.isfinite(metal_shift_a) and metal_shift_a > 3.0:
+        score *= _cl(1.0 - 0.08 * (metal_shift_a - 3.0), 0.50, 1.0)
+    return round(_cl(score, 0.0, 100.0), 1)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -409,6 +528,8 @@ def run_boltz2_orthogonal_validation(
             b_plddt = round(max(65.0, min(98.5, cand.plddt_mean + random.uniform(-2.5, 2.0))), 2)
             b_iptm = round(max(0.40, min(0.97, (cand.iptm or 0.80) + random.uniform(-0.06, 0.06))), 4)
             b_rmsd = round(random.uniform(0.55, 1.65), 3)
+            b_lig_shift = round(random.uniform(0.45, 1.85), 2)
+            b_met_shift = round(random.uniform(0.30, 1.20), 2) if cand.n_metal_coord > 0 else None
             b_prob = round(random.uniform(0.68, 0.96), 4)
             y_val = round(random.uniform(-2.4, -0.3), 4)  # ~4 nM à 500 nM
             conv = convert_boltz2_affinity(y_val)
@@ -416,6 +537,8 @@ def run_boltz2_orthogonal_validation(
             cand.boltz2_plddt = b_plddt
             cand.boltz2_iptm = b_iptm
             cand.boltz2_chai_rmsd = b_rmsd
+            cand.boltz2_ligand_shift_a = b_lig_shift
+            cand.boltz2_metal_shift_a = b_met_shift
             cand.boltz2_bind_prob = b_prob
             cand.boltz2_affinity_log10_ic50 = conv["affinity_log10_ic50"]
             cand.boltz2_delta_g_kcal = conv["delta_g_kcal"]
@@ -426,12 +549,15 @@ def run_boltz2_orthogonal_validation(
                 boltz2_iptm=b_iptm,
                 bind_prob=b_prob,
                 delta_g_kcal=conv["delta_g_kcal"],
+                ligand_shift_a=b_lig_shift,
+                metal_shift_a=b_met_shift,
             )
             logger.info(
-                "    ✓ [DRY-RUN] %s | Consensus=%.1f/100 | RMSD(Chai↔B2)=%.2f Å | ipTM=%.3f | P(bind)=%.2f | ΔG=%.2f kcal/mol (Kd=%.3f µM)",
+                "    ✓ [DRY-RUN] %s | Consensus=%.1f/100 | RMSD(Chai↔B2)=%.2f Å | LigΔ=%.2f Å | ipTM=%.3f | P(bind)=%.2f | ΔG=%.2f kcal/mol (Kd=%.3f µM)",
                 cand.sequence.name,
                 cand.boltz2_consensus_score,
                 b_rmsd,
+                b_lig_shift,
                 b_iptm,
                 b_prob,
                 conv["delta_g_kcal"],
@@ -576,18 +702,26 @@ def run_boltz2_orthogonal_validation(
                 ensure_metal_coordination_conect(b2_pdb_out, target_pdb=target_pdb)
 
         chai_rmsd: float | None = None
+        lig_shift: float | None = None
+        met_shift: float | None = None
         if b2_pdb_out is not None and cand.pdb_path is not None and cand.pdb_path.is_file():
-            r_val = _compute_rmsd(
-                reference_pdb=cand.pdb_path,
-                predicted_pdb=b2_pdb_out,
-                logger=logger,
-            )
-            if math.isfinite(r_val):
-                chai_rmsd = round(r_val, 3)
+            p_rmsd, lig_shift, met_shift = compute_cross_model_ligand_metal_shifts(cand.pdb_path, b2_pdb_out)
+            if p_rmsd is not None and math.isfinite(p_rmsd):
+                chai_rmsd = p_rmsd
+            else:
+                r_val = _compute_rmsd(
+                    reference_pdb=cand.pdb_path,
+                    predicted_pdb=b2_pdb_out,
+                    logger=logger,
+                )
+                if math.isfinite(r_val):
+                    chai_rmsd = round(r_val, 3)
 
         cand.boltz2_plddt = parsed["boltz2_plddt"]
         cand.boltz2_iptm = parsed["boltz2_iptm"]
         cand.boltz2_chai_rmsd = chai_rmsd
+        cand.boltz2_ligand_shift_a = lig_shift
+        cand.boltz2_metal_shift_a = met_shift
         cand.boltz2_bind_prob = parsed["boltz2_bind_prob"]
         cand.boltz2_affinity_log10_ic50 = parsed["boltz2_affinity_log10_ic50"]
         cand.boltz2_delta_g_kcal = parsed["boltz2_delta_g_kcal"]
@@ -603,6 +737,8 @@ def run_boltz2_orthogonal_validation(
                 boltz2_iptm=cand.boltz2_iptm,
                 bind_prob=cand.boltz2_bind_prob,
                 delta_g_kcal=cand.boltz2_delta_g_kcal,
+                ligand_shift_a=lig_shift,
+                metal_shift_a=met_shift,
             )
 
     items = list(cand_by_job.items())
@@ -620,11 +756,15 @@ def run_boltz2_orthogonal_validation(
         kd_str = f"{cand.boltz2_kd_um:.3f} µM" if cand.boltz2_kd_um is not None else "N/A"
         pb_str = f"{cand.boltz2_bind_prob:.2f}" if cand.boltz2_bind_prob is not None else "N/A"
         rmsd_str = f"{cand.boltz2_chai_rmsd:.2f} Å" if cand.boltz2_chai_rmsd is not None else "N/A"
+        lig_s = f"{cand.boltz2_ligand_shift_a:.2f} Å" if cand.boltz2_ligand_shift_a is not None else "N/A"
+        met_s = f"{cand.boltz2_metal_shift_a:.2f} Å" if cand.boltz2_metal_shift_a is not None else "N/A"
         logger.info(
-            "    ✓ %s | Consensus=%.1f/100 | RMSD(Chai↔B2)=%s | B2_ipTM=%s | P(bind)=%s | ΔG=%s (Kd=%s)",
+            "    ✓ %s | Consensus=%.1f/100 | RMSD(Chai↔B2)=%s | LigΔ=%s | MetΔ=%s | B2_ipTM=%s | P(bind)=%s | ΔG=%s (Kd=%s)",
             cand.sequence.name,
             cand.boltz2_consensus_score,
             rmsd_str,
+            lig_s,
+            met_s,
             f"{cand.boltz2_iptm:.3f}" if cand.boltz2_iptm is not None else "N/A",
             pb_str,
             dg_str,

@@ -87,6 +87,127 @@ def _parse_defect_residue_indices(result: ValidationResult, n_res: int) -> set[i
     return defects
 
 
+def _find_fluorophore_shell_residues(
+    pdb_path: Path | None,
+    max_dist: float = 6.0,
+) -> set[int]:
+    """
+    Identifie les indices 1-based des résidus protéiques situés à ≤ ``max_dist`` Å
+    du fluorophore / ligand organique (HETATM non-eau, non-métal).
+    """
+    if pdb_path is None or not Path(pdb_path).is_file():
+        return set()
+    try:
+        import numpy as np
+        from optobind_ai.modules.biophysics import ALL_METAL_SYMBOLS
+    except Exception:
+        return set()
+
+    metal_elems = {k.upper() for k in ALL_METAL_SYMBOLS} | {
+        "ZN", "MG", "CA", "FE", "MN", "CU", "CO", "NI", "NA", "K", "CD",
+    }
+    water_res = {"HOH", "WAT", "TIP", "DOD"}
+    lig_xyz: list[list[float]] = []
+    prot_atoms: list[tuple[int, list[float]]] = []
+    res_order: dict[tuple[str, int], int] = {}
+
+    try:
+        with Path(pdb_path).open("r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                if line.startswith("ATOM  "):
+                    ch = line[21]
+                    try:
+                        rseq = int(line[22:26].strip())
+                        xyz = [float(line[30:38]), float(line[38:46]), float(line[46:54])]
+                    except ValueError:
+                        continue
+                    key = (ch, rseq)
+                    if key not in res_order:
+                        res_order[key] = len(res_order) + 1
+                    prot_atoms.append((res_order[key], xyz))
+                elif line.startswith("HETATM"):
+                    rn = line[17:20].strip().upper()
+                    if rn in water_res:
+                        continue
+                    elem = line[76:78].strip().upper() if len(line) >= 78 else ""
+                    if not elem:
+                        elem = re.sub(r"[^A-Z]", "", line[12:16].strip().upper())[:2]
+                    if elem == "H" or elem in metal_elems or rn in metal_elems:
+                        continue
+                    try:
+                        lig_xyz.append([float(line[30:38]), float(line[38:46]), float(line[46:54])])
+                    except ValueError:
+                        continue
+    except Exception:
+        return set()
+
+    if not lig_xyz or not prot_atoms:
+        return set()
+
+    lig_arr = np.asarray(lig_xyz, dtype=float)
+    prot_arr = np.asarray([p[1] for p in prot_atoms], dtype=float)
+    # Distances euclidiennes vectorisées (N_prot, N_lig)
+    diff = prot_arr[:, None, :] - lig_arr[None, :, :]
+    min_d2 = np.min(np.sum(diff * diff, axis=2), axis=1)
+    cutoff2 = float(max_dist) ** 2
+    return {prot_atoms[i][0] for i in np.where(min_d2 <= cutoff2)[0]}
+
+
+def _find_allosteric_bridge_residues(
+    holo_pdb: Path | None,
+    motif_positions: list[int],
+    *,
+    motif_cutoff: float = 9.0,
+    ligand_cutoff: float = 7.0,
+) -> set[int]:
+    """
+    Identifie les résidus situés dans la zone de couplage allostérique entre le motif
+    cible/métal (≤ ``motif_cutoff`` Å) et la poche fluorophore (≤ ``ligand_cutoff`` Å).
+    """
+    if holo_pdb is None or not Path(holo_pdb).is_file() or not motif_positions:
+        return set()
+    try:
+        import numpy as np
+    except Exception:
+        return set()
+
+    lig_shell = _find_fluorophore_shell_residues(holo_pdb, max_dist=ligand_cutoff)
+    if not lig_shell:
+        return set()
+
+    ca_by_idx: dict[int, np.ndarray] = {}
+    res_order: dict[tuple[str, int], int] = {}
+    try:
+        with Path(holo_pdb).open("r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                if line.startswith("ATOM  ") and line[12:16].strip() == "CA":
+                    ch = line[21]
+                    try:
+                        rseq = int(line[22:26].strip())
+                        xyz = np.array([float(line[30:38]), float(line[38:46]), float(line[46:54])], dtype=float)
+                    except ValueError:
+                        continue
+                    key = (ch, rseq)
+                    if key not in res_order:
+                        res_order[key] = len(res_order) + 1
+                    ca_by_idx[res_order[key]] = xyz
+    except Exception:
+        return set()
+
+    motif_pts = [ca_by_idx[m] for m in motif_positions if m in ca_by_idx]
+    if not motif_pts:
+        return set()
+    m_arr = np.vstack(motif_pts)
+    bridge: set[int] = set()
+    for idx in lig_shell:
+        pt = ca_by_idx.get(idx)
+        if pt is None:
+            continue
+        if float(np.min(np.linalg.norm(m_arr - pt, axis=1))) <= motif_cutoff:
+            bridge.add(idx)
+    return bridge
+
+
 def build_refinement_fixed_positions(
     result: ValidationResult,
     motif_positions: list[int],
@@ -94,6 +215,7 @@ def build_refinement_fixed_positions(
     lock_plddt_threshold: float = 85.0,
     min_redesign_frac: float = 0.20,
     max_redesign_frac: float = 0.55,
+    unlock_weak_pocket: bool = True,
     logger: logging.Logger | None = None,
 ) -> tuple[list[int], list[int]]:
     """
@@ -101,9 +223,13 @@ def build_refinement_fixed_positions(
     d'affinement LigandMPNN sur un candidat Chai-1 :
       - Le motif fonctionnel (``motif_positions``) est TOUJOURS verrouillé.
       - Tous les résidus défectueux (BUNS, Ramachandran, Liabilities) hors motif sont ouverts.
+      - Si ``unlock_weak_pocket=True`` et que la poche fluorophore est encore trop ouverte
+        (`photophysics_score < 65` ou `ligand_burial_pct < 75%`), les résidus de la coquille
+        fluorophore (≤ 6.0 Å, hors motif) sont aussi libérés pour fermer la cavité et
+        améliorer le verrouillage π-π / phénolate.
       - Les résidus de faible confiance (`pLDDT < lock_plddt_threshold`) sont ouverts.
       - La fraction ré-échantillonnée est encadrée dans ``[min_redesign_frac, max_redesign_frac]``
-        en triant les résidus non-motif par pLDDT croissant (on ouvre les plus faibles en premier).
+        en triant les résidus non-motif par priorité (défauts > poche faible > pLDDT croissant).
     """
     _log = logger or logging.getLogger("optobind")
     n_res = len(result.sequence.sequence)
@@ -112,6 +238,13 @@ def build_refinement_fixed_positions(
 
     motif_set = {p for p in motif_positions if 1 <= p <= n_res}
     defects = _parse_defect_residue_indices(result, n_res) - motif_set
+
+    # Fermeture ciblée de la poche fluorophore si photophysique < 65 ou enfouissement < 75%
+    pocket_shell: set[int] = set()
+    weak_photo = result.photophysics_score is not None and float(result.photophysics_score) < 65.0
+    weak_burial = 0.0 < float(result.ligand_burial_pct or 0.0) < 75.0
+    if unlock_weak_pocket and (weak_photo or weak_burial) and result.pdb_path and result.pdb_path.is_file():
+        pocket_shell = (_find_fluorophore_shell_residues(result.pdb_path, max_dist=6.0) & set(range(1, n_res + 1))) - motif_set
 
     # Lecture pLDDT par résidu depuis les B-factors de pred.pdb
     per_res_plddt: list[float] = []
@@ -128,8 +261,8 @@ def build_refinement_fixed_positions(
     if not mutable_pool:
         return sorted(motif_set), []
 
-    # Résidus à ouvrir en priorité : défauts + pLDDT sous seuil
-    open_set: set[int] = set(defects)
+    # Résidus à ouvrir en priorité : défauts + poche fluorophore faible + pLDDT sous seuil
+    open_set: set[int] = set(defects) | set(pocket_shell)
     for i in mutable_pool:
         if per_res_plddt[i - 1] < lock_plddt_threshold:
             open_set.add(i)
@@ -137,10 +270,14 @@ def build_refinement_fixed_positions(
     min_open = max(1, int(round(len(mutable_pool) * min_redesign_frac)))
     max_open = max(min_open, int(round(len(mutable_pool) * max_redesign_frac)))
 
-    # Trier le pool mutable par priorité de ré-design (défauts d'abord, puis pLDDT croissant)
+    # Trier le pool mutable par priorité de ré-design (défauts > poche faible > pLDDT croissant)
     ranked_mutable = sorted(
         mutable_pool,
-        key=lambda i: (0 if i in defects else 1, per_res_plddt[i - 1], i),
+        key=lambda i: (
+            0 if i in defects else (1 if i in pocket_shell else 2),
+            per_res_plddt[i - 1],
+            i,
+        ),
     )
 
     if len(open_set) < min_open:
@@ -149,12 +286,87 @@ def build_refinement_fixed_positions(
             if len(open_set) >= min_open:
                 break
     elif len(open_set) > max_open:
-        # Garder en priorité tous les défauts (jusqu'à max_open) + les pLDDT les plus bas
+        # Garder en priorité tous les défauts + poche faible (jusqu'à max_open) + pLDDT les plus bas
         open_set = set(ranked_mutable[:max_open])
 
     fixed_positions = sorted(set(range(1, n_res + 1)) - open_set)
     redesign_positions = sorted(open_set)
     return fixed_positions, redesign_positions
+
+
+def build_multistate_switch_fixed_positions(
+    result: ValidationResult,
+    motif_positions: list[int],
+    apo_pdb: Path | None,
+    *,
+    min_redesign_frac: float = 0.15,
+    max_redesign_frac: float = 0.45,
+    logger: logging.Logger | None = None,
+) -> tuple[list[int], list[int]]:
+    """
+    Construit le masque de design multi-états **ON/OFF (Holo vs Apo)** :
+      - Verrouille strictement le motif cible/métal et le cœur structural rigide.
+      - Libère prioritairement :
+          1. Les résidus stabilisant indûment le fluorophore à l'état **Apo (OFF)** (≤ 4.5 Å) ;
+          2. Les résidus du **pont allostérique** entre le motif (≤ 9.0 Å) et le fluorophore (≤ 7.0 Å) ;
+          3. Les résidus de la poche fluorophore Holo (≤ 6.0 Å) si photophysique < 65.
+    """
+    _log = logger or logging.getLogger("optobind")
+    n_res = len(result.sequence.sequence)
+    if n_res <= 0:
+        return [], []
+
+    motif_set = {p for p in motif_positions if 1 <= p <= n_res}
+    valid_range = set(range(1, n_res + 1))
+    apo_contacts = (_find_fluorophore_shell_residues(apo_pdb, max_dist=4.5) & valid_range) - motif_set
+    bridge = (_find_allosteric_bridge_residues(result.pdb_path, motif_positions) & valid_range) - motif_set
+    holo_shell = (_find_fluorophore_shell_residues(result.pdb_path, max_dist=6.0) & valid_range) - motif_set
+    defects = _parse_defect_residue_indices(result, n_res) - motif_set
+
+    per_res_plddt: list[float] = []
+    if result.pdb_path and result.pdb_path.is_file():
+        per_res_plddt = _parse_plddt_from_pdb(result.pdb_path, _log)
+    if len(per_res_plddt) < n_res:
+        fallback_val = float(result.plddt_mean or 80.0)
+        per_res_plddt = (per_res_plddt + [fallback_val] * n_res)[:n_res]
+    if per_res_plddt and max(per_res_plddt) <= 1.0:
+        per_res_plddt = [v * 100.0 for v in per_res_plddt]
+
+    mutable_pool = [i for i in range(1, n_res + 1) if i not in motif_set]
+    if not mutable_pool:
+        return sorted(motif_set), []
+
+    priority_set = apo_contacts | bridge | defects
+    if result.photophysics_score is None or float(result.photophysics_score) < 65.0:
+        priority_set |= holo_shell
+
+    min_open = max(1, int(round(len(mutable_pool) * min_redesign_frac)))
+    max_open = max(min_open, int(round(len(mutable_pool) * max_redesign_frac)))
+
+    def _prio(idx: int) -> tuple[int, float, int]:
+        if idx in apo_contacts and idx in bridge:
+            tier = 0
+        elif idx in apo_contacts:
+            tier = 1
+        elif idx in bridge:
+            tier = 2
+        elif idx in holo_shell or idx in defects:
+            tier = 3
+        else:
+            tier = 4
+        return (tier, per_res_plddt[idx - 1], idx)
+
+    ranked = sorted(mutable_pool, key=_prio)
+    open_set = set(priority_set)
+    if len(open_set) < min_open:
+        for i in ranked:
+            open_set.add(i)
+            if len(open_set) >= min_open:
+                break
+    elif len(open_set) > max_open:
+        open_set = set(ranked[:max_open])
+
+    return sorted(valid_range - open_set), sorted(open_set)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -283,12 +495,14 @@ def run_iterative_refinement(
                 scaffold_pdb=parent.sequence.scaffold.pdb_path,
                 target_pdb=target_pdb,
             )
+            unlock_weak_pocket = bool(ref_cfg.get("unlock_weak_pocket", True))
             fixed_pos, redesign_pos = build_refinement_fixed_positions(
                 parent,
                 motif_pos,
                 lock_plddt_threshold=lock_plddt,
                 min_redesign_frac=min_frac,
                 max_redesign_frac=max_frac,
+                unlock_weak_pocket=unlock_weak_pocket,
                 logger=logger,
             )
             logger.info(
@@ -365,24 +579,33 @@ def run_iterative_refinement(
         all_scaffolds.extend(refined_scaffolds)
         all_sequences.extend(ref_seqs)
 
-        if not ref_qualified:
-            # Fallback gracieux : si le pré-filtre strict rejette tout (ex: T basse ou cible atypique),
-            # retenir la meilleure séquence non-native par squelette affiné pour ne jamais bloquer le cycle.
-            non_native = [s for s in ref_seqs if s.index > 0] or list(ref_seqs)
+        # Fallback gracieux par squelette : garantir qu'aucun parent champion (ex. Parent #1)
+        # ne soit totalement écarté si le pré-filtre strict rejette toutes ses séquences.
+        kept_scaf_ids = {s.scaffold.index for s in ref_qualified}
+        missing_scafs = [sc.index for sc in refined_scaffolds if sc.index not in kept_scaf_ids]
+        if missing_scafs:
             by_scaf: dict[int, list[DesignedSequence]] = {}
-            for s in non_native:
-                by_scaf.setdefault(s.scaffold.index, []).append(s)
-            for scaf_seqs in by_scaf.values():
-                scaf_seqs.sort(key=lambda s: float(s.score) if s.score is not None else 9.9)
-                ref_qualified.extend(scaf_seqs[:ref_top_k_per_scaf])
-            if ref_qualified:
+            for s in ref_seqs:
+                if s.scaffold.index in missing_scafs and s.index > 0:
+                    by_scaf.setdefault(s.scaffold.index, []).append(s)
+            rescued = 0
+            for sc_idx in missing_scafs:
+                pool = by_scaf.get(sc_idx) or [s for s in ref_seqs if s.scaffold.index == sc_idx]
+                pool.sort(key=lambda s: float(getattr(s, "mpnn_score", 9.9) or 9.9))
+                if pool:
+                    picked = pool[0]
+                    picked.metadata.pop("rejection_reason", None)
+                    ref_qualified.append(picked)
+                    rescued += 1
+            if rescued:
                 logger.info(
-                    "  ⚠ [AUTO-REFINE Cycle %d] Pré-filtre strict vide → fallback sur %d meilleure(s) séquence(s) MPNN.",
-                    cycle, len(ref_qualified),
+                    "  ⚠ [AUTO-REFINE Cycle %d] Fallback par squelette : +%d meilleure(s) séquence(s) MPNN retenue(s) pour parent(s) filtré(s).",
+                    cycle, rescued,
                 )
-            else:
-                logger.info("  [AUTO-REFINE Cycle %d] Aucune séquence affinée générée.", cycle)
-                continue
+
+        if not ref_qualified:
+            logger.info("  [AUTO-REFINE Cycle %d] Aucune séquence affinée générée.", cycle)
+            continue
 
         # Étape C : Validation structurale Chai-1 multi-workers sur les séquences affinées
         val_cfg = {
@@ -420,5 +643,267 @@ def run_iterative_refinement(
                 best_ref.motif_rmsd,
             )
         all_val_results.extend(ref_val_results)
+
+    return all_scaffolds, all_sequences, all_val_results
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 3. Affinement Multi-États ON/OFF (Contre-sélection Holo vs Apo)
+# ──────────────────────────────────────────────────────────────────────────────
+
+def run_multistate_switch_refinement(
+    validation_results : list[ValidationResult],
+    scaffolds          : list[Scaffold],
+    sequences          : list[DesignedSequence],
+    target_pdb         : Path,
+    ligand_file        : Path,
+    pdbs_dir           : Path,
+    fasta_dir          : Path,
+    resolved_contigs   : str,
+    run_id             : str,
+    dry_run            : bool,
+    cfg                : dict[str, Any],
+    logger             : logging.Logger,
+) -> tuple[list[Scaffold], list[DesignedSequence], list[ValidationResult]]:
+    """
+    Exécute un cycle ciblé de **design multi-états ON/OFF (Holo vs Apo)** après
+    le Module 3bis lorsque le meilleur score allostérique reste sous
+    ``refinement.target_min_switch`` (défaut `35.0/100`).
+
+    Pour les Top-K meilleurs parents ayant déjà un repliement solide (`pLDDT >= 80`,
+    `mRMSD <= 2.0 Å`) et un état Apo disponible :
+      1. Identifie les résidus stabilisant indûment le fluorophore à l'état **Apo (OFF)**
+         et la **zone de couplage allostérique** entre motif cible/métal et fluorophore.
+      2. Ré-échantillonne uniquement cette zone via **LigandMPNN** conditionné sur l'état
+         **Holo** (`T = 0.08`, motif cristallin et cœur structural strictement verrouillés).
+      3. Re-valide en **Chai-1 Holo** puis en **Allostérie différentielle (Apo + Compétiteur)**
+         afin d'injecter de nouveaux candidats à fort contraste ON/OFF avant **Boltz-2**.
+    """
+    from optobind_ai.modules.validation import run_differential_allostery_validation
+
+    ref_cfg = cfg.get("refinement", {})
+    if (
+        not ref_cfg.get("enabled", True)
+        or not ref_cfg.get("multistate_switch", True)
+        or not cfg.get("allostery", {}).get("enabled", True)
+        or not validation_results
+    ):
+        return scaffolds, sequences, validation_results
+
+    target_min_switch = float(ref_cfg.get("target_min_switch", 35.0))
+    tested_allo = [v for v in validation_results if v.allosteric_switch_score is not None]
+    if not tested_allo:
+        return scaffolds, sequences, validation_results
+
+    best_switch = max(float(v.allosteric_switch_score or 0.0) for v in tested_allo)
+    if best_switch >= target_min_switch and not bool(ref_cfg.get("always_run_switch", False)):
+        logger.info(
+            "  ✓ [MULTI-STATE SWITCH] Score allostérique déjà satisfaisant (%.1f/100 >= %.1f) — cycle ON/OFF non requis.",
+            best_switch, target_min_switch,
+        )
+        return scaffolds, sequences, validation_results
+
+    top_k = max(1, int(ref_cfg.get("switch_top_k", 2)))
+    switch_temp = float(ref_cfg.get("switch_sampling_temp", 0.08))
+    switch_num_seq = max(2, int(ref_cfg.get("num_seq_per_parent", 8)))
+    switch_top_k_per_scaf = max(1, int(ref_cfg.get("switch_top_k_per_scaffold", 2)))
+
+    # Sélectionner les meilleurs parents fidèles au motif cristallin ayant un Apo ou un score allostérique
+    eligible = [
+        v for v in tested_allo
+        if v.pdb_path and v.pdb_path.is_file() and v.plddt_mean >= float(ref_cfg.get("min_parent_plddt", 70.0))
+    ]
+    if not eligible:
+        eligible = [v for v in tested_allo if v.pdb_path and v.pdb_path.is_file()]
+    if not eligible:
+        return scaffolds, sequences, validation_results
+
+    ranked = sorted(
+        eligible,
+        key=lambda v: (
+            1 if v.passed else 0,
+            1 if (v.motif_rmsd != float("inf") and v.motif_rmsd <= 2.0) else 0,
+            float(v.allosteric_switch_score or 0.0),
+            v.composite_score,
+        ),
+        reverse=True,
+    )
+    parents: list[ValidationResult] = []
+    seen_scaf: set[int] = set()
+    for cand in ranked:
+        if cand.sequence.scaffold.index not in seen_scaf:
+            parents.append(cand)
+            seen_scaf.add(cand.sequence.scaffold.index)
+            if len(parents) >= top_k:
+                break
+
+    pdbs_dir.mkdir(parents=True, exist_ok=True)
+    fasta_dir.mkdir(parents=True, exist_ok=True)
+
+    logger.info(
+        "  ▸ [MULTI-STATE SWITCH] Design ON/OFF ciblé sur Top-%d parent(s) (meilleur Switch=%.1f < %.1f, T=%.2f) :",
+        len(parents), best_switch, target_min_switch, switch_temp,
+    )
+
+    sw_scaffolds: list[Scaffold] = []
+    for rank_i, parent in enumerate(parents, 1):
+        sw_idx = 200 + rank_i
+        sw_pdb = pdbs_dir / f"{run_id}_scaffold_{sw_idx:03d}.pdb"
+        shutil.copy2(parent.pdb_path, sw_pdb)
+
+        orig_motif_ref_str = str(
+            parent.sequence.scaffold.metadata.get("motif_reference_pdb")
+            or parent.sequence.scaffold.pdb_path
+        )
+        orig_trb = Path(orig_motif_ref_str).with_suffix(".trb")
+        if orig_trb.is_file():
+            try:
+                shutil.copy2(orig_trb, sw_pdb.with_suffix(".trb"))
+            except Exception:
+                pass
+
+        n_res = count_pdb_residues(sw_pdb) or len(parent.sequence.sequence)
+        motif_pos = motif_positions_from_contigs(
+            resolved_contigs,
+            n_res,
+            logger,
+            scaffold_pdb=Path(orig_motif_ref_str),
+            target_pdb=target_pdb,
+        )
+        apo_pdb = pdbs_dir / f"{parent.sequence.name}__apo" / "pred.pdb"
+        fixed_pos, redesign_pos = build_multistate_switch_fixed_positions(
+            parent,
+            motif_pos,
+            apo_pdb=apo_pdb if apo_pdb.is_file() else None,
+            logger=logger,
+        )
+        logger.info(
+            "    • Switch Parent #%d : %s (Switch=%.1f, Photo=%s, ΔPhoto=%s) → %d/%d AA pont allostérique/Apo ouverts",
+            rank_i,
+            parent.sequence.name,
+            float(parent.allosteric_switch_score or 0.0),
+            f"{parent.photophysics_score:.1f}" if parent.photophysics_score is not None else "N/A",
+            f"{parent.delta_photophysics_on_off:+.1f}" if parent.delta_photophysics_on_off is not None else "N/A",
+            len(redesign_pos),
+            n_res,
+        )
+        sw_scaffolds.append(
+            Scaffold(
+                index=sw_idx,
+                pdb_path=sw_pdb,
+                run_id=run_id,
+                n_residues=n_res,
+                metadata={
+                    "refinement_cycle": 2,
+                    "refinement_mode": "multistate_switch",
+                    "refined_from": parent.sequence.name,
+                    "motif_reference_pdb": orig_motif_ref_str,
+                    "custom_fixed_positions": fixed_pos,
+                    "redesign_positions": redesign_pos,
+                    "motif_positions": motif_pos,
+                },
+            )
+        )
+
+    mpnn_sw_cfg = {
+        **cfg.get("proteinmpnn", {}),
+        "sampling_temp": switch_temp,
+        "num_seq_per_target": switch_num_seq,
+        "contigs": resolved_contigs,
+        "target_pdb": target_pdb,
+        "ligand_file": ligand_file,
+        "seed": int(cfg.get("proteinmpnn", {}).get("seed", 42)) + 200,
+    }
+    sw_seqs = run_proteinmpnn(
+        scaffolds=sw_scaffolds,
+        output_dir=fasta_dir,
+        ph=cfg.get("design", {}).get("pH", 7.4),
+        dry_run=dry_run,
+        cfg=mpnn_sw_cfg,
+        logger=logger,
+    )
+    for ss in sw_seqs:
+        ss.metadata["refinement_cycle"] = 2
+        ss.metadata["refinement_mode"] = "multistate_switch"
+
+    sw_pf_cfg = {
+        **cfg,
+        "pre_filter": {
+            **cfg.get("pre_filter", {}),
+            "top_k_per_scaffold": switch_top_k_per_scaf,
+        },
+    }
+    sw_qualified, sw_rejected = smart_pre_filter_sequences(
+        sequences=sw_seqs,
+        target_pdb=target_pdb,
+        cfg=sw_pf_cfg,
+        logger=logger,
+    )
+    for rej_s, reason in sw_rejected:
+        rej_s.metadata["rejection_reason"] = f"[Switch C2] {reason}"
+
+    # Fallback gracieux par squelette si un parent n'a aucun survivant au pré-filtre strict
+    kept_ids = {s.scaffold.index for s in sw_qualified}
+    for sc in sw_scaffolds:
+        if sc.index not in kept_ids:
+            pool = [s for s in sw_seqs if s.scaffold.index == sc.index and s.index > 0]
+            pool.sort(key=lambda s: float(getattr(s, "mpnn_score", 9.9) or 9.9))
+            if pool:
+                pool[0].metadata.pop("rejection_reason", None)
+                sw_qualified.append(pool[0])
+
+    all_scaffolds = list(scaffolds) + sw_scaffolds
+    all_sequences = list(sequences) + sw_seqs
+    all_val_results = list(validation_results)
+
+    if not sw_qualified:
+        return all_scaffolds, all_sequences, all_val_results
+
+    val_cfg = {
+        **cfg.get("validation", {}),
+        **cfg.get("alphafold", {}),
+        "contigs": resolved_contigs,
+    }
+    logger.info("  ⚡ [MULTI-STATE SWITCH] Validation Chai-1 Holo sur %d séquences ON/OFF...", len(sw_qualified))
+    sw_val = run_alphafold(
+        sequences=sw_qualified,
+        ligand_file=ligand_file,
+        target_pdb=target_pdb,
+        output_dir=pdbs_dir,
+        dry_run=dry_run,
+        cfg=val_cfg,
+        logger=logger,
+    )
+    for rv in sw_val:
+        rv.metadata["refinement_cycle"] = 2
+        rv.metadata["refinement_mode"] = "multistate_switch"
+
+    if sw_val:
+        sw_allo_cfg = {
+            **cfg,
+            "allostery": {
+                **cfg.get("allostery", {}),
+                "top_k": min(len(sw_val), max(2, top_k)),
+            },
+        }
+        run_differential_allostery_validation(
+            validation_results=sw_val,
+            ligand_file=ligand_file,
+            target_pdb=target_pdb,
+            output_dir=pdbs_dir,
+            dry_run=dry_run,
+            cfg=sw_allo_cfg,
+            logger=logger,
+        )
+        best_sw = max(sw_val, key=lambda v: float(v.allosteric_switch_score or 0.0))
+        logger.info(
+            "  ✓ [MULTI-STATE SWITCH] Terminé : meilleur candidat ON/OFF = %s (Switch=%.1f/100, ΔPhoto=%s, pLDDT=%.1f, mRMSD=%.2f Å)",
+            best_sw.sequence.name,
+            float(best_sw.allosteric_switch_score or 0.0),
+            f"{best_sw.delta_photophysics_on_off:+.1f}" if best_sw.delta_photophysics_on_off is not None else "N/A",
+            best_sw.plddt_mean,
+            best_sw.motif_rmsd,
+        )
+        all_val_results.extend(sw_val)
 
     return all_scaffolds, all_sequences, all_val_results
