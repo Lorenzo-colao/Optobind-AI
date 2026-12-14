@@ -59,7 +59,7 @@ class JobRecord:
         elif "MODULE 2" in line or "Séquençage" in line:
             self.stage = "sequencing"
             self.progress_pct = max(self.progress_pct, 38)
-        elif "Smart Pre-Filter" in line:
+        elif "Smart Pre-Filter" in line and self.stage != "refinement":
             self.stage = "prefilter"
             self.progress_pct = max(self.progress_pct, 55)
         elif "MODULE 3-Refine" in line or "AUTO-REFINE" in line:

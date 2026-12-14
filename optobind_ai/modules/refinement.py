@@ -227,9 +227,16 @@ def run_iterative_refinement(
             logger.info("  [AUTO-REFINE] Aucun squelette prédit exploitable pour l'affinement.")
             break
 
+        # Privilégier les parents dont le motif cristallin est fidèle (< 2.0 Å)
+        # afin que l'affinement n'ancre pas un motif déjà dérivé.
         ranked = sorted(
             eligible,
-            key=lambda v: (1 if v.passed else 0, v.composite_score, v.plddt_mean),
+            key=lambda v: (
+                1 if v.passed else 0,
+                1 if (v.motif_rmsd != float("inf") and v.motif_rmsd <= 2.0) else 0,
+                v.composite_score,
+                v.plddt_mean,
+            ),
             reverse=True,
         )
         # Privilégier la diversité de scaffolds avant de prendre 2 variants du même scaffold
@@ -296,6 +303,10 @@ def run_iterative_refinement(
                 n_res,
                 len(motif_pos),
             )
+            orig_motif_ref = str(
+                parent.sequence.scaffold.metadata.get("motif_reference_pdb")
+                or parent.sequence.scaffold.pdb_path
+            )
             refined_scaffolds.append(
                 Scaffold(
                     index=ref_idx,
@@ -305,6 +316,7 @@ def run_iterative_refinement(
                     metadata={
                         "refinement_cycle": cycle,
                         "refined_from": parent.sequence.name,
+                        "motif_reference_pdb": orig_motif_ref,
                         "custom_fixed_positions": fixed_pos,
                         "redesign_positions": redesign_pos,
                         "motif_positions": motif_pos,

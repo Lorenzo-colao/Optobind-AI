@@ -218,8 +218,12 @@ def _score_and_build_validation_result(
         plddt_pocket = sum(plddt_scores) / len(plddt_scores) if plddt_scores else 0.0
 
     if predicted_pdb and motif_positions:
+        # Toujours ancrer mRMSD sur le squelette d'origine Cycle 0 (motif cristallin)
+        # même lors d'un cycle Auto-Refine, afin d'empêcher toute dérive de référence.
+        motif_ref_raw = seq.scaffold.metadata.get("motif_reference_pdb")
+        motif_ref_pdb = Path(motif_ref_raw) if motif_ref_raw and Path(motif_ref_raw).is_file() else seq.scaffold.pdb_path
         motif_rmsd = _compute_rmsd(
-            reference_pdb   = seq.scaffold.pdb_path,
+            reference_pdb   = motif_ref_pdb,
             predicted_pdb   = predicted_pdb,
             logger          = logger,
             residue_indices = motif_positions,
