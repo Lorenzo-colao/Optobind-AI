@@ -546,6 +546,43 @@ def annotate_top_candidates_solubility(
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Cache SASA passe unique (atome + résidu) pour tous les analyseurs 3D
+# ──────────────────────────────────────────────────────────────────────────────
+
+def ensure_atom_and_residue_sasa(structure: Any) -> bool:
+    """
+    Calcule la SASA de Shrake-Rupley en UNE SEULE passe au niveau atome (``level="A"``)
+    et agrège immédiatement ``residue.sasa = sum(atom.sasa)`` sur chaque résidu.
+
+    Avantage : fournit simultanément la SASA exacte par atome (requise par ``analyze_buns``)
+    et la SASA par résidu (requise par ``_compute_sasa_and_burial`` et ``analyze_cysteines``)
+    pour le coût d'un seul appel Shrake-Rupley (~9 ms pour 100 AA).
+    """
+    if structure is None or len(structure) == 0:
+        return False
+
+    first_atom = next(structure.get_atoms(), None)
+    if first_atom is None:
+        return False
+
+    has_atom_sasa = hasattr(first_atom, "sasa")
+    if not has_atom_sasa:
+        try:
+            from Bio.PDB.SASA import ShrakeRupley
+            sr = ShrakeRupley()
+            sr.compute(structure, level="A")
+        except Exception:
+            return False
+
+    # Toujours s'assurer que chaque résidu expose ``r.sasa`` (agrégation O(N_atoms) < 0.2 ms)
+    first_res = next(structure.get_residues(), None)
+    if first_res is not None and (not hasattr(first_res, "sasa") or not has_atom_sasa):
+        for res in structure.get_residues():
+            res.sasa = float(sum(getattr(a, "sasa", 0.0) for a in res.get_atoms()))
+    return True
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Analyse des cystéines orphelines (Unpaired / Free Cysteines)
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -608,15 +645,8 @@ def analyze_cysteines(
         return default_result
 
     try:
-        # Calcul SASA au niveau résidu uniquement si pas encore calculé
-        has_sasa = any(hasattr(r, "sasa") for r in structure.get_residues())
-        if not has_sasa:
-            try:
-                from Bio.PDB.SASA import ShrakeRupley
-                sr = ShrakeRupley()
-                sr.compute(structure, level="R")
-            except Exception:
-                pass
+        # Calcul SASA passe unique (atome + résidu) si pas déjà mis en cache
+        ensure_atom_and_residue_sasa(structure)
 
         # 1. Extraction universelle des atomes métalliques (27 ions de METAL_ION_SPECS, hors AA standards)
         std_aa = {
@@ -1236,6 +1266,409 @@ def analyze_metal_coordination(
 
     except Exception as exc:
         _log.debug("[BIOPHYSICS] Erreur analyse coordination métallique : %s", exc)
+        return default_res
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Détecteur vectorisé BUNS (Buried Unsatisfied Polar Atoms) — SciPy cKDTree
+# ──────────────────────────────────────────────────────────────────────────────
+
+_STD_AA_3: frozenset[str] = frozenset({
+    "ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE",
+    "LEU", "LYS", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL",
+})
+_WATER_RESNAMES: frozenset[str] = frozenset({"HOH", "WAT", "DOD", "H2O", "TIP", "SOL"})
+_BACKBONE_POLAR: frozenset[str] = frozenset({"N", "O", "OXT"})
+_PROTEIN_HBOND_DONOR_ATOMS: frozenset[str] = frozenset({
+    "N", "NE", "NH1", "NH2", "ND1", "ND2", "NE1", "NE2", "NZ", "OG", "OG1", "OH",
+})
+_FLUOROPHORE_PRIORITY_RESNAMES: frozenset[str] = frozenset({
+    "FLR", "HBC", "HBI", "DFH", "CRO", "DFP", "GFP", "BOD", "RHO",
+})
+
+
+def _load_structure_if_needed(pdb_path: Path | str | None, structure: Any) -> Any:
+    """Charge une structure Bio.PDB uniquement si elle n'est pas déjà en mémoire."""
+    if structure is not None:
+        return structure
+    if not pdb_path:
+        return None
+    path = Path(pdb_path)
+    if not path.is_file():
+        return None
+    try:
+        from Bio.PDB import MMCIFParser, PDBParser
+        is_cif = path.suffix.lower() in (".cif", ".mmcif")
+        parser = MMCIFParser(QUIET=True) if is_cif else PDBParser(QUIET=True)
+        return parser.get_structure("struct", str(path))
+    except Exception:
+        return None
+
+
+def _atom_element(atom: Any) -> str:
+    """Déduit l'élément chimique en majuscules d'un atome Bio.PDB."""
+    elem = (getattr(atom, "element", "") or "").strip().upper()
+    if elem:
+        return elem
+    name = (getattr(atom, "name", "") or "").strip().upper()
+    letters = "".join(c for c in name if c.isalpha())
+    return letters[:1] if letters else ""
+
+
+def analyze_buns(
+    pdb_path: Path | str | None = None,
+    structure: Any = None,
+    sasa_cutoff: float = 2.0,
+    hbond_cutoff: float = 3.5,
+    metal_cutoff: float = 3.2,
+    logger: logging.Logger | None = None,
+) -> dict[str, Any]:
+    """
+    Détecte les atomes polaires enfouis non satisfaits (BUNS — Buried Unsatisfied Polar Atoms)
+    par requête spatiale vectorisée ``scipy.spatial.cKDTree`` (< 1 ms sur CPU).
+
+    Principe biophysique (Rosetta ``BuriedUnsatHbonds`` / Baker Lab) :
+      Un atome polaire lourd (N ou O de chaîne latérale protéique ou de ligand organique)
+      enfoui dans le cœur ou l'interface (SASA atomique < ``sasa_cutoff`` Å²) sans aucun
+      partenaire de liaison hydrogène (atome polaire N/O d'un autre résidu ou backbone à
+      <= ``hbond_cutoff`` Å) ni coordination métallique (<= ``metal_cutoff`` Å) inflige
+      une pénalité de désolvatation de +2 à +5 kcal/mol et cause fréquemment un défaut de
+      repliement ou de liaison en laboratoire.
+
+    Réutilise directement la SASA atomique mise en cache par ``ensure_atom_and_residue_sasa``
+    (zéro passe Shrake-Rupley supplémentaire).
+    """
+    _log = logger or log
+    default_res: dict[str, Any] = {
+        "n_buns": 0,
+        "n_protein_buns": 0,
+        "n_ligand_buns": 0,
+        "n_buried_polar": 0,
+        "buns_list": [],
+        "buns_details": "-",
+    }
+
+    st = _load_structure_if_needed(pdb_path, structure)
+    if st is None or len(st) == 0:
+        return default_res
+
+    try:
+        import numpy as np
+        from scipy.spatial import cKDTree
+
+        if not ensure_atom_and_residue_sasa(st):
+            return default_res
+
+        polar_coords: list[np.ndarray] = []
+        polar_res_keys: list[tuple[str, int, str]] = []
+        polar_is_backbone: list[bool] = []
+        polar_is_ligand: list[bool] = []
+
+        # Sous-ensemble d'atomes candidats à être un BUNS (chaînes latérales + ligands organiques)
+        cand_indices: list[int] = []
+        cand_labels: list[str] = []
+        cand_is_ligand: list[bool] = []
+
+        metal_coords: list[np.ndarray] = []
+
+        model = st[0]
+        for chain in model:
+            chain_id = str(chain.id).strip() or "A"
+            for res in chain:
+                resn = res.resname.strip().upper()
+                res_seq = int(res.id[1])
+                res_key = (chain_id, res_seq, resn)
+                is_water = resn in _WATER_RESNAMES
+                is_std_aa = resn in _STD_AA_3
+
+                for atom in res:
+                    elem = _atom_element(atom)
+                    if elem == "H":
+                        continue
+                    aname = atom.name.strip().upper()
+
+                    # Détection des ions métalliques (satisfont les donneurs polaires)
+                    if not is_std_aa and not is_water:
+                        clean_name = "".join(c for c in aname if c.isalpha())
+                        if (
+                            _resolve_metal_spec(resn, aname, elem) is not None
+                            or clean_name in ALL_METAL_SYMBOLS
+                        ):
+                            metal_coords.append(atom.coord)
+                            continue
+
+                    if elem not in ("N", "O"):
+                        continue
+
+                    idx = len(polar_coords)
+                    is_bb = is_std_aa and (aname in _BACKBONE_POLAR)
+                    is_lig = (not is_std_aa) and (not is_water)
+
+                    polar_coords.append(atom.coord)
+                    polar_res_keys.append(res_key)
+                    polar_is_backbone.append(is_bb)
+                    polar_is_ligand.append(is_lig)
+
+                    # Candidat BUNS : atome polaire de chaîne latérale ou de ligand enfoui
+                    if not is_water and not is_bb:
+                        atom_sasa = float(getattr(atom, "sasa", 99.0))
+                        if atom_sasa < sasa_cutoff:
+                            cand_indices.append(idx)
+                            cand_labels.append(f"{resn}{res_seq}:{aname}")
+                            cand_is_ligand.append(is_lig)
+
+        n_buried = len(cand_indices)
+        if n_buried == 0 or not polar_coords:
+            return default_res
+
+        polar_arr = np.asarray(polar_coords, dtype=np.float64)
+        polar_tree = cKDTree(polar_arr)
+        cand_arr = polar_arr[cand_indices]
+
+        # Requête batch vectorisée C pour tous les atomes polaires enfouis
+        neighbors_batch = polar_tree.query_ball_point(cand_arr, r=float(hbond_cutoff))
+
+        metal_satisfied = np.zeros(n_buried, dtype=bool)
+        if metal_coords:
+            metal_tree = cKDTree(np.asarray(metal_coords, dtype=np.float64))
+            m_dists, _ = metal_tree.query(cand_arr, k=1)
+            metal_satisfied = np.asarray(m_dists) <= float(metal_cutoff)
+
+        buns_list: list[str] = []
+        n_prot_buns = 0
+        n_lig_buns = 0
+
+        for i, p_idx in enumerate(cand_indices):
+            if metal_satisfied[i]:
+                continue
+
+            my_key = polar_res_keys[p_idx]
+            my_coord = polar_arr[p_idx]
+            is_lig = cand_is_ligand[i]
+            satisfied = False
+
+            for nb_idx in neighbors_batch[i]:
+                if nb_idx == p_idx:
+                    continue
+                nb_key = polar_res_keys[nb_idx]
+                if nb_key != my_key:
+                    satisfied = True
+                    break
+                # Intra-résidu : uniquement accepté si liaison H réelle (>= 2.60 Å,
+                # exclut les géminaux OD1-OD2 / NH1-NH2 / OD1-ND2 qui sont à ~2.25 Å)
+                # et backbone-chaîne latérale (ex: SER OG -> O) ou liaison H intra-ligand
+                if (is_lig or polar_is_backbone[nb_idx]):
+                    dist = float(np.linalg.norm(my_coord - polar_arr[nb_idx]))
+                    if dist >= 2.60:
+                        satisfied = True
+                        break
+
+            if not satisfied:
+                buns_list.append(cand_labels[i])
+                if is_lig:
+                    n_lig_buns += 1
+                else:
+                    n_prot_buns += 1
+
+        details = ", ".join(buns_list[:12]) + (" ..." if len(buns_list) > 12 else "") if buns_list else "-"
+        return {
+            "n_buns": len(buns_list),
+            "n_protein_buns": n_prot_buns,
+            "n_ligand_buns": n_lig_buns,
+            "n_buried_polar": n_buried,
+            "buns_list": buns_list,
+            "buns_details": details,
+        }
+    except Exception as exc:
+        _log.debug("[BIOPHYSICS] Erreur analyse BUNS : %s", exc)
+        return default_res
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Analyseur Photophysique du Fluorophore (Planarité cis SVD + Twist + Phénolate)
+# ──────────────────────────────────────────────────────────────────────────────
+
+def analyze_fluorophore_photophysics(
+    pdb_path: Path | str | None = None,
+    structure: Any = None,
+    hbond_cutoff: float = 3.4,
+    cage_cutoff: float = 4.5,
+    logger: logging.Logger | None = None,
+) -> dict[str, Any]:
+    """
+    Évalue le verrouillage photophysique d'un fluorophore organique (HBC, HBI, DFHBI,
+    DFHO, rhodamine, BODIPY, etc.) dans la poche protéique en pure NumPy/SciPy (< 1 ms).
+
+    Critères biophysiques corrélés au rendement quantique de fluorescence (Φ_F) :
+      1. **Planarité globale du cœur conjugué** (``planarity_rmsd``, Å) via SVD :
+         un fluorophore verrouillé plan (< 0.12 Å) supprime la relaxation non-radiative TICT.
+      2. **Angle de torsion inter-cycles** (``methine_twist_deg``, 0–90°) :
+         partition du chromophore le long de son axe principal SVD en deux demi-cycles
+         et mesure de l'angle dièdre entre leurs plans normaux locaux (plan < 12°, tordu > 35°).
+      3. **Stabilisation H-bond du phénolate / tête polaire** (``n_phenolate_hbonds``) :
+         nombre de donneurs protéiques (N/O) à <= ``hbond_cutoff`` Å des atomes O/N terminaux
+         du fluorophore (abaisse le pKa et favorise la forme anionique émissive).
+      4. **Confinement stérique de la cage** (``cage_contacts``, ``cage_density``) :
+         densité de contacts lourds protéiques à <= ``cage_cutoff`` Å par atome lourd du dye.
+    """
+    _log = logger or log
+    default_res: dict[str, Any] = {
+        "has_fluorophore": False,
+        "fluorophore_resname": "",
+        "n_heavy_atoms": 0,
+        "planarity_rmsd": None,
+        "methine_twist_deg": None,
+        "n_phenolate_hbonds": 0,
+        "cage_contacts": 0,
+        "cage_density": 0.0,
+        "photophysics_score": None,
+    }
+
+    st = _load_structure_if_needed(pdb_path, structure)
+    if st is None or len(st) == 0:
+        return default_res
+
+    try:
+        import numpy as np
+        from scipy.spatial import cKDTree
+
+        model = st[0]
+        prot_heavy_coords: list[np.ndarray] = []
+        prot_donor_coords: list[np.ndarray] = []
+        organic_ligands: list[tuple[int, int, str, list[tuple[np.ndarray, str]]]] = []
+
+        for chain in model:
+            for res in chain:
+                resn = res.resname.strip().upper()
+                if resn in _WATER_RESNAMES:
+                    continue
+                if resn in _STD_AA_3:
+                    for atom in res:
+                        elem = _atom_element(atom)
+                        if elem == "H":
+                            continue
+                        prot_heavy_coords.append(atom.coord)
+                        aname = atom.name.strip().upper()
+                        if aname in _PROTEIN_HBOND_DONOR_ATOMS:
+                            prot_donor_coords.append(atom.coord)
+                    continue
+
+                # Résidu HETATM non-eau : collecter atomes lourds organiques (hors ions métalliques purs)
+                heavy_atoms: list[tuple[np.ndarray, str]] = []
+                n_cn = 0
+                for atom in res:
+                    elem = _atom_element(atom)
+                    if elem == "H":
+                        continue
+                    aname = atom.name.strip().upper()
+                    if _resolve_metal_spec(resn, aname, elem) is not None:
+                        continue
+                    heavy_atoms.append((atom.coord, elem))
+                    if elem in ("C", "N"):
+                        n_cn += 1
+
+                if len(heavy_atoms) >= 8 and n_cn >= 6:
+                    prio = 1 if (resn in _FLUOROPHORE_PRIORITY_RESNAMES or resn.startswith("LIG")) else 0
+                    organic_ligands.append((prio, len(heavy_atoms), resn, heavy_atoms))
+
+        if not organic_ligands:
+            return default_res
+
+        # Choisir le fluorophore prioritaire (resname FLR/HBC/HBI/LIG, sinon le plus grand chromophore organique)
+        organic_ligands.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        _, n_heavy, flr_resname, flr_atoms = organic_ligands[0]
+
+        coords = np.asarray([c for c, _ in flr_atoms], dtype=np.float64)
+        elems = [e for _, e in flr_atoms]
+
+        # Graphe covalent rapide via cKDTree pour isoler le cœur conjugué et les hétéroatomes terminaux
+        flr_tree = cKDTree(coords)
+        cov_neighbors = flr_tree.query_ball_point(coords, r=1.78)
+        degrees = np.asarray([max(0, len(nbs) - 1) for nbs in cov_neighbors], dtype=np.int32)
+
+        # Cœur conjugué : atomes de degré >= 2 + O/N directement rattachés à un atome de degré >= 2
+        core_mask = degrees >= 2
+        for i, nbs in enumerate(cov_neighbors):
+            if not core_mask[i] and elems[i] in ("O", "N"):
+                if any(core_mask[j] for j in nbs if j != i):
+                    core_mask[i] = True
+
+        core_coords = coords[core_mask] if int(core_mask.sum()) >= 6 else coords
+
+        # 1. Planarité globale SVD : RMSD hors-plan = sigma_min / sqrt(N)
+        centered = core_coords - core_coords.mean(axis=0)
+        _, svals, vt = np.linalg.svd(centered, full_matrices=False)
+        planarity_rmsd = float(svals[-1] / math.sqrt(len(core_coords))) if len(svals) >= 3 else 0.0
+
+        # 2. Angle de torsion inter-cycles le long de l'axe principal v1
+        proj = centered @ vt[0]
+        # Partition en 2 demi-cycles (en écartant la charnière centrale étroite si assez d'atomes)
+        left_mask = proj < -0.25
+        right_mask = proj > 0.25
+        if int(left_mask.sum()) < 3 or int(right_mask.sum()) < 3:
+            med = float(np.median(proj))
+            left_mask = proj <= med
+            right_mask = proj > med
+
+        methine_twist_deg = 0.0
+        if int(left_mask.sum()) >= 3 and int(right_mask.sum()) >= 3:
+            left_c = core_coords[left_mask]
+            right_c = core_coords[right_mask]
+            _, _, vt_l = np.linalg.svd(left_c - left_c.mean(axis=0), full_matrices=False)
+            _, _, vt_r = np.linalg.svd(right_c - right_c.mean(axis=0), full_matrices=False)
+            if vt_l.shape[0] >= 3 and vt_r.shape[0] >= 3:
+                cos_ang = float(np.clip(abs(np.dot(vt_l[2], vt_r[2])), 0.0, 1.0))
+                methine_twist_deg = float(math.degrees(math.acos(cos_ang)))
+
+        # 3. Stabilisation H-bond des oxygènes phénoliques / carbonyles / têtes polaires (O, ou N terminal)
+        polar_head_indices = [
+            i for i, e in enumerate(elems)
+            if e == "O" or (e == "N" and degrees[i] <= 1)
+        ]
+        n_phenolate_hbonds = 0
+        if polar_head_indices and prot_donor_coords:
+            donor_tree = cKDTree(np.asarray(prot_donor_coords, dtype=np.float64))
+            head_coords = coords[polar_head_indices]
+            hits = donor_tree.query_ball_point(head_coords, r=float(hbond_cutoff))
+            # Compter les couples uniques (donneur protéique, tête polaire)
+            n_phenolate_hbonds = int(sum(len(h) for h in hits))
+
+        # 4. Confinement stérique de la cage hydrophobe (atomes lourds protéiques uniques à <= cage_cutoff Å)
+        cage_contacts = 0
+        if prot_heavy_coords:
+            prot_tree = cKDTree(np.asarray(prot_heavy_coords, dtype=np.float64))
+            nearby_lists = prot_tree.query_ball_point(coords, r=float(cage_cutoff))
+            unique_prot_atoms: set[int] = set()
+            for nb in nearby_lists:
+                unique_prot_atoms.update(nb)
+            cage_contacts = len(unique_prot_atoms)
+
+        cage_density = cage_contacts / max(1, n_heavy)
+
+        # 5. Score composite photophysique [0 - 100]
+        s_planar = max(0.0, min(1.0, 1.0 - (planarity_rmsd - 0.05) / 0.45))
+        s_twist = max(0.0, min(1.0, 1.0 - (methine_twist_deg - 5.0) / 45.0))
+        s_cage = max(0.0, min(1.0, (cage_density - 0.5) / 2.5))
+
+        if polar_head_indices:
+            s_hbond = min(1.0, n_phenolate_hbonds / 2.0)
+            score = 35.0 * s_planar + 30.0 * s_twist + 20.0 * s_cage + 15.0 * s_hbond
+        else:
+            score = (35.0 * s_planar + 30.0 * s_twist + 20.0 * s_cage) * (100.0 / 85.0)
+
+        return {
+            "has_fluorophore": True,
+            "fluorophore_resname": flr_resname,
+            "n_heavy_atoms": n_heavy,
+            "planarity_rmsd": round(planarity_rmsd, 3),
+            "methine_twist_deg": round(methine_twist_deg, 1),
+            "n_phenolate_hbonds": n_phenolate_hbonds,
+            "cage_contacts": cage_contacts,
+            "cage_density": round(cage_density, 2),
+            "photophysics_score": round(score, 1),
+        }
+    except Exception as exc:
+        _log.debug("[BIOPHYSICS] Erreur analyse photophysique fluorophore : %s", exc)
         return default_res
 
 

@@ -62,11 +62,16 @@ class JobRecord:
         elif "Smart Pre-Filter" in line:
             self.stage = "prefilter"
             self.progress_pct = max(self.progress_pct, 55)
+        elif "MODULE 3bis" in line or "ALLOSTERY BATCH" in line or "Validation Allostérique" in line:
+            self.stage = "allostery"
+            self.progress_pct = max(self.progress_pct, 86)
+        elif "[Allostery " in line and "terminé" in line:
+            self.progress_pct = min(91, self.progress_pct + 2)
         elif "MODULE 3" in line or "Validation (" in line:
             self.stage = "validation"
             self.progress_pct = max(self.progress_pct, 60)
         elif "pLDDT=" in line and ("PASS" in line or "FAIL" in line):
-            self.progress_pct = min(90, self.progress_pct + 8)
+            self.progress_pct = min(84, self.progress_pct + 6)
         elif "Solubilité Protein-Sol" in line:
             self.stage = "solubility"
             self.progress_pct = max(self.progress_pct, 92)

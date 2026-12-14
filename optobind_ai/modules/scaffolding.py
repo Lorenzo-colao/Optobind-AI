@@ -650,6 +650,7 @@ def _dry_run_scaffolds(
     """
     import random
 
+    output_dir.mkdir(parents=True, exist_ok=True)
     lo, hi = backbone_len
     scaffolds: list[Scaffold] = []
 

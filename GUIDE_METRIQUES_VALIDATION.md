@@ -89,7 +89,7 @@ $$\text{Score} = \text{clamp}_{[0,100]}\!\left(S_{\text{pLDDT}} + S_{\text{poche
 | $S_{\text{hydro}}$ | **5 pts** | $5 \cdot \text{cl}\!\left(1 - \frac{\max(0,\; \%\text{Hydro} - 20)}{25}\right)$ |
 | $S_{\text{Rama}}$ | **5 pts** | $5 \cdot \text{cl}\!\left(1 - \frac{\%\text{Rama}}{4.0}\right)$ |
 | $S_{\text{coil}}$ | **5 pts** | $5 \cdot \text{cl}\!\left(1 - \frac{\max(0,\; \%\text{Coil} - 25)}{35}\right)$ |
-| $P_{\text{pénalités}}$ | **Malus** | $-5 \cdot N_{\text{clashes}} - 10 \cdot N_{\text{unpaired\_cys}} - 5 \cdot N_{\text{liabilities}}$ |
+| $P_{\text{pénalités}}$ | **Malus** | $-5 \cdot N_{\text{clashes}} - 10 \cdot N_{\text{unpaired\_cys}} - 5 \cdot N_{\text{liabilities}} - 2 \cdot \max(0, N_{\text{BUNS}} - 2)$ |
 
 ---
 
@@ -135,18 +135,27 @@ Implémenté dans `analyze_secondary_structure_and_ramachandran()` :
 | `N[^P][ST]` | N-glycosylation | Sucres aberrants en expression eucaryote |
 | `([A-Z])\1{3,}` | Homopolymère $\ge 4$ AA | Agrégation / blocage ribosomal |
 
+### 4.7 Polaires enfouis non satisfaits (`BUNS`) & Photophysique Fluorophore (CPU `< 1 ms`)
+- **`analyze_buns()` (`0.38 ms`, `cKDTree`)** : réutilise directement la SASA atomique calculée en passe unique par `ensure_atom_and_residue_sasa()`. Détecte tout atome polaire lourd (`N`/`O` de chaîne latérale protéique ou de ligand) enfoui (`SASA < 2.0 Å²`) sans partenaire H-bond (`≤ 3.5 Å`, hors géminaux intra-résidu `< 2.60 Å`) ni ion métallique (`≤ 3.2 Å`). Un excès de BUNS (`> 2`) applique une pénalité de `-2 pts / BUNS` au `composite_score`.
+- **`analyze_fluorophore_photophysics()` (`0.64 ms`, SVD NumPy + `cKDTree`)** : quantifie le verrouillage photophysique d'un chromophore conjugué (`FLR`, `HBC`, `HBI`, `DFHBI`, `LIG`, etc.) via :
+  - **Planarité globale (`fluorophore_planarity_rmsd`, Å)** : $\sigma_{\min} / \sqrt{N}$ sur le cœur conjugué (cible `< 0.12 Å`).
+  - **Torsion inter-cycles (`fluorophore_twist_deg`, 0–90°)** : angle dièdre entre les plans normaux SVD des deux demi-cycles le long de l'axe principal (plan `< 12°`, état sombre TICT `> 35°`).
+  - **Stabilisation phénolate (`fluorophore_phenolate_hbonds`)** : donneurs protéiques à `≤ 3.4 Å` des atomes `O` / `N` terminaux.
+  - **Score photophysique (`photophysics_score`, 0–100)** : pondération `35% planarité + 30% torsion + 20% confinement stérique (≤ 4.5 Å) + 15% H-bonds phénolate`.
+
 ---
 
-## 5. Schéma exact des rapports (`report.csv` & `report.xlsx` — 55 colonnes)
+## 5. Schéma exact des rapports (`report.csv` & `report.xlsx` — 61 colonnes)
 
-Triés par `(passed == True, composite_score ↓, _rank_nll ↑)` dans [reporting.py](optobind_ai/modules/reporting.py#L30-L86) :
+Triés par `(passed == True, composite_score ↓, _rank_nll ↑)` dans [reporting.py](optobind_ai/modules/reporting.py#L30-L92) :
 
 | Groupe | Colonnes exactes |
 | :--- | :--- |
 | **Identité & MPNN (10)** | `run_id`, `variant_name`, `scaffold_index`, `sequence_index`, `sequence_length`, `mpnn_score`, `pi`, `charge_ph7`, `gravy`, `mw_kda` |
 | **Solubilité & Confiance IA (7)** | `solubility_score`, `solubility_percent`, `plddt_mean`, `plddt_pocket`, `ptm`, `iptm`, `pae_inter` |
 | **Surface & Interface (6)** | `sasa`, `delta_sasa`, `hydrophobic_sasa_pct`, `n_interface_hbonds`, `hbond_density`, `n_interface_salt_bridges` |
-| **Cystéines & Liabilities (4)** | `n_unpaired_cys`, `unpaired_cys_details`, `n_liabilities`, `liabilities_details` |
+| **Cystéines, Liabilities & BUNS (6)** | `n_unpaired_cys`, `unpaired_cys_details`, `n_liabilities`, `liabilities_details`, `n_buns`, `buns_details` |
+| **Photophysique Fluorophore (4)** | `fluorophore_planarity_rmsd`, `fluorophore_twist_deg`, `fluorophore_phenolate_hbonds`, `photophysics_score` |
 | **Architecture 2D & Rama (6)** | `helix_pct`, `beta_pct`, `coil_pct`, `ramachandran_outliers_pct`, `n_ramachandran_outliers`, `ramachandran_details` |
 | **Géométrie & Métal (6)** | `rmsd_angstrom`, `motif_rmsd_angstrom`, `n_steric_clashes`, `ligand_burial_pct`, `n_metal_coord`, `metal_coord_details` |
 | **Allostérie ON/OFF & Sélectivité (10)** | `apo_plddt`, `apo_iptm`, `apo_ligand_burial_pct`, `holo_apo_pocket_rmsd`, `delta_burial_pct`, `delta_iptm_on_off`, `offtarget_name`, `offtarget_iptm`, `selectivity_margin`, `allosteric_switch_score` |

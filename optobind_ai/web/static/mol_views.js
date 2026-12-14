@@ -1199,6 +1199,10 @@
       if (sol >= 0) {
         gaugesHtml.push(buildGaugeRow("Solubilité (Protein-Sol)", sol.toFixed(1), "%", sol, sol >= 60 ? "pass" : sol >= 45 ? "warn" : "fail", "cible ≥ 60%", 60));
       }
+      const photoScore = parseNum(variant.photophysics_score);
+      if (photoScore >= 0) {
+        gaugesHtml.push(buildGaugeRow("Photophysique fluorophore (plan + H-bond)", photoScore.toFixed(1), " /100", photoScore, photoScore >= 70 ? "pass" : photoScore >= 45 ? "warn" : "fail", "cible ≥ 70", 70));
+      }
       const swScore = parseNum(variant.allosteric_switch_score);
       if (swScore >= 0) {
         gaugesHtml.push(buildGaugeRow("Switch ON/OFF & Sélectivité", swScore.toFixed(1), " /100", swScore, swScore >= 60 ? "pass" : swScore >= 35 ? "warn" : "fail", "cible ≥ 60", 60));
@@ -1236,8 +1240,15 @@
         ["pI / Charge pH 7.4", `${variant.pi || "—"} / ${variant.charge_ph7 || "—"}`],
         ["GRAVY / Masse", `${variant.gravy || "—"} / ${variant.mw_kda || "—"} kDa`],
         ["Cystéines libres", variant.n_unpaired_cys && variant.n_unpaired_cys !== "N/A" ? `${variant.n_unpaired_cys} (${variant.unpaired_cys_details || "-"})` : "—"],
+        ["Polaires enfouis (BUNS)", variant.n_buns && variant.n_buns !== "N/A" ? `${variant.n_buns} (${variant.buns_details || "-"})` : "—"],
         ["Liabilities", variant.n_liabilities && variant.n_liabilities !== "N/A" ? `${variant.n_liabilities} (${variant.liabilities_details || "-"})` : "—"],
       ];
+      if (variant.photophysics_score && variant.photophysics_score !== "N/A") {
+        specs.push(
+          ["Planarité / Torsion dye", `${variant.fluorophore_planarity_rmsd || "—"} Å · ${variant.fluorophore_twist_deg || "—"}°`],
+          ["H-bonds phénolate / Score", `${variant.fluorophore_phenolate_hbonds || "0"} H-bonds · ${variant.photophysics_score}/100`],
+        );
+      }
       if (variant.allosteric_switch_score && variant.allosteric_switch_score !== "N/A") {
         specs.push(
           ["Contraste ON/OFF (ΔBurial · ΔipTM)", `${variant.delta_burial_pct || "—"} · ${variant.delta_iptm_on_off || "—"}`],

@@ -94,6 +94,12 @@ class ValidationResult:
     metal_coord_details      : str   = ""           # Détail des liaisons métal (ex: CYS14:SG(2.25Å))
     n_liabilities            : int   = 0            # Nombre de motifs de vulnérabilité de séquence (NG, DG, DP...)
     liabilities_details      : str   = ""           # Détail des vulnérabilités de séquence
+    n_buns                   : int   = 0            # Atomes polaires enfouis non satisfaits (Buried Unsatisfied Polars)
+    buns_details             : str   = ""           # Détail des atomes BUNS (ex: ASN42:ND2, LIG1:O3)
+    fluorophore_planarity_rmsd   : float | None = None  # RMSD hors-plan SVD du cœur conjugué du fluorophore (Å)
+    fluorophore_twist_deg        : float | None = None  # Angle de torsion inter-cycles du fluorophore (0-90°)
+    fluorophore_phenolate_hbonds : int   = 0            # Liaisons H protéine → O/N terminal (stabilisation phénolate)
+    photophysics_score           : float | None = None  # Score de verrouillage photophysique fluorophore (0-100)
     apo_plddt                : float | None = None  # pLDDT moyen état OFF (Apo, sans cible)
     apo_iptm                 : float | None = None  # ipTM état OFF (affinité résiduelle fluorophore sans cible)
     apo_ligand_burial_pct    : float | None = None  # % enfouissement fluorophore à l'état OFF (Apo)
@@ -126,7 +132,12 @@ class ValidationResult:
         s_rama = 5.0 * _clamp(1.0 - self.ramachandran_outliers_pct / 4.0)
         s_coil = 5.0 * _clamp(1.0 - max(0.0, self.coil_pct - 25.0) / 35.0)
 
-        penalties = 5.0 * self.n_clashes + 10.0 * self.n_unpaired_cys + 5.0 * self.n_liabilities
+        penalties = (
+            5.0 * self.n_clashes
+            + 10.0 * self.n_unpaired_cys
+            + 5.0 * self.n_liabilities
+            + 2.0 * max(0, self.n_buns - 2)
+        )
         raw = s_plddt + s_pocket + s_rmsd + s_inter + s_hydro + s_rama + s_coil - penalties
         self.composite_score = round(_clamp(raw, 0.0, 100.0), 1)
         return self.composite_score

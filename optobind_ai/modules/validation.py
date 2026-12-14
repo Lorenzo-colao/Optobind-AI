@@ -33,12 +33,15 @@ from typing import Any
 from optobind_ai.modules.biophysics import (
     ALL_METAL_SYMBOLS,
     METAL_ION_SPECS,
+    analyze_buns,
     analyze_cysteines,
+    analyze_fluorophore_photophysics,
     analyze_interface_interactions,
     analyze_metal_coordination,
     analyze_secondary_structure_and_ramachandran,
     analyze_sequence_liabilities,
     detect_target_metals,
+    ensure_atom_and_residue_sasa,
     ensure_metal_coordination_conect,
 )
 from optobind_ai.utils.io_helpers import DesignedSequence, ValidationResult
@@ -145,9 +148,10 @@ def run_alphafold(
         if hasattr(seq_iter, "set_postfix_str"):
             seq_iter.set_postfix_str(f"{seq.name.split('_')[-2]}_{seq.name.split('_')[-1]} {status} (pLDDT={res.plddt_mean:.1f})")
         m_rmsd_str = f"mRMSD={res.motif_rmsd:.2f} Å" if res.motif_rmsd != float("inf") else "mRMSD=-"
+        photo_str = f"{res.photophysics_score:.0f}/100" if res.photophysics_score is not None else "-"
         logger.info(
-            "       %s  pLDDT=%.1f  pTM=%.3f  ipTM=%.3f  PAE=%.1f Å  ΔSASA=%.0f Å²  hydro=%.1f%%  hbonds=%d (%.2f/100Å²)  liab=%d  SS(H/E/C)=%.0f/%.0f/%.0f%%  rama=%.1f%%  RMSD=%.2f Å (%s)  clashes=%d  cys_free=%d",
-            status, res.plddt_mean, res.ptm, res.iptm, res.pae_inter, res.delta_sasa, res.hydrophobic_sasa_pct, res.n_interface_hbonds, res.hbond_density, res.n_liabilities, res.helix_pct, res.beta_pct, res.coil_pct, res.ramachandran_outliers_pct, res.rmsd, m_rmsd_str, res.n_clashes, res.n_unpaired_cys,
+            "       %s  pLDDT=%.1f  pTM=%.3f  ipTM=%.3f  PAE=%.1f Å  ΔSASA=%.0f Å²  hydro=%.1f%%  hbonds=%d (%.2f/100Å²)  BUNS=%d  Photo=%s  liab=%d  SS(H/E/C)=%.0f/%.0f/%.0f%%  rama=%.1f%%  RMSD=%.2f Å (%s)  clashes=%d  cys_free=%d",
+            status, res.plddt_mean, res.ptm, res.iptm, res.pae_inter, res.delta_sasa, res.hydrophobic_sasa_pct, res.n_interface_hbonds, res.hbond_density, res.n_buns, photo_str, res.n_liabilities, res.helix_pct, res.beta_pct, res.coil_pct, res.ramachandran_outliers_pct, res.rmsd, m_rmsd_str, res.n_clashes, res.n_unpaired_cys,
         )
 
     return results
@@ -228,6 +232,8 @@ def _score_and_build_validation_result(
     struct = _load_structure(predicted_pdb)
     sasa, delta_sasa, hydro_pct, lig_burial = _compute_sasa_and_burial(predicted_pdb, logger, structure=struct)
     cys_info = analyze_cysteines(predicted_pdb, logger=logger, structure=struct)
+    buns_info = analyze_buns(predicted_pdb, structure=struct, logger=logger)
+    photo_info = analyze_fluorophore_photophysics(predicted_pdb, structure=struct, logger=logger)
     inter_info = analyze_interface_interactions(predicted_pdb, logger=logger, structure=struct)
     metal_info = analyze_metal_coordination(predicted_pdb, logger=logger)
     ss_info = analyze_secondary_structure_and_ramachandran(predicted_pdb, logger=logger, structure=struct)
@@ -265,6 +271,12 @@ def _score_and_build_validation_result(
         ramachandran_details      = ss_info["ramachandran_details"],
         n_liabilities             = liab_info["n_liabilities"],
         liabilities_details       = liab_info["details"],
+        n_buns                    = buns_info["n_buns"],
+        buns_details              = buns_info["buns_details"],
+        fluorophore_planarity_rmsd   = photo_info["planarity_rmsd"],
+        fluorophore_twist_deg        = photo_info["methine_twist_deg"],
+        fluorophore_phenolate_hbonds = photo_info["n_phenolate_hbonds"],
+        photophysics_score           = photo_info["photophysics_score"],
     )
     result.validate(
         rmsd_thresh,
@@ -363,6 +375,26 @@ def _evaluate_single_prediction(
 # ──────────────────────────────────────────────────────────────────────────────
 # Backend Chai-1
 # ──────────────────────────────────────────────────────────────────────────────
+
+def _resolve_chai_env() -> dict[str, str]:
+    """Construit l'environnement Chai-1 optimisé avec résolution du cache local/SSD/Drive."""
+    env = os.environ.copy()
+    env["MPLBACKEND"] = "Agg"
+    env["DISABLE_PANDERA_IMPORT_WARNING"] = "True"
+    env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    for cand_dir in (
+        "/content/chai_ssd",
+        os.environ.get("CHAI_DOWNLOADS_DIR", ""),
+        "/content/drive/MyDrive/optobind_weights_cache/chai",
+        str(Path.home() / ".cache" / "chai"),
+    ):
+        if cand_dir:
+            p = Path(cand_dir)
+            if p.exists() and any(p.iterdir()):
+                env["CHAI_DOWNLOADS_DIR"] = str(p)
+                break
+    return env
+
 
 def _run_chai1_batch(
     sequences   : list[DesignedSequence],
@@ -549,18 +581,7 @@ for i, t in enumerate(task_list, 1):
 print("CHAI1_SESSION_DONE", flush=True)
 sys.exit(0)
 """
-    env = os.environ.copy()
-    env["MPLBACKEND"] = "Agg"
-    env["DISABLE_PANDERA_IMPORT_WARNING"] = "True"
-    for cand_dir in [
-        "/content/chai_ssd",
-        os.environ.get("CHAI_DOWNLOADS_DIR", ""),
-        "/content/drive/MyDrive/optobind_weights_cache/chai",
-        str(Path.home() / ".cache" / "chai"),
-    ]:
-        if cand_dir and Path(cand_dir).exists() and any(Path(cand_dir).iterdir()):
-            env["CHAI_DOWNLOADS_DIR"] = str(cand_dir)
-            break
+    env = _resolve_chai_env()
 
     cmd = [python_env_path, "-u", "-c", batch_runner_py]
     logger.info("  [CHAI-1 BATCH] Lancement de la session d'inférence persistante (modèle conservé en VRAM)...")
@@ -677,6 +698,7 @@ def _run_chai1(
         motif_positions=motif_pos,
         protein_seq=seq.sequence,
         has_organic_ligand=bool(ligand_smiles),
+        ligand_smiles=ligand_smiles,
     )
     constraint_path_str = restraints_path.as_posix() if has_restraints else ""
 
@@ -774,18 +796,7 @@ for attempt in range(1, max_retries + 1):
         sys.exit(1)
 """
 
-    env = os.environ.copy()
-    env["MPLBACKEND"] = "Agg"
-    env["DISABLE_PANDERA_IMPORT_WARNING"] = "True"
-    for cand_dir in [
-        "/content/chai_ssd",
-        os.environ.get("CHAI_DOWNLOADS_DIR", ""),
-        "/content/drive/MyDrive/optobind_weights_cache/chai",
-        str(Path.home() / ".cache" / "chai"),
-    ]:
-        if cand_dir and Path(cand_dir).exists() and any(Path(cand_dir).iterdir()):
-            env["CHAI_DOWNLOADS_DIR"] = str(cand_dir)
-            break
+    env = _resolve_chai_env()
 
     cmd = [python_env_path, "-u", "-c", runner_py]
 
@@ -1196,8 +1207,7 @@ def _find_3d_pocket_residue_indices(
             "ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE",
             "LEU", "LYS", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL",
         }
-        prot_res_order: list[tuple[str, int]] = []
-        prot_res_set: set[tuple[str, int]] = set()
+        prot_res_idx: dict[tuple[str, int], int] = {}
         prot_atoms: list[tuple[int, list[float]]] = []
         het_coords: list[list[float]] = []
 
@@ -1216,10 +1226,10 @@ def _find_3d_pocket_residue_indices(
                     continue
                 if rname in std_aa:
                     key = (ch, rseq)
-                    if key not in prot_res_set:
-                        prot_res_set.add(key)
-                        prot_res_order.append(key)
-                    idx_1 = prot_res_order.index(key) + 1
+                    idx_1 = prot_res_idx.get(key)
+                    if idx_1 is None:
+                        idx_1 = len(prot_res_idx) + 1
+                        prot_res_idx[key] = idx_1
                     prot_atoms.append((idx_1, xyz))
                 elif rname not in {"HOH", "WAT"}:
                     het_coords.append(xyz)
@@ -1282,10 +1292,9 @@ def _compute_sasa_and_burial(
         from Bio.PDB import Chain, Model, ShrakeRupley, Structure
 
         model = structure[0]
-        has_sasa = any(hasattr(r, "sasa") for r in structure.get_residues())
+        # Passe unique niveau atome + agrégation résidu : alimente SASA, burial, CYS et BUNS en 1 seul appel
+        ensure_atom_and_residue_sasa(structure)
         sr = ShrakeRupley()
-        if not has_sasa:
-            sr.compute(structure, level="R")
         total_sasa = round(float(sum(r.sasa for r in structure.get_residues() if hasattr(r, "sasa"))), 1)
 
         std_aa = {
@@ -1880,6 +1889,12 @@ def _dry_run_validation(
         ramachandran_details      = "-" if rama_out <= 0.8 else "GLY28",
         n_liabilities             = 0,
         liabilities_details       = "-",
+        n_buns                    = random.choice([0, 0, 1]),
+        buns_details              = "-",
+        fluorophore_planarity_rmsd   = round(random.uniform(0.04, 0.14), 3),
+        fluorophore_twist_deg        = round(random.uniform(2.5, 14.0), 1),
+        fluorophore_phenolate_hbonds = random.randint(1, 2),
+        photophysics_score           = round(random.uniform(76.0, 95.0), 1),
         metadata                  = {"dry_run": True},
     )
     from optobind_ai.utils.config import DEFAULT_CONFIG
@@ -2229,7 +2244,7 @@ def run_differential_allostery_validation(
     use_esm = bool(af_cfg.get("use_esm_embeddings", True))
 
     batch_runner_py = f"""
-import os, sys, json, time, pathlib, shutil
+import gc, os, sys, json, time, pathlib, shutil
 os.environ["MPLBACKEND"] = "Agg"
 os.environ["DISABLE_PANDERA_IMPORT_WARNING"] = "True"
 try:
@@ -2249,7 +2264,7 @@ try:
             is_high_vram = True
     from chai_lab.chai1 import run_inference
 except Exception as exc:
-    print(f"ALLO_INIT_FAIL: {{exc}}", file=sys.stderr)
+    print(f"ALLO_INIT_FAIL: {{exc}}", file=sys.stderr, flush=True)
     sys.exit(1)
 
 with open('{tasks_file.as_posix()}', 'r', encoding='utf-8') as f:
@@ -2262,6 +2277,7 @@ for i, t in enumerate(task_list, 1):
     if out_p.exists():
         shutil.rmtree(out_p, ignore_errors=True)
     out_p.mkdir(parents=True, exist_ok=True)
+    print(f"ALLO_START:{{i}}/{{len(task_list)}}:{{name}}", flush=True)
     for attempt in range(1, 4):
         try:
             t0 = time.time()
@@ -2276,6 +2292,7 @@ for i, t in enumerate(task_list, 1):
                 low_memory=not is_high_vram,
             )
             del cands
+            gc.collect()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
             print(f"ALLO_DONE:{{i}}/{{len(task_list)}}:{{name}}:{{time.time()-t0:.1f}}", flush=True)
@@ -2289,29 +2306,38 @@ for i, t in enumerate(task_list, 1):
             break
 """
 
-    env = os.environ.copy()
-    env["MPLBACKEND"] = "Agg"
-    env["DISABLE_PANDERA_IMPORT_WARNING"] = "True"
-    for cand_dir in [
-        "/content/chai_ssd",
-        os.environ.get("CHAI_DOWNLOADS_DIR", ""),
-        "/content/drive/MyDrive/optobind_weights_cache/chai",
-        str(Path.home() / ".cache" / "chai"),
-    ]:
-        if cand_dir and Path(cand_dir).exists() and any(Path(cand_dir).iterdir()):
-            env["CHAI_DOWNLOADS_DIR"] = str(cand_dir)
-            break
+    env = _resolve_chai_env()
 
     logger.info("  ⚡ [ALLOSTERY BATCH] Session Chai-1 VRAM unique pour %d états différentiels...", len(tasks))
-    proc = subprocess.run(
+    proc = subprocess.Popen(
         [sys.executable, "-u", "-c", batch_runner_py],
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
         text=True,
-        check=False,
+        bufsize=1,
         env=env,
     )
+    tail_lines: list[str] = []
+    if proc.stdout:
+        for raw_line in iter(proc.stdout.readline, ""):
+            line_s = raw_line.strip()
+            if not line_s:
+                continue
+            tail_lines.append(line_s)
+            if len(tail_lines) > 15:
+                tail_lines.pop(0)
+            if line_s.startswith("ALLO_START:"):
+                parts = line_s.split(":", 2)
+                logger.info("     ▸ [Allostery %s] Repliement %s...", parts[1], parts[2] if len(parts) > 2 else "")
+            elif line_s.startswith("ALLO_DONE:"):
+                parts = line_s.split(":", 3)
+                dur = f" ({parts[3]}s)" if len(parts) > 3 else ""
+                logger.info("     ✓ [Allostery %s] %s terminé%s", parts[1], parts[2] if len(parts) > 2 else "", dur)
+            elif line_s.startswith(("ALLO_FAIL:", "ALLO_INIT_FAIL:")):
+                logger.warning("     ✗ %s", line_s)
+    proc.wait()
     if proc.returncode != 0:
-        logger.warning("  [ALLOSTERY] Session GPU partiellement échouée : %s", proc.stderr.strip()[:240])
+        logger.warning("  [ALLOSTERY] Session GPU partiellement échouée : %s", " | ".join(tail_lines[-3:])[:240])
 
     # ── Évaluation single-pass des états Apo & Off-Target ────────────────────
     for t_key, (cand, kind, has_rep) in task_meta.items():

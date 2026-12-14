@@ -6,10 +6,11 @@
   "use strict";
 
   const STAGE_DESCRIPTIONS = {
-    scaffolding: "Génération des squelettes 3D all-atom via RFdiffusion...",
+    scaffolding: "Génération des squelettes 3D tout-atome (RFdiffusion / BoltzGen / BindCraft)...",
     sequencing: "Design des séquences optimisées autour du ligand via LigandMPNN...",
     prefilter: "Criblage analytique CPU (liabilities, cystéines, solubilité, quota Top-K)...",
-    validation: "Repliement structural complet et évaluation de la poche via Chai-1...",
+    validation: "Repliement structural complet, BUNS & photophysique via Chai-1...",
+    allostery: "Validation différentielle allostérique ON/OFF (Apo vs Holo & compétiteur)...",
     solubility: "Annotation de solubilité des meilleurs candidats via Protein-Sol...",
     reporting: "Compilation des métriques biophysiques et export Excel / CSV...",
     completed: "Campagne terminée — tous les rapports et structures 3D sont synchronisés.",
@@ -361,7 +362,8 @@
   // ── Pipeline Execution & Signal Track ───────────────────────────────────
   function setStepperState(stage, status) {
     const order = ["scaffolding", "sequencing", "prefilter", "validation", "reporting"];
-    const normalized = stage === "solubility" ? "reporting" : stage;
+    const normalized =
+      stage === "solubility" ? "reporting" : stage === "allostery" ? "validation" : stage;
     const curIdx = order.indexOf(normalized);
 
     document.querySelectorAll("#pipeline-stepper .signal-node").forEach((node, idx) => {

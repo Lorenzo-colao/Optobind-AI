@@ -17,6 +17,7 @@ retourne des objets ``Scaffold`` 100% normalisés consommables par les Modules 2
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import os
@@ -153,24 +154,57 @@ def detect_optimal_generator_backend(
 # 2. Adaptateur BoltzGen (All-Atom Universal Diffusion, MIT)
 # ──────────────────────────────────────────────────────────────────────────────
 
+def _read_target_pdb_summary(pdb_path: Path) -> dict[str, Any]:
+    """
+    Lit ``target_pdb`` en UNE SEULE passe I/O pour extraire simultanément :
+      - ``aa_map`` : ``{res_seq: AA_1_letter}`` sur la chaîne A
+      - ``hotspots`` : liste triée des résidus ``REMARK OPTOBIND HOTSPOTS:``
+      - ``embedded_contigs`` : chaîne ``REMARK OPTOBIND CONTIGS:``
+    """
+    aa_map: dict[int, str] = {}
+    hotspots: list[int] = []
+    embedded_contigs = ""
+    try:
+        with pdb_path.open("r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                if line.startswith("REMARK"):
+                    if "OPTOBIND HOTSPOTS:" in line:
+                        raw = line.split("OPTOBIND HOTSPOTS:", 1)[1].strip()
+                        for tok in re.split(r"[,;\s]+", raw):
+                            m = re.search(r"(\d+)", tok)
+                            if m:
+                                hotspots.append(int(m.group(1)))
+                    elif "OPTOBIND CONTIGS:" in line:
+                        embedded_contigs = line.split("OPTOBIND CONTIGS:", 1)[1].strip()
+                elif line.startswith("ATOM  ") and (line[21:22].strip() or "A") == "A":
+                    try:
+                        rseq = int(line[22:26].strip())
+                    except ValueError:
+                        continue
+                    if rseq not in aa_map:
+                        aa = AA_3TO1.get(line[17:20].strip().upper())
+                        if aa:
+                            aa_map[rseq] = aa
+    except Exception:
+        pass
+    return {
+        "aa_map": aa_map,
+        "hotspots": sorted(set(hotspots)),
+        "embedded_contigs": embedded_contigs,
+    }
+
+
 def _extract_chain_a_aa_map(pdb_path: Path) -> dict[int, str]:
     """Retourne {res_seq: AA_1_letter} pour la chaîne A d'un PDB cible."""
-    mapping: dict[int, str] = {}
-    with pdb_path.open("r", encoding="utf-8", errors="ignore") as fh:
-        for line in fh:
-            if line.startswith("ATOM  ") and (line[21:22].strip() or "A") == "A":
-                try:
-                    rseq = int(line[22:26].strip())
-                except ValueError:
-                    continue
-                if rseq not in mapping:
-                    aa = AA_3TO1.get(line[17:20].strip().upper())
-                    if aa:
-                        mapping[rseq] = aa
-    return mapping
+    return _read_target_pdb_summary(pdb_path)["aa_map"]
 
 
-def _contigs_to_boltzgen_sequence(contigs_str: str, target_pdb: Path, backbone_len: tuple[int, int]) -> str:
+def _contigs_to_boltzgen_sequence(
+    contigs_str: str,
+    target_pdb: Path,
+    backbone_len: tuple[int, int],
+    aa_map: dict[int, str] | None = None,
+) -> str:
     """
     Traduit une directive de contigs RFdiffusion (ex: ``20-25,A1-1,3-7,A2-2,4-10,A3-3,3-8,A4-4,36-46``)
     en syntaxe native de séquence BoltzGen (ex: ``20..25C3..7C4..10H3..8H36..46``).
@@ -179,7 +213,7 @@ def _contigs_to_boltzgen_sequence(contigs_str: str, target_pdb: Path, backbone_l
     if not contigs_str or "/0" in contigs_str:
         return f"{lo}..{hi}"
 
-    aa_map = _extract_chain_a_aa_map(target_pdb)
+    res_aa_map = aa_map if aa_map is not None else _extract_chain_a_aa_map(target_pdb)
     parts: list[str] = []
     for tok in re.split(r"[,/\s]+", contigs_str.strip("[]'\" ")):
         if not tok or tok == "0":
@@ -188,7 +222,7 @@ def _contigs_to_boltzgen_sequence(contigs_str: str, target_pdb: Path, backbone_l
         if m_motif:
             a = int(m_motif.group(1))
             b = int(m_motif.group(2) or a)
-            motif_aa = "".join(aa_map.get(r, "X") for r in range(a, b + 1))
+            motif_aa = "".join(res_aa_map.get(r, "X") for r in range(a, b + 1))
             if motif_aa and "X" not in motif_aa:
                 parts.append(motif_aa)
             else:
@@ -205,22 +239,7 @@ def _contigs_to_boltzgen_sequence(contigs_str: str, target_pdb: Path, backbone_l
 
 def _extract_hotspots_from_pdb(pdb_path: Path) -> list[int]:
     """Lit ``REMARK OPTOBIND HOTSPOTS: A42,A45,A49`` et retourne ``[42, 45, 49]``."""
-    out: list[int] = []
-    try:
-        with pdb_path.open("r", encoding="utf-8", errors="ignore") as fh:
-            for line in fh:
-                if "OPTOBIND HOTSPOTS:" in line:
-                    raw = line.split("OPTOBIND HOTSPOTS:", 1)[1].strip()
-                    for tok in re.split(r"[,;\s]+", raw):
-                        m = re.search(r"(\d+)", tok)
-                        if m:
-                            out.append(int(m.group(1)))
-                    break
-                if line.startswith("ATOM"):
-                    break
-    except Exception:
-        pass
-    return sorted(set(out))
+    return _read_target_pdb_summary(pdb_path)["hotspots"]
 
 
 def _pdb_to_clean_cif(pdb_path: Path, out_cif: Path) -> Path:
@@ -258,11 +277,12 @@ def build_boltzgen_yaml(
 
     _log = logger or logging.getLogger("optobind")
     meta = extract_biosensor_metadata(target_pdb)
+    pdb_summary = _read_target_pdb_summary(target_pdb)
     mode = meta.get("mode") or "metal_site"
     is_biosensor = meta.get("biosensor")
     target_lig_sdf = meta.get("target_ligand_sdf")
     reporter_sdf = meta.get("reporter_sdf")
-    embedded_contigs = extract_embedded_contigs(target_pdb) or ""
+    embedded_contigs = pdb_summary["embedded_contigs"] or extract_embedded_contigs(target_pdb) or ""
     metals = detect_target_metals(target_pdb)
 
     lo, hi = backbone_len
@@ -278,7 +298,7 @@ def build_boltzgen_yaml(
     if mode == "protein_binder":
         # Chaîne cible issue du fichier mmCIF + chaîne binder de novo
         cif_target = _pdb_to_clean_cif(target_pdb, output_yaml.parent / f"{target_pdb.stem}_target.cif")
-        hotspots = _extract_hotspots_from_pdb(target_pdb)
+        hotspots = pdb_summary["hotspots"]
         # Réserver A pour la cible file: et B pour le binder conçu
         next_id_ord = ord("B")
         binder_id = _next_chain()
@@ -301,7 +321,9 @@ def build_boltzgen_yaml(
         protocol = "protein-small_molecule" if is_biosensor is True else "protein-anything"
 
     elif mode == "ligand_pocket":
-        seq_spec = _contigs_to_boltzgen_sequence(embedded_contigs, target_pdb, backbone_len)
+        seq_spec = _contigs_to_boltzgen_sequence(
+            embedded_contigs, target_pdb, backbone_len, aa_map=pdb_summary["aa_map"]
+        )
         entities.append({"protein": {"id": _next_chain(), "sequence": seq_spec}})
 
         tgt_src = target_lig_sdf if (target_lig_sdf and target_lig_sdf.is_file()) else ligand_file
@@ -321,7 +343,9 @@ def build_boltzgen_yaml(
 
     else:
         # Mode metal_site (avec ou sans fluorophore rapporteur)
-        seq_spec = _contigs_to_boltzgen_sequence(embedded_contigs, target_pdb, backbone_len)
+        seq_spec = _contigs_to_boltzgen_sequence(
+            embedded_contigs, target_pdb, backbone_len, aa_map=pdb_summary["aa_map"]
+        )
         entities.append({"protein": {"id": _next_chain(), "sequence": seq_spec}})
 
         include_reporter = (is_biosensor is True) or (is_biosensor is not False and ligand_file.is_file())
@@ -404,6 +428,8 @@ def run_boltzgen(
     env = os.environ.copy()
     env["TORCH_ALLOW_TF32_CUBLAS_OVERRIDE"] = "1"
     env["NVIDIA_TF32_OVERRIDE"] = "1"
+    env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    env.setdefault("OMP_NUM_THREADS", str(max(1, min(8, os.cpu_count() or 4))))
 
     logger.info("  ⚡ [BOLTZGEN] Lancement diffusion tout-atome | protocol=%s | steps=%s", protocol, ",".join(steps))
     logger.debug("  [BOLTZGEN CMD] %s", " ".join(cmd))
@@ -446,8 +472,11 @@ def run_boltzgen(
             if "_target.cif" not in p.name
         )
 
-    scaffolds: list[Scaffold] = []
-    for idx, src in enumerate(struct_files[:n_variants]):
+    selected_files = struct_files[:n_variants]
+    has_designed = "inverse_folding" in steps
+
+    def _convert_single(item: tuple[int, Path]) -> Scaffold:
+        idx, src = item
         dst_pdb = output_dir / f"{run_id}_scaffold_{idx:03d}.pdb"
         if src.suffix.lower() in (".cif", ".mmcif"):
             try:
@@ -462,20 +491,25 @@ def run_boltzgen(
 
         ensure_metal_coordination_conect(dst_pdb, target_pdb=target_pdb)
         n_res = count_pdb_residues(dst_pdb)
-        scaffolds.append(
-            Scaffold(
-                index=idx,
-                pdb_path=dst_pdb,
-                run_id=run_id,
-                n_residues=n_res,
-                metadata={
-                    "generator": "boltzgen",
-                    "protocol": protocol,
-                    "source_artifact": str(src),
-                    "has_designed_sequence": "inverse_folding" in steps or "final_ranked_designs" in str(src),
-                },
-            )
+        return Scaffold(
+            index=idx,
+            pdb_path=dst_pdb,
+            run_id=run_id,
+            n_residues=n_res,
+            metadata={
+                "generator": "boltzgen",
+                "protocol": protocol,
+                "source_artifact": str(src),
+                "has_designed_sequence": has_designed or "final_ranked_designs" in str(src),
+            },
         )
+
+    if len(selected_files) > 1:
+        max_workers = min(len(selected_files), max(2, min(8, os.cpu_count() or 4)))
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            scaffolds = list(pool.map(_convert_single, enumerate(selected_files)))
+    else:
+        scaffolds = [_convert_single(item) for item in enumerate(selected_files)]
     return scaffolds
 
 
@@ -521,6 +555,20 @@ def build_bindcraft_settings(
     out_json = design_dir / f"{run_id}_bindcraft_target.json"
     out_json.write_text(json.dumps(settings, indent=2), encoding="utf-8")
     return out_json
+
+
+def build_bindcraft_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """
+    Construit l'environnement JAX/TensorFlow sécurisé pour BindCraft afin d'empêcher
+    JAX de pré-allouer 90% de la VRAM GPU (évite les OOM sur T4/L4 et libère la VRAM
+    pour Chai-1 / LigandMPNN en aval).
+    """
+    env = dict(base_env) if base_env is not None else os.environ.copy()
+    env["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
+    env["XLA_PYTHON_CLIENT_ALLOCATOR"] = "platform"
+    env["TF_FORCE_GPU_ALLOW_GROWTH"] = "true"
+    env.setdefault("OMP_NUM_THREADS", str(max(1, min(8, os.cpu_count() or 4))))
+    return env
 
 
 def run_bindcraft(
@@ -570,6 +618,7 @@ def run_bindcraft(
     logger.info("  ⚡ [BINDCRAFT] Lancement co-design AF2-Multimer + MPNNsol (%d binders visés)...", n_variants)
     logger.debug("  [BINDCRAFT CMD] %s", " ".join(cmd))
 
+    env = build_bindcraft_env()
     proc = subprocess.Popen(
         cmd,
         cwd=str(bc_root),
@@ -577,6 +626,7 @@ def run_bindcraft(
         stderr=subprocess.STDOUT,
         text=True,
         bufsize=1,
+        env=env,
     )
     out_lines: list[str] = []
     if proc.stdout:

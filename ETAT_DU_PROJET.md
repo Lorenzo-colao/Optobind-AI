@@ -85,12 +85,16 @@ L'intégralité des **14 anomalies et dettes techniques** identifiées lors de l
 
 ---
 
-## 4. Feuille de route technique priorisée (*Roadmap*)
+## 4. Avancées scientifiques récentes & Feuille de route (*Roadmap*)
 
-### P0 — Immédiat (Prochaine étape scientifique)
-1. **Lancer la première campagne GPU de production** sur Colab L4/A100 (`num_steps: 100–200`, `n_variants: 10–20`, `num_trunk_recycles: 3`) sur `zn2+_1a1l_auto.pdb` (Zn²⁺ + DFHBI-1T) et sur une poche ligand biosenseur (`6JJU` `ACP` + DFHBI-1T) afin d'obtenir les premiers candidats **`PASS OK` réels**.
+### Implémenté et vérifié (`34 / 34` tests `pytest`, `61` colonnes CSV/XLSX)
+- **Module 3bis — Validation différentielle Allostérique ON/OFF & Contre-sélection ([validation.py](optobind_ai/modules/validation.py))** : repliement batch VRAM unique des Top-K candidats à l'état **OFF (Apo)** et sur **compétiteur physiologique** (`Mg²⁺` face à `Zn²⁺`/`Ca²⁺`, ou SMILES/SDF utilisateur), calcul de `delta_burial_pct`, `delta_iptm_on_off`, `holo_apo_pocket_rmsd`, `selectivity_margin`, `allosteric_switch_score` (0–100) avec logs live streaming `subprocess.Popen` et suivi temps réel dans OptoBind Studio (`stage = "allostery"`).
+- **Moteurs génératifs nouvelle génération ([generators.py](optobind_ai/modules/generators.py))** : adaptateurs **BoltzGen** (YAML tout-atome multi-ligands/métaux, conversion CIF→PDB parallélisée) et **BindCraft** (AF2-Multimer + MPNNsol + garde VRAM JAX `XLA_PYTHON_CLIENT_PREALLOCATE=false`) avec routage `auto` et script d'installation isolé [scripts/install_nextgen_generators.sh](scripts/install_nextgen_generators.sh).
+- **Biophysique vectorisée haute vitesse ([biophysics.py](optobind_ai/modules/biophysics.py))** :
+  - **SASA passe unique atome + résidu** (`ensure_atom_and_residue_sasa`) alimentant simultanément SASA, enfouissement, cystéines et BUNS sans recalcul Shrake-Rupley (`17.6 ms` cumulés par variant).
+  - **Détecteur BUNS (`analyze_buns`, `0.38 ms`)** : atomes polaires enfouis non satisfaits (`cKDTree`, pénalité `-2 pts` au-delà de 2 BUNS dans `composite_score`).
+  - **Scoreur Photophysique Fluorophore (`analyze_fluorophore_photophysics`, `0.64 ms`)** : planarité SVD hors-plan (`planarity_rmsd`), torsion inter-cycles (`methine_twist_deg`), stabilisation H-bond du phénolate (`n_phenolate_hbonds`) et confinement stérique (`photophysics_score` /100).
 
-### P1 — Capacités scientifiques de nouvelle génération (Biosenseurs ON/OFF haute affinité)
-2. **Validation différentielle Apo vs Holo sous Chai-1** : replier les Top-K candidats **avec** et **sans** cible (ion ou ligand) afin de mesurer le **couplage allostérique** ($\Delta\text{burial}_{\text{FLR}}$, $\Delta\text{RMSD}_{\text{poche}}$, $\Delta\text{pLDDT}_{\text{poche}}$) et quantifier le contraste ON/OFF avant synthèse ADN.
-3. **Contre-sélection de sélectivité (*Negative Design*)** : évaluer les champions face à des compétiteurs physiologiques (ex. `Mg²⁺` / `Ca²⁺` pour un capteur `Zn²⁺` ; `ADP`/`AMP` pour un capteur `ATP`) via Chai-1 (`ipTM`, `PAE`, coordination).
-4. **Relaxation énergétique rapide / scoring affinité** (OpenMM / Vina ou Boltz-2 co-folding optionnel) pour affiner les chaînes latérales des poches ligands avant commande Twist / IDT.
+### Prochaines étapes prioritaires
+1. **Lancer la première campagne GPU de production** sur Colab L4/A100 (`num_steps: 100–200`, `n_variants: 10–20`, `num_trunk_recycles: 3`, ou backend `boltzgen` / `bindcraft`) sur `zn2+_1a1l_auto.pdb` et sur une poche ligand biosenseur (`6JJU` `ACP` + DFHBI-1T) afin d'obtenir les premiers candidats **`PASS OK` réels**.
+2. **Relaxation énergétique rapide / scoring affinité** (OpenMM / Vina ou Boltz-2 co-folding optionnel) pour affiner les chaînes latérales des poches ligands avant commande ADN Twist / IDT.

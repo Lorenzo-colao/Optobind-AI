@@ -1050,6 +1050,151 @@ class TestPdbBuilderAndOptimizations:
         kept, rej = smart_pre_filter_sequences([s0], pb_pdb, DEFAULT_CONFIG)
         assert len(kept) == 1 and len(rej) == 0
 
+    def test_analyze_buns_buried_vs_hbond_satisfied(self, tmp_path):
+        """Vérifie la détection vectorisée BUNS (polaire enfoui seul vs satisfait par H-bond)."""
+        import math
+        from optobind_ai.modules.biophysics import analyze_buns
+
+        # Construire une cage compacte de 18 carbones entourant un ASN1:ND2 enfoui à l'origine
+        def _write_cage(path: Path, include_hbond_partner: bool) -> None:
+            lines = [
+                "ATOM      1  CA  ASN A   1       0.000   0.000  -1.500  1.00 20.00           C\n",
+                "ATOM      2  ND2 ASN A   1       0.000   0.000   0.000  1.00 20.00           N\n",
+            ]
+            serial = 3
+            res_id = 2
+            # Coquille hydrophobe dense (rayon 3.6 Å) enfouissant totalement ND2 (SASA -> 0 Å²)
+            golden = math.pi * (3.0 - math.sqrt(5.0))
+            n_shell = 26
+            for k in range(n_shell):
+                y = 1.0 - (k / float(n_shell - 1)) * 2.0
+                rad = math.sqrt(max(0.0, 1.0 - y * y))
+                theta = golden * k
+                x = math.cos(theta) * rad * 3.6
+                z = math.sin(theta) * rad * 3.6
+                y_pos = y * 3.6
+                lines.append(
+                    f"ATOM  {serial:5d}  CB  LEU A{res_id:4d}    {x:8.3f}{y_pos:8.3f}{z:8.3f}  1.00 20.00           C\n"
+                )
+                serial += 1
+                res_id += 1
+            if include_hbond_partner:
+                lines.append(
+                    f"ATOM  {serial:5d}  OG  SER A{res_id:4d}       0.000   0.000   2.900  1.00 20.00           O\n"
+                )
+            lines.append("END\n")
+            path.write_text("".join(lines), encoding="utf-8")
+
+        pdb_unsat = tmp_path / "buns_unsat.pdb"
+        pdb_sat = tmp_path / "buns_sat.pdb"
+        _write_cage(pdb_unsat, include_hbond_partner=False)
+        _write_cage(pdb_sat, include_hbond_partner=True)
+
+        res_unsat = analyze_buns(pdb_unsat)
+        res_sat = analyze_buns(pdb_sat)
+
+        assert res_unsat["n_buns"] >= 1
+        assert "ASN1:ND2" in res_unsat["buns_list"]
+        assert "ASN1:ND2" not in res_sat["buns_list"]
+
+    def test_analyze_fluorophore_photophysics_planar_vs_twisted(self, tmp_path):
+        """Vérifie le scoring photophysique SVD (plan cis + H-bond phénolate >> tordu TICT)."""
+        import math
+        from optobind_ai.modules.biophysics import analyze_fluorophore_photophysics
+
+        def _make_dye_pdb(path: Path, twist_deg: float, with_phenolate_hbond: bool) -> None:
+            # Deux cycles conjugués de 6 atomes reliés par un pont méthine le long de l'axe X
+            ring1 = [
+                (-3.4, -0.7, 0.0, "C"), (-3.4, 0.7, 0.0, "C"), (-2.2, 1.4, 0.0, "C"),
+                (-1.0, 0.7, 0.0, "C"), (-1.0, -0.7, 0.0, "C"), (-2.2, -1.4, 0.0, "C"),
+                (-4.6, 0.0, 0.0, "O"),  # oxygène phénolique terminal
+            ]
+            rad = math.radians(twist_deg)
+            c_t, s_t = math.cos(rad), math.sin(rad)
+            ring2_raw = [
+                (0.2, 0.0, 0.0, "C"),
+                (1.4, -0.7, 0.0, "C"), (1.4, 0.7, 0.0, "N"), (2.6, 1.4, 0.0, "C"),
+                (3.8, 0.7, 0.0, "C"), (3.8, -0.7, 0.0, "C"), (2.6, -1.4, 0.0, "N"),
+            ]
+            ring2 = [(x, y * c_t - z * s_t, y * s_t + z * c_t, el) for x, y, z, el in ring2_raw]
+
+            lines: list[str] = []
+            serial = 1
+            # Cage protéique stérique à 3.7 Å au-dessus et au-dessous du fluorophore
+            for r_idx, x_p in enumerate((-3.0, -1.0, 1.0, 3.0), 1):
+                for z_p in (-3.6, 3.6):
+                    lines.append(
+                        f"ATOM  {serial:5d}  CA  LEU A{r_idx:4d}    {x_p:8.3f}{0.0:8.3f}{z_p:8.3f}  1.00 20.00           C\n"
+                    )
+                    serial += 1
+            if with_phenolate_hbond:
+                # Donneur ARG:NH1 à 2.85 Å de l'oxygène phénolique (-4.6, 0, 0)
+                lines.append(
+                    f"ATOM  {serial:5d}  NH1 ARG A  10    {-7.450:8.3f}{0.0:8.3f}{0.0:8.3f}  1.00 20.00           N\n"
+                )
+                serial += 1
+                lines.append(
+                    f"ATOM  {serial:5d}  OH  TYR A  11    {-4.600:8.3f}{2.850:8.3f}{0.0:8.3f}  1.00 20.00           O\n"
+                )
+                serial += 1
+
+            for idx, (x, y, z, el) in enumerate(ring1 + ring2, 1):
+                aname = f"{el}{idx}"
+                lines.append(
+                    f"HETATM{serial:5d}  {aname:<3} FLR B 201    {x:8.3f}{y:8.3f}{z:8.3f}  1.00 20.00           {el:>2}\n"
+                )
+                serial += 1
+            lines.append("END\n")
+            path.write_text("".join(lines), encoding="utf-8")
+
+        pdb_planar = tmp_path / "flr_planar.pdb"
+        pdb_twisted = tmp_path / "flr_twisted.pdb"
+        _make_dye_pdb(pdb_planar, twist_deg=0.0, with_phenolate_hbond=True)
+        _make_dye_pdb(pdb_twisted, twist_deg=75.0, with_phenolate_hbond=False)
+
+        p_res = analyze_fluorophore_photophysics(pdb_planar)
+        t_res = analyze_fluorophore_photophysics(pdb_twisted)
+
+        assert p_res["has_fluorophore"] is True
+        assert p_res["planarity_rmsd"] < 0.05
+        assert p_res["methine_twist_deg"] < 5.0
+        assert p_res["n_phenolate_hbonds"] >= 2
+        assert t_res["methine_twist_deg"] > 50.0
+        assert p_res["photophysics_score"] > t_res["photophysics_score"] + 35.0
+
+    def test_single_pass_sasa_bindcraft_vram_env_and_allostery_stage(self):
+        """Vérifie la passe unique SASA atome+résidu, la garde VRAM JAX BindCraft et le stage Module 3bis."""
+        from Bio.PDB import PDBParser
+        from optobind_ai.colab_worker import JobRecord
+        from optobind_ai.modules.biophysics import ensure_atom_and_residue_sasa
+        from optobind_ai.modules.generators import build_bindcraft_env, _read_target_pdb_summary
+
+        st = PDBParser(QUIET=True).get_structure("zn", "inputs/targets/zn2+_1a1l_auto.pdb")
+        assert ensure_atom_and_residue_sasa(st) is True
+        atoms = list(st.get_atoms())
+        residues = list(st.get_residues())
+        assert all(hasattr(a, "sasa") for a in atoms)
+        assert all(hasattr(r, "sasa") for r in residues)
+
+        env = build_bindcraft_env({})
+        assert env["XLA_PYTHON_CLIENT_PREALLOCATE"] == "false"
+        assert env["TF_FORCE_GPU_ALLOW_GROWTH"] == "true"
+
+        summary = _read_target_pdb_summary(Path("inputs/targets/zn2+_1a1l_auto.pdb"))
+        assert len(summary["aa_map"]) >= 4 and summary["embedded_contigs"]
+
+        job = JobRecord("test_run")
+        job.append_log("MODULE 3bis : Validation Différentielle Allostérique")
+        assert job.stage == "allostery" and job.progress_pct >= 86
+
+        try:
+            from optobind_ai.web.server import _stage_from_log_line
+            stage, pct = _stage_from_log_line("MODULE 3bis : Validation Différentielle Allostérique", "validation", 75)
+            assert stage == "allostery" and pct >= 86
+        except ImportError:
+            pass
+
+
 
 
 
