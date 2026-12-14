@@ -81,7 +81,7 @@ class JobRecord:
         elif "RAPPORT :" in line or "Rapport sauvegardé" in line:
             self.stage = "reporting"
             self.progress_pct = max(self.progress_pct, 96)
-        elif "terminé avec succès" in line:
+        elif "Pipeline terminé avec succès" in line or "Run terminé avec succès" in line or "OPTOBIND TERMINÉ" in line.upper():
             self.stage = "completed"
             self.progress_pct = 100
 

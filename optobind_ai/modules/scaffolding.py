@@ -526,7 +526,7 @@ def _invoke_rfdiffusion(
     active_count = n_active_workers
     worker_last_ts = {w: -1 for w in range(n_active_workers)}
     worker_ready = {w: False for w in range(n_active_workers)}
-    worker_cur_des = {w: 1 for w in range(n_active_workers)}
+    worker_cur_des = {w: partitions[w][0] + 1 for w in range(n_active_workers)}
 
     while active_count > 0:
         try:
@@ -572,8 +572,7 @@ def _invoke_rfdiffusion(
                 worker_last_ts[w_idx] = ts
                 step_done = max(1, num_steps - ts)
                 pct = int(step_done / num_steps * 100)
-                start_des, _ = partitions[w_idx]
-                global_des_idx = start_des + worker_cur_des[w_idx]
+                global_des_idx = worker_cur_des[w_idx]
                 if n_active_workers > 1:
                     logger.info("     ▸ Worker %d/%d (Variant %d/%d) : pas %d/%d (%d%%) [t=%d]",
                                 w_idx + 1, n_active_workers, global_des_idx, n_variants, step_done, num_steps, pct, ts)
