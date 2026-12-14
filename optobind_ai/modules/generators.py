@@ -426,6 +426,7 @@ def run_boltzgen(
         cmd += ["--cache", str(cache_dir)]
 
     env = os.environ.copy()
+    env["MPLBACKEND"] = "Agg"
     env["TORCH_ALLOW_TF32_CUBLAS_OVERRIDE"] = "1"
     env["NVIDIA_TF32_OVERRIDE"] = "1"
     env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -564,6 +565,7 @@ def build_bindcraft_env(base_env: dict[str, str] | None = None) -> dict[str, str
     pour Chai-1 / LigandMPNN en aval).
     """
     env = dict(base_env) if base_env is not None else os.environ.copy()
+    env["MPLBACKEND"] = "Agg"
     env["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
     env["XLA_PYTHON_CLIENT_ALLOCATOR"] = "platform"
     env["TF_FORCE_GPU_ALLOW_GROWTH"] = "true"

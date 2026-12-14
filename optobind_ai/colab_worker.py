@@ -204,6 +204,7 @@ class WorkerState:
 
             env = os.environ.copy()
             env["PYTHONIOENCODING"] = "utf-8"
+            env["MPLBACKEND"] = "Agg"
             # Exposer automatiquement les bibliothèques CUDA 11.8 packagées avec PyTorch (+cu118) pour libdgl.so
             py_root = Path(self.python_bin).resolve().parent.parent
             nv_libs = sorted(py_root.glob("lib/python*/site-packages/nvidia/*/lib"))
@@ -212,22 +213,26 @@ class WorkerState:
                 ld_parts = [str(p) for p in nv_libs] + ([existing_ld] if existing_ld else [])
                 env["LD_LIBRARY_PATH"] = ":".join(ld_parts)
 
+            job.status = "running"
             drive_chai = Path("/content/drive/MyDrive/optobind_weights_cache/chai")
             ssd_chai = Path("/content/chai_ssd")
             if drive_chai.exists():
                 try:
-                    copied = 0
-                    for src in drive_chai.rglob("*"):
-                        if not src.is_file():
-                            continue
-                        rel = src.relative_to(drive_chai)
-                        dst = ssd_chai / rel
-                        if not dst.exists() or dst.stat().st_size != src.stat().st_size:
+                    to_copy = [
+                        (src, ssd_chai / src.relative_to(drive_chai))
+                        for src in drive_chai.rglob("*")
+                        if src.is_file()
+                    ]
+                    missing = [
+                        (src, dst) for src, dst in to_copy
+                        if not dst.exists() or dst.stat().st_size != src.stat().st_size
+                    ]
+                    if missing:
+                        job.append_log(f"[WORKER] Synchronisation cache Chai-1 Drive → SSD local ({len(missing)} fichier(s))...")
+                        for src, dst in missing:
                             dst.parent.mkdir(parents=True, exist_ok=True)
                             shutil.copy2(src, dst)
-                            copied += 1
-                    if copied > 0:
-                        job.append_log(f"[WORKER] Cache Chai-1 copié sur SSD local ({copied} fichier(s) → {ssd_chai}).")
+                        job.append_log(f"[WORKER] Cache Chai-1 copié sur SSD local ({len(missing)} fichier(s) → {ssd_chai}).")
                 except Exception as exc:
                     job.append_log(f"[WORKER WARN] Copie SSD Chai-1 partielle ({exc}).")
             if ssd_chai.exists() and any(ssd_chai.rglob("*")):
@@ -236,7 +241,6 @@ class WorkerState:
                 env["CHAI_DOWNLOADS_DIR"] = str(drive_chai)
 
             try:
-                job.status = "running"
                 # Synchronisation légère du code Git avant le sous-processus orchestrator.py
                 try:
                     subprocess.run(

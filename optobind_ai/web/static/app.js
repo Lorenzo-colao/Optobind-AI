@@ -352,7 +352,7 @@
         `Statut   : CONNECTÉ (${info.latency_ms} ms)`,
         `GPU      : ${info.gpu_name} (${info.vram_free_mb}/${info.vram_total_mb} Mo libres)`,
         `Révision : ${info.git_commit || "n/a"}`,
-        `Poids    : RFdiffusion=${w.rfdiffusion ? "OK" : "NON"} · LigandMPNN=${w.ligandmpnn ? "OK" : "NON"} · ProteinMPNN=${w.proteinmpnn ? "OK" : "NON"}`,
+        `Poids    : RFdiffusion=${w.rfdiffusion ? "OK" : "NON"} · LigandMPNN=${w.ligandmpnn ? "OK" : "NON"} · BoltzGen=${w.boltzgen ? "OK" : "NON"} · Boltz-2=${w.boltz2 ? "OK" : "NON"}`,
       ].join("\n");
       showToast(`Connecté à ${info.gpu_name}`);
     } catch (err) {
