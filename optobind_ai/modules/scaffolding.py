@@ -117,8 +117,8 @@ def run_rfdiffusion(
         import torch
         if use_cuda and torch.cuda.is_available():
             vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
-            if vram_gb >= 60:    # A100-80GB / H100 / G4 : jusqu'à 4 workers GPU simultanés
-                default_workers = min(4, n_variants)
+            if vram_gb >= 60:    # A100-80GB / H100 : ~2.65 Go/worker → jusqu'à 6 workers GPU (~16 Go)
+                default_workers = min(6, n_variants)
             elif vram_gb >= 30:  # A100-40GB : jusqu'à 3 workers GPU simultanés
                 default_workers = min(3, n_variants)
     except ImportError:
@@ -455,6 +455,7 @@ def _invoke_rfdiffusion(
     threads_per_worker = max(1, (os.cpu_count() or 4) // max(1, n_active_workers))
     env["OMP_NUM_THREADS"] = str(threads_per_worker)
     env["MKL_NUM_THREADS"] = str(threads_per_worker)
+    env["OPENBLAS_NUM_THREADS"] = str(threads_per_worker)
 
     def _build_worker_cmd(start_num: int, count: int) -> list[str]:
         cmd = [

@@ -686,6 +686,7 @@ def _prepare_scaffold_for_ligandmpnn(
 
     tgt_path = Path(target_pdb)
     scaf_het_resnames: set[str] = set()
+    scaf_het_elements: set[str] = set()
     tgt_het_lines_by_res: dict[str, list[str]] = {}
 
     scaffold_has_any_hetatm = False
@@ -703,6 +704,11 @@ def _prepare_scaffold_for_ligandmpnn(
                     rn = line[17:20].strip().upper()
                     if rn not in {"HOH", "WAT", "DOD"}:
                         scaf_het_resnames.add(rn)
+                        elem = line[76:78].strip().upper() if len(line) >= 78 else ""
+                        if not elem:
+                            elem = re.sub(r"[^A-Z]", "", line[12:16].strip().upper())[:2]
+                        if elem:
+                            scaf_het_elements.add(elem)
         with open(tgt_path, "r", encoding="utf-8", errors="ignore") as f:
             for line in f:
                 if line.startswith("HETATM"):
@@ -713,7 +719,12 @@ def _prepare_scaffold_for_ligandmpnn(
     except Exception:
         pass
 
-    missing_resnames = [rn for rn in tgt_het_lines_by_res if rn not in scaf_het_resnames]
+    # Chai-1 exporte les ions métalliques avec resname="LIG" mais element="ZN"/"MG"/"CA"
+    # en colonnes 77-78 : vérifier aussi scaf_het_elements évite tout doublon lors d'Auto-Refine.
+    missing_resnames = [
+        rn for rn in tgt_het_lines_by_res
+        if rn not in scaf_het_resnames and rn not in scaf_het_elements
+    ]
     need_all_hetatm = not scaffold_has_any_hetatm
     need_kabsch_transfer = bool(missing_resnames) and scaffold_has_any_hetatm
 

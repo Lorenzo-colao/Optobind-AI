@@ -1381,12 +1381,37 @@ class TestPdbBuilderAndOptimizations:
             resolved_contigs="auto", run_id="r_ref", dry_run=True, cfg=cfg, logger=logger,
         )
         assert len(scafs_out) == 2 and scafs_out[-1].index == 101
+        assert scafs_out[-1].metadata.get("motif_reference_pdb") == str(scaf.pdb_path)
         assert len(seqs_out) > len([seq])
         assert len(vals_out) > len([vr])
 
         job = JobRecord("test_ref_stage")
         job.append_log("MODULE 3-Refine : Affinement Itératif (Auto-Refine)")
+        job.append_log("Smart Pre-Filter Universel (CPU) : 27 séquences → 4 qualifiées")
         assert job.stage == "refinement" and job.progress_pct >= 80
+
+        # Non-duplication ZN sur un pred.pdb Chai-1 (resname LIG, element ZN en cols 77-78)
+        from optobind_ai.modules.boltz2 import _build_boltz2_env
+        from optobind_ai.modules.sequencing import _prepare_scaffold_for_ligandmpnn
+
+        chai_like = tmp_path / "chai_pred.pdb"
+        chai_like.write_text(
+            "ATOM      1  CA  HIS A   1       0.000   0.000   0.000  1.00 90.00           C\n"
+            "HETATM    2  ZN  LIG C   1       2.000   0.000   0.000  1.00 90.00          ZN\n"
+            "END\n",
+            encoding="utf-8",
+        )
+        tgt_zn = tmp_path / "tgt_zn.pdb"
+        tgt_zn.write_text(
+            "ATOM      1  CA  HIS A   1       0.000   0.000   0.000  1.00 90.00           C\n"
+            "HETATM    2  ZN   ZN A 100       2.000   0.000   0.000  1.00 90.00          ZN\n"
+            "END\n",
+            encoding="utf-8",
+        )
+        sc_chai = Scaffold(index=101, pdb_path=chai_like, run_id="r_ref", n_residues=1)
+        out_p = _prepare_scaffold_for_ligandmpnn(sc_chai, tgt_zn, tmp_path / "mpnn_tmp", logger)
+        assert out_p == chai_like
+        assert _build_boltz2_env().get("TRITON_DEFAULT_FP_FUSION") == "1"
 
 
 
