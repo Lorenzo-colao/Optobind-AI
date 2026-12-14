@@ -1,8 +1,9 @@
 # OptoBind Studio — Design System (`DESIGN.md`)
 
-**Mode:** Operate (Scientific Instrument Workbench)
-**Inspiration:** Oxford Nanopore MinKNOW & EPI2ME Desktop, CryoSPARC, Benchling
-**Skill Reference:** `.agents/skills/impeccable/SKILL.md`
+**Mode:** Operate (Scientific Instrument Workbench)  
+**Inspiration:** Oxford Nanopore MinKNOW & EPI2ME Desktop, CryoSPARC, Benchling  
+**Skill Reference:** `.agents/skills/impeccable/SKILL.md`  
+**Implémentation :** [index.html](optobind_ai/web/static/index.html) · [styles.css](optobind_ai/web/static/styles.css) · [app.js](optobind_ai/web/static/app.js) · [mol_views.js](optobind_ai/web/static/mol_views.js)
 
 ---
 
@@ -13,9 +14,11 @@ OptoBind Studio is an operational protein-engineering instrument. Scientists ope
 - **Shell:** Persistent `232px` left navigation rail in deep oceanic slate-teal + full-height main workspace. No cramped top bar with scattered pills; hardware & GPU telemetry live anchored in the rail footer (MinKNOW device dock pattern).
 - **Workspaces (4 clear operational surfaces):**
   1. **Vue d'ensemble** — Calm instrument dashboard: hardware/Colab GPU card with VRAM bar, 3 direct launch actions, and recent runs telemetry table.
-  2. **Préparation Cible** — Guided 2-pane PDB target builder: clean form left (Source → Extraction → Rapporteur/Contigs) + dedicated full-height 3Dmol WebGL viewport & Cα–Cα geometry table right.
-  3. **Exécution Pipeline** — Progressive-disclosure launcher left (essentials visible, 14 expert knobs tucked inside a collapsible *Paramètres avancés* accordion) + live 5-stage **Pipeline Signal Track** and searchable stdout stream right.
-  4. **Analyse & Résultats** — Scannable 8-column scientific table left + dedicated right **3D Molecular Inspector** organized into 3 clean sub-tabs (*Vue 3D*, *Biophysique*, *Synthèse ADN*).
+  2. **Préparation Cible** — Guided 2-pane PDB target builder:
+     - Left form (*Source → Mode d'extraction (`Site Métallique` / `Poche Ligand` / `Domaine Cible`) → Mode Biosenseur universel & Distance allostérique avec bouton **`Auto`** → Paramètres de poche (`Résidus d'ancrage 0–12`, `Rayon Å`) & Contigs*).
+     - Right full-height **Mol\* v5.13.1 WebGL2** viewport (bundled locally under `optobind_ai/web/static/vendor/molstar/`, zero CDN) with SSAO ambient occlusion, subtle outline, SMAA, WBOIT transparency, native pLDDT confidence coloring, default non-covalent dashed interactions (`Liaisons`), smooth `Tout`/`Métal`/`Ligand` focus, `Spin`, collapsible `Mol*` controls/sequence panel, dark/light theme sync, and Cα–Cα geometry table.
+  3. **Exécution Pipeline** — Progressive-disclosure launcher left (essentials visible, expert knobs tucked inside a collapsible *Paramètres avancés* accordion) + live 5-stage **Pipeline Signal Track** and searchable stdout stream right.
+  4. **Analyse & Résultats** — Scannable scientific table left + dedicated right **3D Molecular Inspector** (Mol\* v5.13.1) organized into 3 clean sub-tabs (*Vue 3D*, *Biophysique*, *Synthèse ADN*).
 
 ## 2. Color Roles (OKLCH)
 
@@ -36,7 +39,7 @@ OptoBind Studio is an operational protein-engineering instrument. Scientists ope
 | Fail / Critical | `--status-fail` | `oklch(65.0% 0.185 24)` | Rejected runs, clashes, error states |
 
 ### Light Clinical Theme (`[data-theme="light"]`)
-- Composed explicitly (never mechanically inverted): crisp clinical ground `oklch(97.2% 0.006 226)`, pure white elevated surfaces, retained deep oceanic-teal left rail (`oklch(20.5% 0.030 226)`) matching EPI2ME / Benchling benchtop contrast.
+- Composed explicitly (never mechanically inverted): crisp clinical ground `oklch(97.2% 0.006 226)`, pure white elevated surfaces, retained deep oceanic-teal left rail (`oklch(20.5% 0.030 226)`) matching EPI2ME / Benchling benchtop contrast. Synchronized automatically with Mol\* WebGL2 canvas background (`#f4f7fa` light / `#0c141f` dark).
 
 ## 3. Typography
 

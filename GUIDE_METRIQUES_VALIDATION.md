@@ -1,309 +1,171 @@
 # Guide Complet des Métriques de Validation — OptoBind-AI
 
-Ce document constitue la **référence officielle** pour l'évaluation, le filtrage et la validation des protéines *de novo* et biosenseurs conçus par la plateforme **OptoBind-AI** (RFdiffusion $\to$ ProteinMPNN $\to$ Chai-1 / AlphaFold 3).
+Ce document est la **référence technique et scientifique** pour le pré-filtrage, le scoring et la validation *in silico* des protéines *de novo* et biosenseurs optiques conçus par **OptoBind-AI** (**RFdiffusion All-Atom $\to$ LigandMPNN / ProteinMPNN $\to$ Smart Pre-Filter CPU $\to$ Chai-1 / ESMFold / AF3**).
 
-Il détaille pour chaque métrique :
-1. Sa **signification biologique** (pourquoi elle existe, quel risque in vitro elle prévient).
-2. Son **mode de calcul algorithmique** dans le code.
-3. Les **seuils officiels** d'acceptation et de rejet.
-4. L'impact concret en laboratoire (*wet-lab*).
+Chaque formule, colonne et seuil ci-dessous correspond exactement à l'implémentation vérifiée dans [io_helpers.py](optobind_ai/utils/io_helpers.py), [biophysics.py](optobind_ai/modules/biophysics.py), [validation.py](optobind_ai/modules/validation.py), [reporting.py](optobind_ai/modules/reporting.py) et [default.yaml](inputs/configs/default.yaml).
 
 ---
 
-## Sommaire
+## 1. Tableau récapitulatif des métriques et seuils (`default.yaml`)
 
-1. [Tableau Récapitulatif des Métriques et Seuils](#1-tableau-récapitulatif-des-métriques-et-seuils)
-2. [Confiance IA & Qualité du Repliement](#2-confiance-ia--qualité-du-repliement)
-3. [Fidélité Géométrique & Intégrité du Site Actif](#3-fidélité-géométrique--intégrité-du-site-actif)
-4. [Architecture Structurale & Diagramme de Ramachandran](#4-architecture-structurale--diagramme-de-ramachandran)
-5. [Développabilité, Solubilité & Expressibilité](#5-développabilité-solubilité--expressibilité)
-6. [Chimie Fine de Coordination & Interface de Liaison](#6-chimie-fine-de-coordination--interface-de-liaison)
-7. [Stabilité Chimique & Vulnérabilités de Séquence (Liabilities)](#7-stabilité-chimique--vulnérabilités-de-séquence-liabilities)
-8. [Étude de Cas : Analyse Détaillée du Meilleur Candidat](#8-étude-de-cas--analyse-détaillée-du-meilleur-candidat)
+### 1.1 Les 9 critères éliminatoires de `ValidationResult.validate()`
+
+Un candidat obtient `passed = True` dans [io_helpers.py](optobind_ai/utils/io_helpers.py#L124-L162) si et seulement si les **9 conditions** suivantes sont satisfaites simultanément :
+
+| # | Domaine | Métrique | Clé YAML (`validation.*`) | Colonne CSV/XLSX | Seuil actif (`default.yaml`) | Condition exacte dans le code |
+| :-: | :--- | :--- | :--- | :--- | :---: | :--- |
+| 1 | **Confiance IA** | **pLDDT Moyen** | `plddt_threshold` | `plddt_mean` | **`> 90.0`** | `plddt_mean > p_thresh` |
+| 2 | **Géométrie** | **RMSD Global $C\alpha$** | `rmsd_threshold` | `rmsd_angstrom` | **`< 2.0 Å`** | `rmsd < r_thresh` |
+| 3 | **Site Actif** | **Motif RMSD ($m\text{RMSD}$)** | `motif_rmsd_threshold` | `motif_rmsd_angstrom` | **`< 1.5 Å`** | `motif_rmsd < m_thresh` *(si fini)* |
+| 4 | **Chimie Cys** | **Cystéines Orphelines** | `max_unpaired_cys` | `n_unpaired_cys` | **`≤ 0`** | `n_unpaired_cys <= max_unpaired_cys` |
+| 5 | **Solubilité** | **% Surface Hydrophobe** | `max_hydrophobic_sasa_pct` | `hydrophobic_sasa_pct` | **`≤ 35.0 %`** | `hydrophobic_sasa_pct <= max_hydro` |
+| 6 | **Architecture** | **% Boucle (Coil)** | `max_coil_pct` | `coil_pct` | **`≤ 45.0 %`** | `coil_pct <= max_coil_pct` |
+| 7 | **Stéréochimie** | **Ramachandran Outliers** | `max_ramachandran_outliers_pct` | `ramachandran_outliers_pct` | **`≤ 2.0 %`** | `ramachandran_outliers_pct <= max_rama` |
+| 8 | **Spécificité** | **Densité Liaisons H (HBD)** | `min_hbond_density` | `hbond_density` | **`≥ 0.15`** *(si $\Delta\text{SASA}>0$)* | `hbond_density >= min_hbd` |
+| 9 | **Stabilité** | **Sequence Liabilities** | `max_liabilities` | `n_liabilities` | **`≤ 1`** *(0 en strict)* | `n_liabilities <= max_liabilities` |
+
+> [!NOTE]
+> Les **clashes stériques** (`n_steric_clashes`) ne sont pas un booléen éliminatoire dans `ValidationResult.validate()`, mais pénalisent fortement le `composite_score` (**`-5.0` points par clash**). Le seuil recommandé avant synthèse reste `n_steric_clashes <= 2` (idéalement `0`).
+
+### 1.2 Métriques informatives & classement (également calculées et exportées)
+
+| Domaine | Métrique | Colonne CSV/XLSX | Repère recommandé | Rôle |
+| :--- | :--- | :--- | :---: | :--- |
+| **Confiance IA** | pLDDT Poche 3D (`6.0 Å` + motif) | `plddt_pocket` | `> 85.0` | Poids 15 pts dans `composite_score` |
+| | pTM (topologie globale) | `ptm` | `> 0.70` | Fallback de `iptm` si monomère |
+| | ipTM (interface complexe) | `iptm` | `> 0.70` (`> 0.80` idéal) | Poids 10 pts dans `composite_score` |
+| | PAE Interface | `pae_inter` | `< 7.0 Å` (`< 5.0 Å` idéal) | Qualité d'orientation protéine–ligand/cible |
+| **Interface** | SASA totale / $\Delta\text{SASA}$ enfouie | `sasa`, `delta_sasa` | $\Delta\text{SASA} \ge 500\text{ Å}^2$ | Taille physique de l'interface |
+| | Enfouissement Ligand / Fluorophore | `ligand_burial_pct` | `≥ 75–80 %` (biosenseur) | Verrouillage conformationnel DFHBI-1T |
+| | Liaisons H & Ponts salins | `n_interface_hbonds`, `n_interface_salt_bridges` | `≥ 2` H-bonds | Directionnalité et cinétique *on-rate* |
+| **Coordination** | Liaisons métal–protéine | `n_metal_coord`, `metal_coord_details` | 4 ($T_d$) ou 6 ($O_h$) | Couvre les **27 ions** de `METAL_ION_SPECS` |
+| **Stérique** | Clashes Van der Waals (`0.6 × R_vdw`) | `n_steric_clashes` | `0` (max `2`) | `-5 pts / clash` dans `composite_score` |
+| **Physico-chimie** | `mpnn_score`, `pi`, `charge_ph7`, `gravy`, `mw_kda` | Idem | `pI ∉ [7.0, 7.8]`, `GRAVY < 0` | Calculés dès l'Étape 2 (ProtParam) |
+| **Expression** | Solubilité *E. coli* (API Protein-Sol) | `solubility_score`, `solubility_percent` | `> 0.45` (`> 50%`) | Annoté automatiquement sur le Top 3 |
+| **Classement** | Score composite multi-critères | `composite_score` | `0.0 – 100.0` | Critère de tri principal des rapports |
 
 ---
 
-## 1. Tableau Récapitulatif des Métriques et Seuils
+## 2. Smart Pre-Filter Universel (CPU, < 1 ms avant Chai-1)
 
-| Domaine | Métrique | Nom dans les Rapports | Seuil Officiel | Rôle Décisionnel |
-| :--- | :--- | :--- | :---: | :---: |
-| **Confiance IA** | **pLDDT Moyen** | `plddt_mean` | $> 90.0$ (sur 100) | **Éliminatoire** |
-| | **pLDDT Poche** | `plddt_pocket` | $> 80.0$ (sur 100) | Informatif |
-| | **pTM** | `ptm` | $> 0.70$ (0 à 1) | Informatif |
-| | **ipTM** | `iptm` | $> 0.70$ (0 à 1) | Informatif |
-| | **PAE Interface** | `pae_inter` | $< 7.0\text{ \AA}$ | Informatif |
-| **Géométrie** | **RMSD Global C$\alpha$** | `rmsd_angstrom` | $< 2.0\text{ \AA}$ | **Éliminatoire** |
-| | **Motif RMSD (mRMSD)** | `motif_rmsd_angstrom` | $\le 1.5\text{ \AA}$ | **Éliminatoire** |
-| | **Clashes Stériques** | `n_steric_clashes` | $\le 2$ (idéalement $0$) | Informatif |
-| **Architecture** | **% Boucle (Coil)** | `coil_pct` | $\le 45.0\,\%$ | **Éliminatoire** |
-| | **Structures $\alpha + \beta$** | `helix_pct`, `beta_pct` | $\ge 55.0\,\%$ | Informatif |
-| | **Ramachandran Outliers** | `ramachandran_outliers_pct` | $\le 2.0\,\%$ | **Éliminatoire** |
-| **Développabilité** | **% Surface Hydrophobe** | `hydrophobic_sasa_pct` | $\le 35.0\,\%$ | **Éliminatoire** |
-| | **Point Isoélectrique** | `pi` | Éloigné du pH de travail (7.4) | Informatif |
-| | **Charge Nette (pH 7.4)** | `charge_ph7` | Non nulle ($|q| \ge 1.5$) | Informatif |
-| | **Solubilité Protein-Sol** | `solubility_score` | $> 0.45$ (score mis à l'échelle) | Informatif (Top 3) |
-| **Chimie & Interface** | **Cystéines Orphelines** | `n_unpaired_cys` | **$= 0$ (Tolérance Zéro)** | **Éliminatoire** |
-| | **Liaisons H Interface** | `n_interface_hbonds` | $\ge 1$ | Informatif |
-| | **Densité Liaisons H (HBD)**| `hbond_density` | $\ge 0.15\text{ HB}/100\text{ \AA}^2$ | **Éliminatoire** |
-| | **Ponts Salins** | `n_interface_salt_bridges`| $\ge 0$ | Informatif |
-| **Stabilité Séquence**| **Sequence Liabilities** | `n_liabilities` | **$= 0$ (Tolérance Zéro)** | **Éliminatoire** |
-
----
-
-## 2. Le Smart Pre-Filter Universel (Optimisation CPU avant GPU)
-
-Pour éviter de saturer le GPU et de payer des heures de calcul sur des séquences vouées à l'échec, un **pré-filtre analytique instantané (0 ms, pur CPU)** intervient dès la sortie de ProteinMPNN :
+Implémenté dans `smart_pre_filter_sequences()` ([biophysics.py](optobind_ai/modules/biophysics.py#L261-L419)), ce filtre analytique s'exécute immédiatement après **LigandMPNN / ProteinMPNN** pour éviter d'envoyer des séquences condamnées sur le GPU :
 
 ```mermaid
 flowchart LR
-    A["Séquences ProteinMPNN"] --> B["Smart Pre-Filter CPU"]
-    B -->|"Rejets Pièges Chimiques"| R1["Exclusion (NG, DG, DP, poly-X)"]
-    B -->|"Rejets Parité Cys"| R2["Exclusion (Cys orphelines évidentes)"]
-    B -->|"Rejets Précipitation"| R3["Exclusion (|q| < 0.8 & pI 7.4)"]
-    B --> C["Séquences d'Élite Qualifiées"]
-    C --> D["Inférence 3D Chai-1 (GPU)"]
+    IN["Sequences LigandMPNN / ProteinMPNN\n(ex: N scaffolds x 8 seqs)"] --> F1["1. Native seq_00\n(filter_native=true)"]
+    F1 --> F2["2. Liabilities\n(n <= max_liabilities=1)"]
+    F2 --> F3["3. Parite Cys adaptative\n(cible 27 metaux ou apo)"]
+    F3 --> F4["4. Precipitation\n(pI 7.1-7.7 et |q|<0.8)"]
+    F4 --> F5["5. Score MPNN normalise NLL\n(NLL <= 1.40)"]
+    F5 --> F6["6. Quota Top-K / scaffold\n(top_k_per_scaffold=3)"]
+    F6 --> GPU["Inférence 3D Chai-1 (GPU)\n(~75-88% d'economie)"]
 ```
 
-* **Détection automatique de la cible** : Le pipeline vérifie la présence ou l'absence d'ions métalliques ($Zn, Fe, Cu, Ni, Mn$) dans le PDB de la cible.
-  - *Cible sans métal* : Toute cystéine doit pouvoir former un pont disulfure ($N_{\text{Cys}}$ doit être pair : 0, 2, 4...). Tout nombre impair est éliminé d'office.
-  - *Cible métallique* : La sphère de coordination tolère entre 2 et 4 cystéines. Tout $N_{\text{Cys}} < 2$ ou $> 4$ est éliminé.
-* **Économie moyenne constatée** : **$\mathbf{75\text{ à } 88\,\%}$ du temps de calcul GPU économisé**, tout en conservant 100% des candidats viables.
-* **Traçabilité totale** : Les séquences écartées restent répertoriées dans `report.xlsx` avec le motif précis de leur exclusion (ex: `EXCLUDED: Liabilities: DG(pos:62:isomerization)`).
+### Détails clés vérifiés dans le code
+- **Normalisation unifiée du score MPNN (`_effective_nll_score`)** :
+  - **LigandMPNN** exporte `overall_confidence` $\in (0, 1]$ (plus grand = meilleur) $\Rightarrow$ converti en $\text{NLL} = -\ln(\max(c, 10^{-6}))$.
+  - **ProteinMPNN** exporte `global_score` (déjà une NLL, plus petit = meilleur).
+- **Règle adaptative universelle des Cystéines** (compatible avec les 27 métaux de `METAL_ION_SPECS`) :
+  - Compte `target_cys_count` dans `target_pdb` (ex. `2` pour un doigt de zinc `1A1L` $C_2H_2$, `0` pour un site `Ca²⁺` EF-hand `6JJU` ou un site `Zn²⁺` $His_3$ `2CBA`).
+  - Si `target_cys_count > 0` : exige `c_count >= target_cys_count` ET `(c_count - target_cys_count)` pair.
+  - Si `target_cys_count == 0` (avec ou sans métal) : exige `c_count` pair (toute Cys *de novo* doit pouvoir former un pont disulfure).
+  - *Note :* par défaut `proteinmpnn.omit_aa: "C"` empêche déjà la génération de cystéines hors résidus verrouillés du motif.
+- **Traçabilité totale** : les séquences rejetées restent dans `report.csv` / `report.xlsx` avec `passed = "False (Pre-Filter)"` et `predicted_pdb = "EXCLUDED: <raison>"`.
 
 ---
 
-## 3. Confiance IA & Qualité du Repliement
+## 3. Score Composite Biophysique (`composite_score`, 0–100)
 
-### 2.1. pLDDT (predicted Local Distance Difference Test)
-* **Signification biologique** : Mesure la confiance du réseau de neurones (Chai-1 ou AlphaFold) dans la position relative locale des atomes $\text{C}\alpha$. Un pLDDT élevé signifie que la chaîne adopte un repliement univoque, rigide et reproductible.
-* **Calcul** : Échelle de 0 à 100 extraite directement des B-factors du PDB ou du fichier de métriques. Moyenne arithmétique sur tous les résidus de la chaîne (`plddt_mean`) et sur les résidus du site de liaison (`plddt_pocket`).
-* **Seuils** :
-  - $< 70$ : Rejet immédiat (région désordonnée ou chaîne flexible).
-  - $70\text{--}80$ : Acceptable pour des boucles naturelles, mais limite en *de novo*.
-  - $> 80$ : Bon repliement.
-  - **$> 90$** : **Seuil officiel OptoBind-AI**. Confiance quasi cristallographique.
+Calculé par `ValidationResult.compute_composite_score()` ([io_helpers.py](optobind_ai/utils/io_helpers.py#L101-L122)) pour classer objectivement tous les candidats validés :
 
-### 2.2. pTM (predicted Template Modeling Score)
-* **Signification biologique** : Évalue la précision de la topologie globale de la protéine entière, indépendamment de sa taille. Il permet de s'assurer que les éléments de structure secondaire sont agencés dans le bon ordre dans l'espace 3D.
-* **Calcul** : Projection normalisée du TM-Score de Zhang & Skolnick (0 à 1) estimée par le modèle d'IA.
-* **Seuils** :
-  - $< 0.50$ : Topologie aléatoire.
-  - $0.50\text{--}0.70$ : Repliement globalement correct mais douteux sur les orientations d'hélices.
-  - **$> 0.70$** : Topologie haute confiance (standard de publication).
+$$\text{Score} = \text{clamp}_{[0,100]}\!\left(S_{\text{pLDDT}} + S_{\text{poche}} + S_{\text{RMSD}} + S_{\text{inter}} + S_{\text{hydro}} + S_{\text{Rama}} + S_{\text{coil}} - P_{\text{pénalités}}\right)$$
 
-### 2.3. ipTM (interface predicted Template Modeling Score)
-* **Signification biologique** : Équivalent du pTM appliqué exclusivement aux résidus d'interface entre chaînes partenaires (protéine de novo $\leftrightarrow$ cible ou fluorophore).
-* **Calcul** : Score de 0 à 1 extrait de la matrice PAE cross-chaîne.
-* **Seuils** :
-  - $< 0.60$ : Interaction faible ou incertaine.
-  - **$> 0.70\text{--}0.80$** : Très haute probabilité de formation d'un complexe physique stable in vitro.
-
-### 2.4. PAE d'Interface (Predicted Aligned Error)
-* **Signification biologique** : Erreur moyenne attendue (en Ångströms) sur la position des résidus du partenaire quand la structure est alignée sur la protéine de novo. Si le PAE d'interface est élevé, le modèle ne sait pas comment orienter le ligand par rapport à la poche.
-* **Calcul** : Moyenne du sous-bloc non diagonal de la matrice d'erreur PAE ($N_{\text{prot}} \times N_{\text{ligand}}$).
-* **Seuils** :
-  - $> 10\text{ \AA}$ : Échec d'orientation relative.
-  - **$< 7.0\text{ \AA}$** : Bonne orientation relative.
-  - $< 5.0\text{ \AA}$ : Orientation rigide et sans ambiguïté.
+| Composante | Poids max | Formule exacte (avec $\text{cl}(x) = \min(1, \max(0, x))$) |
+| :--- | :---: | :--- |
+| $S_{\text{pLDDT}}$ | **25 pts** | $25 \cdot \text{cl}\!\left(\frac{\text{pLDDT}_{\text{mean}} - 50}{45}\right)$ |
+| $S_{\text{poche}}$ | **25 pts** | $15 \cdot \text{cl}\!\left(\frac{\text{pLDDT}_{\text{pocket}} - 50}{45}\right) + 10 \cdot \text{cl}(\text{ipTM si } > 0 \text{ sinon pTM})$ |
+| $S_{\text{RMSD}}$ | **20 pts** | $12 \cdot \text{cl}\!\left(1 - \frac{m\text{RMSD}}{2.5}\right) + 8 \cdot \text{cl}\!\left(1 - \frac{\text{RMSD}}{3.5}\right)$ |
+| $S_{\text{inter}}$ | **15 pts** | $8 \cdot \text{cl}\!\left(\frac{\text{HBD}}{0.40}\right) + 7 \cdot \text{cl}\!\left(\frac{\text{ligand\_burial\_pct}}{80}\text{ ou }\frac{\Delta\text{SASA}}{600}\right)$ |
+| $S_{\text{hydro}}$ | **5 pts** | $5 \cdot \text{cl}\!\left(1 - \frac{\max(0,\; \%\text{Hydro} - 20)}{25}\right)$ |
+| $S_{\text{Rama}}$ | **5 pts** | $5 \cdot \text{cl}\!\left(1 - \frac{\%\text{Rama}}{4.0}\right)$ |
+| $S_{\text{coil}}$ | **5 pts** | $5 \cdot \text{cl}\!\left(1 - \frac{\max(0,\; \%\text{Coil} - 25)}{35}\right)$ |
+| $P_{\text{pénalités}}$ | **Malus** | $-5 \cdot N_{\text{clashes}} - 10 \cdot N_{\text{unpaired\_cys}} - 5 \cdot N_{\text{liabilities}}$ |
 
 ---
 
-## 3. Fidélité Géométrique & Intégrité du Site Actif
+## 4. Algorithmes de calcul détaillés
 
-### 3.1. RMSD Global C$\alpha$
-* **Signification biologique** : Écart géométrique global entre le squelette imaginaire conçu par RFdiffusion et le modèle réaliste recalculé par Chai-1/AlphaFold à partir de la séquence ProteinMPNN. C'est le test de consistance (*Self-Consistency RMSD*).
-* **Calcul** : Superposition par décomposition en valeurs singulières (algorithme SVD de Kabsch) sur l'ensemble des carbones $\text{C}\alpha$ de la protéine :
-  $$\text{RMSD} = \sqrt{\frac{1}{N} \sum_{i=1}^N \| \vec{x}_i^{\text{pred}} - \vec{x}_i^{\text{ref}} \|^2}$$
-* **Seuils** :
-  - $> 2.5\text{ \AA}$ : Rejet (la séquence ne replie pas le squelette voulu).
-  - **$< 2.0\text{ \AA}$** : **Seuil officiel OptoBind-AI**. Succès de design.
+### 4.1 Confiance IA (`pLDDT`, `pLDDT_pocket`, `pTM`, `ipTM`, `PAE`)
+- **Sélection du modèle Chai-1 (`_select_best_chai_model_idx`)** : parcourt `scores.model_idx_*.npz` et sélectionne le modèle maximisant `aggregate_score` (ou `0.8 * iptm + 0.2 * ptm`).
+- **`plddt_mean`** : extrait en priorité depuis `scores.model_idx_<best>.json` ou `.npz` (`per_residue_plddt`/`plddt`/`lddt`, remis sur `[0, 100]` si $\le 1$), sinon depuis les B-factors de `pred.pdb`.
+- **`plddt_pocket`** : moyenne sur les résidus identifiés par `_find_3d_pocket_residue_indices()` = union des positions du motif (`motif_positions`) et de tout résidu protéique ayant au moins un atome à **$\le 6.0\text{ Å}$** d'un atome `HETATM` (ligand/métal, via `cKDTree`).
+- **`pae_inter`** : moyenne des blocs hors-diagonale protéine $\leftrightarrow$ ligand/partenaire de `pae.npy` (ou moitié N-ter $\leftrightarrow$ C-ter si monomère pur).
 
-### 3.2. Motif RMSD (mRMSD)
-* **Signification biologique** : Aligne et mesure le RMSD **exclusivement sur les résidus du site fonctionnel** (ex: les résidus coordonnant l'ion $\text{Zn}^{2+}$ et positionnant le fluorophore). Même si le reste de la protéine bouge légèrement (1.8 Å), le site actif doit rester rigoureusement verrouillé dans sa conformation catalytique/chélatante native.
-* **Calcul** : Superposition SVD de Kabsch appliquée uniquement aux indices extraits dynamiquement des contigs RFdiffusion (ex: contig `A1-4` $\to$ résidus 1 à 4).
-* **Seuils** :
-  - $> 2.0\text{ \AA}$ : Rejet (géométrie du site actif déformée, perte de chélation/liaison).
-  - $1.5\text{ à } 2.0\text{ \AA}$ : Zone limite (tolérable si les atomes donneurs restent alignés).
-  - **$\le 1.5\text{ \AA}$** : **Seuil officiel OptoBind-AI** (intégrité native du site préservée).
-  - $< 1.0\text{ \AA}$ : Précision atomique exceptionnelle.
+### 4.2 Géométrie (`RMSD`, `mRMSD`, Clashes `cKDTree`)
+- **`rmsd_angstrom` & `motif_rmsd_angstrom`** : superposition SVD de Kabsch sur les $C\alpha$ entre le squelette RFdiffusion et `pred.pdb` (tous les résidus pour `RMSD`, uniquement `motif_positions` résolus via `.trb` / DFS 3D pour `mRMSD`).
+- **`n_steric_clashes`** : `scipy.spatial.cKDTree.query_pairs()` en $O(N \log N)$ sur tous les atomes non adjacents ($|\Delta\text{res}| > 1$ sur une même chaîne) avec $d < 0.6 \times (R_{\text{vdw}}^i + R_{\text{vdw}}^j)$ (rayons VdW des **27 métaux** inclus). **Exemptions physiques :**
+  - Ponts disulfures légitimes : `CYS SG` – `CYS SG` avec $1.8 \le d \le 2.5\text{ Å}$.
+  - Liaisons de coordination métallique : tout métal $\in$ `ALL_METAL_SYMBOLS` – atome `{S, N, O}` avec $1.7 \le d \le \text{cutoff}(\text{métal})$.
 
-### 3.3. Clashes Stériques de Van der Waals
-* **Signification biologique** : Détecte les atomes non liés qui se trouvent physiquement superposés dans l'espace (distance interatomique inférieure à la somme de leurs rayons de Van der Waals).
-* **Calcul** :
-  $$d(i, j) < 0.6 \times (R_{\text{vdw}}^i + R_{\text{vdw}}^j)$$
-  pour toute paire d'atomes non directement liés chimiquement.
-* **Seuils** :
-  - $\le 2$ : Normal pour des modèles non relaxés énergétiquement par dynamique moléculaire.
-  - $> 5$ : Rejet (poche encombrée, contrainte stérique non résolue).
+### 4.3 Architecture 2D & Ramachandran (pur Python/Biopython, sans `mkdssp`)
+Implémenté dans `analyze_secondary_structure_and_ramachandran()` :
+- **Hélice $\alpha$ (`helix_pct`)** : runs de $\ge 4$ résidus consécutifs dans $-140^\circ \le \phi \le -30^\circ,\; -90^\circ \le \psi \le -10^\circ$.
+- **Brin $\beta$ (`beta_pct`)** : runs de $\ge 2$ résidus consécutifs dans $-180^\circ \le \phi \le -50^\circ,\; \psi \ge 90^\circ \text{ ou } \psi \le -160^\circ$.
+- **Ramachandran Outliers** : zones dédiées pour `GLY` (exclusion cœur $|\phi|<20^\circ, |\psi|<20^\circ$), `PRO` ($-110^\circ \le \phi \le -30^\circ, -80^\circ \le \psi \le 190^\circ$) et résidus généraux (bassins $\alpha$, $\beta$ et $\alpha_L$).
 
----
+### 4.4 Surface, Enfouissement Ligand & Solubilité
+- **SASA & $\Delta\text{SASA}$ (`_compute_sasa_and_burial`)** : `Bio.PDB.SASA.ShrakeRupley` en passe unique sur l'objet `Structure` partagé en RAM :
+  - `hydrophobic_sasa_pct` = part de la surface protéique portée par `{VAL, LEU, ILE, PHE, TRP, MET}` (seuil éliminatoire `≤ 35.0%`).
+  - `ligand_burial_pct` = $(1 - \text{SASA}_{\text{ligand lié}} / \text{SASA}_{\text{ligand isolé}}) \times 100$ (crucial pour verrouiller la rotation non-radiative du DFHBI-1T : viser `≥ 75–80%`).
+  - `delta_sasa` = $\sum \text{SASA}_{\text{partenaires isolés}} - \text{SASA}_{\text{complexe}}$ (supporte aussi les monomères liés à un `HETATM` sur une seule chaîne).
+- **Protein-Sol (`query_protein_sol`)** : requête HTTP asynchrone (timeout `8 s`, non bloquante) sur le Top 3 final ; `scaled_sol > 0.45` indique une bonne probabilité d'expression soluble dans *E. coli* BL21.
 
-## 4. Architecture Structurale & Diagramme de Ramachandran
+### 4.5 Interface & Coordination Métallique Universelle (27 ions)
+- **Liaisons H (`n_interface_hbonds`)** : paires `{N, O, S}` à $\le 3.5\text{ Å}$ entre chaîne protéique et partenaires (`cKDTree`), normalisées par $\text{HBD} = 100 \times N_{\text{hbonds}} / \Delta\text{SASA}$ (seuil `≥ 0.15`).
+- **Ponts salins (`n_interface_salt_bridges`)** : `ASP/GLU (OD/OE)` $\leftrightarrow$ `LYS/ARG/HIS (NZ/NH/NE/ND)` à $\le 4.0\text{ Å}$.
+- **Coordination métallique (`METAL_ION_SPECS`, 27 ions)** : reconnaît les donneurs chaînes latérales (`CYS SG`, `HIS ND1/NE2`, `ASP OD1/OD2`, `GLU OE1/OE2`, `ASN OD1`, `GLN OE1`, `SER OG`, `THR OG1`, `TYR OH`, `MET SD`) **et** les oxygènes carbonyles du squelette (`O`, essentiels pour `Ca²⁺`/`Mg²⁺`) jusqu'au rayon physiologique du métal (`2.65 Å` Mg²⁺, `2.75 Å` Zn²⁺/Fe²⁺/Cu²⁺, `2.95 Å` Ca²⁺/lanthanides, jusqu'à `3.20 Å` K⁺). Réinjecte automatiquement `LINK` et `CONECT` dans `pred.pdb` via `ensure_metal_coordination_conect()`.
 
-### 4.1. Contenu en Structures Secondaires (% Hélice / % Brin / % Boucle)
-* **Signification biologique** : Les protéines conçues *de novo* peuvent parfois ressembler à des "spaghettis mous" sans cœur hydrophobe stable si le taux de boucles est excessif. Cet état (*molten globule*) provoque une température de fusion très basse ($T_m < 40^\circ\text{C}$) et une digestion immédiate par les protéases bactériennes en fermenteur.
-* **Calcul** : Extraction des angles dièdres $(\phi_i, \psi_i)$ du squelette peptidique couplée à un **filtre physique de consécutivité** (équivalent à 95% de DSSP sans binaire externe) :
-  - **Hélice $\alpha$** : Séquence d'au moins **4 résidus consécutifs** dans le bassin $(-140^\circ \le \phi \le -30^\circ, -90^\circ \le \psi \le -10^\circ)$.
-  - **Feuillet $\beta$** : Séquence d'au moins **2 résidus consécutifs** dans le bassin $(-180^\circ \le \phi \le -50^\circ, \psi \ge 90^\circ \text{ ou } \le -160^\circ)$.
-  - **Boucle / Coil** : Reste de la chaîne.
-* **Seuils** :
-  - **% Boucles (Coil) $\le 45.0\,\%$** : **Seuil officiel éliminatoire**. Au-delà, risque de *molten globule*.
-  - **Total structuré ($\alpha + \beta$) $\ge 55.0\,\%$** : Indispensable pour un cœur rigide.
+### 4.6 Vulnérabilités chimiques de séquence (`analyze_sequence_liabilities`)
 
-### 4.2. Ramachandran Outliers
-* **Signification biologique** : Contrôle physique des angles dièdres $(\phi, \psi)$. Dans la réalité, les encombrements stériques entre la chaîne latérale et le carbonyle adjacent interdisent certaines combinaisons d'angles. Un résidu "outlier" est sous tension mécanique anormale.
-* **Calcul** : Vérification résidu par résidu dans les polygones énergétiquement autorisés de Lovell / Richardson, avec règles dédiées pour la Glycine (sans chaîne latérale, très mobile) et la Proline (cycle pyrrolidine rigide).
-* **Seuils** :
-  - $> 5.0\,\%$ : Modèle physiquement aberrant.
-  - **$\le 2.0\,\%$** : **Seuil officiel OptoBind-AI** (conformité avec les standards de cristallographie de la PDB).
-  - $0.0\,\%$ : Parfait.
-
----
-
-## 5. Développabilité, Solubilité & Expressibilité
-
-Ces métriques permettent d'éviter le problème n°1 des protéines synthétiques : former des corps d'inclusion insolubles lors de la purification.
-
-### 5.1. Surface Accessible au Solvant (Total SASA & $\Delta\text{SASA}$)
-* **Signification biologique** :
-  - **Total SASA** : Surface totale de la protéine en contact avec l'eau (typiquement 4500 à 7000 Å² pour 70–100 AA).
-  - **$\Delta\text{SASA}$ (Surface enfouie)** : Surface masquée au solvant lors de la formation du complexe ($\Delta\text{SASA} = \text{SASA}_{\text{séparés}} - \text{SASA}_{\text{complexe}}$). Elle mesure la taille physique de l'interface de contact.
-* **Calcul** : Algorithme numérique de Shrake & Rupley (sphère de sonde de rayon $1.4\text{ \AA}$).
-* **Seuils** :
-  - $\Delta\text{SASA} < 400\text{ \AA}^2$ : Contact trop faible pour une liaison stable.
-  - **$\Delta\text{SASA} \ge 500\text{ à } 800\text{ \AA}^2$** : Interface solide et thermodynamiquement favorable.
-
-### 5.2. % SASA Hydrophobe (Hydrophobic SASA %)
-* **Signification biologique** : Pourcentage de la surface externe occupée par des résidus hautement hydrophobes (Val, Leu, Ile, Phe, Trp, Met). Une protéine avec trop de résidus gras à sa surface s'agrège spontanément pour minimiser l'entropie de l'eau.
-* **Calcul** :
-  $$\%\text{ Hydrophobe} = \frac{\sum_{\text{res} \in \{V, L, I, F, W, M\}} \text{SASA}_{\text{res}}}{\text{SASA}_{\text{totale}}} \times 100$$
-* **Seuils** :
-  - $> 40\,\%$ : Précipitation et agrégation quasi certaines en tampon aqueux.
-  - **$\le 35.0\,\%$** : **Seuil officiel éliminatoire OptoBind-AI**.
-  - $\le 15\text{--}20\,\%$ : Excellente solubilité native.
-
-### 5.3. Point Isoélectrique ($pI$) et Charge Nette à pH 7.4
-* **Signification biologique** : Une protéine dont le $pI$ est égal au pH du tampon de purification (ex: 7.4) possède une charge nette nulle. Sans répulsion électrostatique mutuelle, les molécules s'agglutinent et précipitent.
-* **Calcul** : Équation de Henderson-Hasselbalch résolue par itération sur les pKa canoniques des acides aminés ionisables (Asp, Glu, Arg, Lys, His, Cys, Tyr).
-* **Règle de laboratoire** :
-  - $pI$ compris entre 7.0 et 7.8 : **Zone à risque** de précipitation à pH physiologique.
-  - $pI < 6.5$ (protéine négative à pH 7.4) ou $pI > 8.5$ (protéine positive à pH 7.4) : **Idéal**.
-
-### 5.4. Score de Solubilité Protein-Sol
-* **Signification biologique** : Modèle statistique de l'Université de Manchester entraîné sur la solubilité expérimentale de milliers de protéines recombinantes chez *E. coli*.
-* **Calcul** : Requête sécurisée non-bloquante via l'API Protein-Sol sur le Top 3 des candidats finaux.
-* **Seuils** :
-  - $< 0.45$ : Risque d'insolubilité / corps d'inclusion chez *E. coli*.
-  - **$> 0.45$** : Protéine prédite soluble (taux de solubilité $> 50\,\%$, jusqu'à $80\,\%$).
-
----
-
-## 6. Chimie Fine de Coordination & Interface de Liaison
-
-### 6.1. Coordination Métallique et Cystéines Orphelines
-* **Signification biologique** :
-  - Dans un biosenseur à zinc, les cystéines doivent obligatoirement chélater le cation $\text{Zn}^{2+}$ ($d \le 3.2\text{ \AA}$) ou former des ponts disulfures structuraux ($d \le 3.0\text{ \AA}$).
-  - Toute **cystéine libre et orpheline** exposée au solvant oxyde son groupe thiol ($-SH$) en formant des ponts disulfures anarchiques in vitro, ce qui dimérise ou polymérise la protéine de manière incontrôlée.
-* **Calcul** :
-  1. Détection des atomes de soufre ($S\gamma$) chélatant un métal lourd ($Zn, Fe, Cu, Ni, Mn \le 3.2\text{ \AA}$).
-  2. Détection des paires $S\gamma-S\gamma$ pontées ($d \le 3.0\text{ \AA}$).
-  3. Comptage des cystéines restantes et mesure de leur exposition au solvant (exposée si $\text{SASA} \ge 10\text{ \AA}^2$, enfouie si $< 10\text{ \AA}^2$).
-* **Seuil** :
-  - **`max_unpaired_cys = 0`** : **Tolérance zéro éliminatoire**. Aucune cystéine libre tolérée.
-
-### 6.2. Nombre de Liaisons Hydrogène & Densité HBD
-* **Signification biologique** :
-  - Les contacts hydrophobes créent de l'affinité, mais **les liaisons hydrogène apportent la spécificité directionnelle**. Une interface sans liaisons hydrogène liera n'importe quelle surface grasse de la cellule.
-  - La **densité HBD** rapporte le nombre de liaisons H à la taille de la surface enfouie pour éviter les interfaces artificiellement grandes mais molles.
-* **Calcul** :
-  - Liaison H détectée si $d(\text{Donneur/Accepteur } N, O, S) \le 3.5\text{ \AA}$.
-  - Densité :
-    $$\text{HBD} = \frac{N_{\text{hbonds}} \times 100}{\Delta\text{SASA}} \quad (\text{en liaisons H par } 100\text{ \AA}^2)$$
-* **Seuils** :
-  - $\text{HBD} < 0.10$ : Interface purement hydrophobe (aspécifique).
-  - **$\text{HBD} \ge 0.15$** : **Seuil officiel OptoBind-AI**.
-  - $\text{HBD} \ge 0.25\text{ à } 0.35$ : Interface dense, rigide et hautement sélective.
-
-### 6.3. Ponts Salins à l'Interface
-* **Signification biologique** : Appariement électrostatique direct entre un oxygène anionique (Asp/Glu) et un azote cationique (Lys/Arg/His). Stabilise le complexe et accélère la cinétique d'association (*on-rate*).
-* **Calcul** : Paire de charges opposées à une distance $d \le 4.0\text{ \AA}$.
-
----
-
-## 7. Stabilité Chimique & Vulnérabilités de Séquence (Liabilities)
-
-Même si une protéine a un pLDDT de 98 et un RMSD parfait, certains enchaînements dipeptidiques subissent une **dégradation chimique spontanée** en solution aqueuse à $37^\circ\text{C}$ :
-
-| Motif | Nom du Risque | Conséquence Biologique en Laboratoire |
+| Motif regex | Risque biochimique | Conséquence *wet-lab* |
 | :---: | :--- | :--- |
-| **`NG` / `NS`** | **Déamidation spontanée** | L'Asparagine se cyclise en succinimide puis s'hydrolyse en acide aspartique / iso-aspartate en quelques jours. Perte d'affinité et charge altérée. |
-| **`DG` / `DS`** | **Isomérisation** | L'acide aspartique s'isomérise en iso-aspartate, perturbant la chaîne polypeptidique et la flexibilité locale. |
-| **`DP`** | **Clivage acide spontané** | La liaison peptidique Asp-Pro se rompt spontanément à pH légèrement acide ($pH \le 5.5$). La protéine se scinde en deux fragments. |
-| **`N[^P][ST]`** | **N-Glycosylation non désirée** | En cas d'expression en système eucaryote (CHO, levure), ajout anarchique de sucres encombrants qui bloquent la liaison. |
-| **`XXXX`** | **Homopolymères répétitifs** | Séquences $\ge 4$ résidus identiques (ex: `VVVV`, `EEEE`, `PPPP`). Favorise l'agrégation et bloque la traduction ribosomique. |
-
-* **Seuil OptoBind-AI** : **`max_liabilities = 0` (Tolérance Zéro)**.
+| `N[GS]` | Déamidation spontanée | Hydrolyse en Asp / iso-Asp, perte d'affinité |
+| `D[GS]` | Isomérisation | Distorsion locale du squelette |
+| `DP` | Clivage acide | Rupture spontanée de la chaîne à pH $\le 5.5$ |
+| `N[^P][ST]` | N-glycosylation | Sucres aberrants en expression eucaryote |
+| `([A-Z])\1{3,}` | Homopolymère $\ge 4$ AA | Agrégation / blocage ribosomal |
 
 ---
 
-## 8. Étude de Cas : Analyse Détaillée du Meilleur Candidat
+## 5. Schéma exact des rapports (`report.csv` & `report.xlsx` — 45 colonnes)
 
-Voici l'analyse réelle du candidat champion produit par le pipeline :  
-**Fichier PDB :** [`zinc_biosensor_scaffold_001_seq_02.pdb`](file:///C:/Users/colao/.gemini/antigravity/brain/be487c6e-c638-4b9a-98c0-11fa9a7c8314/zinc_biosensor_scaffold_001_seq_02.pdb)
+Triés par `(passed == True, composite_score ↓, _rank_nll ↑)` dans [reporting.py](optobind_ai/modules/reporting.py#L30-L76) :
 
-```
-Séquence (78 AA) :
-HCHCDKEKLEKVKKKHAELVKRLAEEVGDKTGYRVACVILEAEKGKTPEGREILRLMTENPEEAVPEIAKRIKKIFAK
-```
-
-### Bilan de Validation :
-1. **Confiance & Géométrie :**
-   - **pLDDT :** $98.0$ (Exceptionnel).
-   - **mRMSD (Motif) :** $1.17\text{ \AA}$ par rapport au squelette RFdiffusion ($1.92\text{ \AA}$ par rapport au peptide brut isolé).
-   - **Clashes :** $0$ clash.
-2. **Architecture 2D :**
-   - **Hélice $\alpha$ :** $73.1\,\%$ (57 AA).
-   - **Brin $\beta$ :** $5.1\,\%$ (4 AA).
-   - **Boucle (Coil) :** $21.8\,\%$ (17 AA) $\to$ **Très inférieur au seuil max de $45\,\%$**.
-   - **Ramachandran Outliers :** **$0.0\,\%$ (0 outlier sur 78 résidus)**.
-3. **Développabilité & Solubilité :**
-   - **$pI$ théorique :** $9.03$ (Parfaitement éloigné du pH 7.4).
-   - **Charge nette à pH 7.4 :** $+3.57$ (Forte répulsion électrostatique anti-agrégation).
-   - **% SASA Hydrophobe :** **$4.9\,\%$** (Record du pipeline, surface ultra-polaire).
-   - **Indice GRAVY :** $-0.733$ (Hautement hydrophile).
-   - **Score Protein-Sol :** $0.521$ (Solubilité estimée à $61.5\,\%$ $\to$ **SOLUBLE**).
-4. **Chimie d'Interface :**
-   - **Coordination $\text{Zn}^{2+}$ :** 3 Cystéines (Cys2, Cys4, Cys37) engagées dans la sphère de coordination.
-   - **Cystéines orphelines :** **$0$ (Aucune cystéine libre)**.
-   - **Liaisons H interface :** 2 liaisons directionnelles avec le DFHBI-1T (`GLU41:O` et `THR47:OG1` à 3.2 Å).
-   - **Surface enfouie $\Delta\text{SASA}$ :** $753\text{ \AA}^2$.
-   - **Densité HBD :** $0.27\text{ HB}/100\text{ \AA}^2$ (Supérieur au seuil de $0.15$).
-5. **Vulnérabilités de Séquence :**
-   - **Liabilities :** **$0$ motif indésirable** (aucun `NG`, `DG`, `DP`, ni poly-patch).
-
-### Statut Final : **`PASS OK` (Prêt pour la commande d'ADN et le test in vitro)**.
+| Groupe | Colonnes exactes |
+| :--- | :--- |
+| **Identité & MPNN (10)** | `run_id`, `variant_name`, `scaffold_index`, `sequence_index`, `sequence_length`, `mpnn_score`, `pi`, `charge_ph7`, `gravy`, `mw_kda` |
+| **Solubilité & Confiance IA (7)** | `solubility_score`, `solubility_percent`, `plddt_mean`, `plddt_pocket`, `ptm`, `iptm`, `pae_inter` |
+| **Surface & Interface (6)** | `sasa`, `delta_sasa`, `hydrophobic_sasa_pct`, `n_interface_hbonds`, `hbond_density`, `n_interface_salt_bridges` |
+| **Cystéines & Liabilities (4)** | `n_unpaired_cys`, `unpaired_cys_details`, `n_liabilities`, `liabilities_details` |
+| **Architecture 2D & Rama (6)** | `helix_pct`, `beta_pct`, `coil_pct`, `ramachandran_outliers_pct`, `n_ramachandran_outliers`, `ramachandran_details` |
+| **Géométrie & Métal (6)** | `rmsd_angstrom`, `motif_rmsd_angstrom`, `n_steric_clashes`, `ligand_burial_pct`, `n_metal_coord`, `metal_coord_details` |
+| **Verdict & Traçabilité (6)** | `composite_score`, `passed`, `sequence`, `scaffold_pdb`, `predicted_pdb`, `fasta_path` |
 
 ---
 
-## 9. Verrouillage et Préservation Stricte des 4 Liaisons du Zinc ($\text{Zn}^{2+}$)
+## 6. Synthèse ADN optimisée (`optimize_dna_sequence`)
 
-Dans le PDB cible d'entrée ([`inputs/targets/zn2+_site.pdb`](file:///c:/Users/colao/Desktop/Projet%20protéine/inputs/targets/zn2+_site.pdb)), la coordination du zinc est désormais fixée selon une **géométrie tétraédrique cristallographique $C_2H_2$** à haute résolution (issue de la structure PDB `1A1L`) :
+Disponible dans l'onglet **Synthèse ADN** d'OptoBind Studio (`POST /api/dna/optimize`), basée sur [biophysics.py](optobind_ai/modules/biophysics.py#L1301-L1379) :
+- **Hôtes supportés :** `ecoli` (*E. coli* BL21) et `human` (*Homo sapiens*), maximisation du CAI avec alternance locale pour équilibrer le `%GC`.
+- **Étiquette N-terminale optionnelle :** `His6-TEV` (`MGSSHHHHHHSSGENLYFQG`) + codon STOP (`TAA` / `TGA`).
+- **Filtrage strict :** élimination des homopolymères $\ge 5$ bases (`AAAAA`, `GGGGG`, etc.) et des **10 sites de restriction** (`BsaI` fwd/rev, `BbsI` fwd/rev, `BsmBI` fwd/rev, `EcoRI`, `BamHI`, `NdeI`, `XhoI`).
 
-### 1. Définition des 4 Liaisons Coordonnées
-- **$\text{CYS 1 (SG)} \leftrightarrow \text{ZN}$** : Distance $= 2.25\text{ \AA}$
-- **$\text{CYS 2 (SG)} \leftrightarrow \text{ZN}$** : Distance $= 2.17\text{ \AA}$
-- **$\text{HIS 3 (NE2)} \leftrightarrow \text{ZN}$** : Distance $= 2.20\text{ \AA}$
-- **$\text{HIS 4 (NE2)} \leftrightarrow \text{ZN}$** : Distance $= 1.92\text{ \AA}$
-- **Angles dièdres $\text{L}_i-\text{Zn}-\text{L}_j$ :** Tous compris entre $103.9^\circ$ et $114.6^\circ$ (moyenne $109.5^\circ$, tétraèdre parfait).
+---
 
-### 2. Enregistrements PDB Officiels
-Le fichier PDB d'entrée comporte les fiches officielles :
-- Fiches `LINK` en tête de fichier spécifiant chaque liaison donneur-accepteur de coordination.
-- Fiches `CONECT` bidirectionnelles (`CONECT 34 6 12 22 32` et réciproques) reliant l'ion $\text{Zn}$ aux atomes `SG` et `NE2`.
+## 7. Exemple réel issu des campagnes GPU Colab
 
-### 3. Conservation Intégrale dans le Pipeline
-- **RFdiffusion All-Atom** : Le motif $\text{A1-4}$ est gelé dans l'espace (`contigs: A1-4,70-100`).
-- **ProteinMPNN** : Les positions $1, 2, 3, 4$ sont verrouillées (`fix_motif: true`) $\to$ aucune mutation autorisée, la séquence garde strictement `CYS-CYS-HIS-HIS`.
-- **Chai-1 Restraints** : Le pipeline génère automatiquement un fichier `restraints_metal.csv` imposant à Chai-1 de replier l'ion $\text{Zn}^{2+}$ au sein de la sphère de coordination des résidus du motif ($d \le 2.6\text{ \AA}$).
-- **Post-traitement 3D** : Tout PDB produit par Chai-1 est automatiquement inspecté par `ensure_metal_coordination_conect` pour y réinjecter les fiches `LINK` et `CONECT`, garantissant un affichage instantané des 4 liaisons sous Mol* / PyMOL.
+Sur la campagne synchronisée `run_1795602518` (test rapide Colab `T=28`, `n=3`, `contigs=auto`, `recycles=1`), le meilleur candidat (`run_1795602518_scaffold_002_seq_08`) illustre comment les métriques diagnostiquent immédiatement l'axe d'amélioration :
+- **Points forts :** `hydrophobic_sasa_pct = 8.6%` ($\le 35\%$), `coil_pct = 25.7%` ($\le 45\%$), `n_unpaired_cys = 0`, `n_liabilities = 1` ($\le 1$).
+- **Causes du `FAIL` :** `pLDDT = 71.4` ($< 90$), `RMSD = 8.23 Å` ($> 2.0\text{ Å}$), `mRMSD = 5.33 Å` ($> 1.5\text{ Å}$), `n_metal_coord = 2` (sur 4 attendues) — conséquence directe d'une diffusion trop courte (`num_steps = 28` au lieu de `100–200`) et d'un seul recycle Chai-1.
 
+Pour les recommandations complètes de paramétrage production, voir **[ETAT_DU_PROJET.md §4](ETAT_DU_PROJET.md#4-feuille-de-route-technique-priorisée-roadmap)**.

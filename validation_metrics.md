@@ -1,160 +1,60 @@
-# Pipeline de Validation De Novo — OptoBind-AI
+# Spécification Opérationnelle de Validation — OptoBind-AI
 
-> [!NOTE]
-> Le guide exhaustif détaillant chaque formule mathématique, calcul algorithmique et cas d'étude est documenté dans [GUIDE_METRIQUES_VALIDATION.md](file:///c:/Users/colao/Desktop/Projet%20prot%C3%A9ine/GUIDE_METRIQUES_VALIDATION.md).
+> **Usage :** Référence concise et structurée (destinée aux agents IA, revues rapides et contrôles CI) alignée **100 % sur le code actuel** d'OptoBind-AI ([default.yaml](inputs/configs/default.yaml), [io_helpers.py](optobind_ai/utils/io_helpers.py), [biophysics.py](optobind_ai/modules/biophysics.py), [validation.py](optobind_ai/modules/validation.py)).  
+> **Documentation scientifique complète (formules, biologie, 45 colonnes) :** [GUIDE_METRIQUES_VALIDATION.md](GUIDE_METRIQUES_VALIDATION.md).
 
-INSTRUCTIONS POUR LES AGENTS IA : Pipeline de Validation De Novo
+---
 
-Contexte : Validation in silico de protéines de novo et de biosenseurs générés par RFdiffusion / ProteinMPNN. Objectif de l'Agent : Évaluer les candidats structuraux et filtrer les séquences en appliquant strictement les seuils d'acceptation ci-dessous.
+## 1. Étape A — Smart Pre-Filter CPU (avant inférence 3D GPU)
 
-1. MÉTRIQUES DE CONFIANCE DU REPLIEMENT (FOLDING CONFIDENCE)
+Fonction : `optobind_ai.modules.biophysics.smart_pre_filter_sequences()` · Section YAML : `pre_filter`
 
-Évaluées via AlphaFold 2/3, Chai-1, ESMFold.
+| Règle | Clé YAML | Défaut actif | Action |
+| :--- | :--- | :---: | :--- |
+| Séquence native | `filter_native` | `true` | Rejette `seq_00` (squelette non optimisé) |
+| Vulnérabilités chimiques | `max_liabilities` | `1` | Rejette si `#(NG, NS, DG, DS, DP, N[^P][ST], poly-AA≥4) > max_liabilities` |
+| Parité Cystéines | `filter_cysteines` | `true` | Exige `n_cys >= target_cys_count` et `(n_cys - target_cys_count) % 2 == 0` (universel 27 métaux & apo) |
+| Précipitation pH 7.4 | `avoid_neutral_pi`, `min_net_charge` | `true`, `0.8` | Rejette si `7.1 <= pI <= 7.7` **et** `|charge_ph7| < 0.8` |
+| Score MPNN (NLL) | `max_mpnn_score` | `1.40` | Rejette si `NLL > 1.40` (`-ln(overall_confidence)` pour LigandMPNN ; `global_score` pour ProteinMPNN) |
+| Quota par squelette | `top_k_per_scaffold` | `3` | Ne retient que les `K` meilleures séquences (NLL croissant) par scaffold |
 
-1.1. pLDDT (predicted Local Distance Difference Test)
+---
 
-Définition : Mesure la confiance du modèle dans le positionnement local des atomes C-alpha.
+## 2. Étape B — Validation Structurale 3D (Chai-1 / ESMFold)
 
-Seuils :
+Fonction : `ValidationResult.validate()` dans [io_helpers.py](optobind_ai/utils/io_helpers.py#L124-L162) · Section YAML : `validation`
 
-threshold_reject : < 70
+### 2.1 Filtres éliminatoires (tous requis pour `passed = True`)
 
-threshold_acceptable : 70 - 80
+| Ordre | Métrique | Clé YAML | Seuil actif (`default.yaml`) | Condition de succès |
+| :-: | :--- | :--- | :---: | :--- |
+| 1 | `plddt_mean` | `plddt_threshold` | `90.0` | `plddt_mean > 90.0` |
+| 2 | `rmsd_angstrom` | `rmsd_threshold` | `2.0` | `rmsd < 2.0 Å` |
+| 3 | `motif_rmsd_angstrom` | `motif_rmsd_threshold` | `1.5` | `motif_rmsd < 1.5 Å` *(si fini)* |
+| 4 | `n_unpaired_cys` | `max_unpaired_cys` | `0` | `n_unpaired_cys == 0` |
+| 5 | `hydrophobic_sasa_pct` | `max_hydrophobic_sasa_pct` | `35.0` | `hydrophobic_sasa_pct <= 35.0%` |
+| 6 | `coil_pct` | `max_coil_pct` | `45.0` | `coil_pct <= 45.0%` |
+| 7 | `ramachandran_outliers_pct` | `max_ramachandran_outliers_pct` | `2.0` | `ramachandran_outliers_pct <= 2.0%` |
+| 8 | `hbond_density` | `min_hbond_density` | `0.15` | `hbond_density >= 0.15` *(évalué si `delta_sasa > 0`)* |
+| 9 | `n_liabilities` | `max_liabilities` | `1` | `n_liabilities <= 1` *(passer à `0` pour un filtre strict)* |
 
-threshold_excellent : > 80 (Cible idéale pour le design de novo)
+### 2.2 Métriques de classement et d'alerte (*soft metrics*)
 
-Source : Jumper, J. et al. (2021). Highly accurate protein structure prediction with AlphaFold. Nature.
+| Métrique | Cible recommandée | Impact dans le pipeline |
+| :--- | :---: | :--- |
+| `n_steric_clashes` (`vdw_cutoff = 0.6`) | `0` (tolérance `≤ 2`) | Malus `-5.0 pts / clash` dans `composite_score` (exemptions : disulfures `1.8–2.5 Å` et coordination 27 métaux) |
+| `plddt_pocket` (voisinage `6.0 Å` + motif) | `> 85.0` | Jusqu'à `15 pts` dans `composite_score` |
+| `iptm` / `ptm` | `> 0.70` (`> 0.80` idéal) | Jusqu'à `10 pts` dans `composite_score` |
+| `pae_inter` | `< 7.0 Å` (`< 5.0 Å` idéal) | Qualité d'orientation relative protéine–partenaire |
+| `ligand_burial_pct` / `delta_sasa` | `≥ 75–80%` / `≥ 500 Å²` | Jusqu'à `7 pts` dans `composite_score` ; critique pour fluorescence DFHBI-1T |
+| `n_metal_coord` | `4` ($T_d$) ou `6` ($O_h$) | Vérification géométrique de la sphère de coordination |
+| `solubility_score` (Protein-Sol, Top 3) | `> 0.45` | Prédiction d'expression soluble *E. coli* BL21 (non bloquant si hors-ligne) |
 
-1.2. pTM (predicted Template Modeling score)
+---
 
-Définition : Mesure la confiance globale de la topologie de la protéine (indépendant de la longueur).
+## 3. Workflow décisionnel rapide pour l'agent
 
-Seuils :
-
-threshold_reject : < 0.5
-
-threshold_accept : > 0.7
-
-Source : Zhang, Y., & Skolnick, J. (2004). Scoring function for automated assessment of protein structure template quality. Proteins.
-
-1.3. PAE (Predicted Aligned Error)
-
-Définition : Erreur attendue sur la position d'un résidu y si les structures sont alignées sur le résidu x. Crucial pour vérifier que les domaines de la protéine ont une position relative fixe.
-
-Seuils :
-
-threshold_accept : PAE bas (< 5 Å) entre les éléments secondaires clés. Un PAE élevé entre deux domaines indique une flexibilité non désirée.
-
-Source : Jumper, J. et al. (2021). AlphaFold2.
-
-2. MÉTRIQUES DE DESIGNABILITÉ (SEQUENCE-STRUCTURE CONSISTENCY)
-
-Évaluées par comparaison entre le backbone généré (RFdiffusion) et le backbone prédit (Chai-1/AF2).
-
-2.1. scRMSD (Self-Consistency Root Mean Square Deviation)
-
-Définition : Écart géométrique (en Ångströms) entre le squelette initial conçu et le squelette replié par l'oracle (AF2/Chai-1) à partir de la séquence ProteinMPNN.
-
-Seuils :
-
-threshold_reject : > 2.5 Å
-
-threshold_accept : ≤ 2.0 Å (Considéré comme un "succès de design")
-
-Source : Watson, J. L. et al. (2023). De novo design of protein structure and function with RFdiffusion. Nature.
-
-3. MÉTRIQUES D'INTERFACE ET DE BINDING (POUR LE BIOSENSEUR)
-
-Spécifiques à l'interaction entre le de novo binder, la cible (Spike) et le ligand (DFHBI-1T).
-
-3.1. ipTM (interface predicted TM-score)
-
-Définition : Version du pTM appliquée spécifiquement aux résidus situés à l'interface entre deux chaînes.
-
-Seuils :
-
-threshold_reject : < 0.6
-
-threshold_accept : > 0.8 (Forte probabilité de liaison in vitro)
-
-Source : Evans, R. et al. (2022). Protein complex prediction with AlphaFold-Multimer. bioRxiv.
-
-3.2. dG_separated (Interface Binding Energy)
-
-Définition : Estimation de l'énergie libre de liaison calculée par des champs de force physiques (ex: Rosetta).
-
-Seuils :
-
-threshold_accept : < -15 Rosetta Energy Units (REU). Plus c'est négatif, plus l'affinité est forte.
-
-Outil : PyRosetta (InterfaceAnalyzer).
-
-Source : Alford, R. F. et al. (2017). The Rosetta All-Atom Energy Function 2015. Journal of Chemical Theory and Computation.
-
-3.3. Sc (Shape Complementarity)
-
-Définition : Mesure à quel point les surfaces des deux protéines s'emboîtent géométriquement à l'interface (de 0 à 1).
-
-Seuils :
-
-threshold_accept : > 0.65 (typique des complexes anticorps-antigène natifs).
-
-Source : Lawrence, M. C., & Colman, P. M. (1993). Shape complementarity at protein/protein interfaces. Journal of Molecular Biology.
-
-4. MÉTRIQUES PHYSICO-CHIMIQUES ET GÉOMÉTRIQUES (FILTRES PHYSIQUES)
-
-Essentielles pour éviter les protéines qui se replient in silico mais s'agrègent ou ne s'expriment pas in vitro.
-
-4.1. Steric Clashes (vdw_clash / clash_score)
-
-Définition : Chevauchement des rayons de van der Waals entre deux atomes non liés. Un modèle d'IA peut générer des atomes qui se superposent physiquement, ce qui est impossible dans la réalité.
-
-Calcul : Somme des répulsions stériques (souvent mesuré via le terme fa_rep dans Rosetta).
-
-Seuils :
-
-threshold_reject : clash_score > 0 (Présence de chevauchements sévères)
-
-threshold_accept : Proche de 0.
-
-Source : Leaver-Fay, A. et al. (2011). ROSETTA3: an object-oriented software suite for the simulation and design of macromolecules. Methods in Enzymology.
-
-4.2. Buns (Buried Unsatisfied Polar Atoms)
-
-Définition : Atomes polaires (Oxygène, Azote) enfouis au cœur de la protéine (ou à l'interface) sans partenaire de liaison hydrogène. Ils déstabilisent massivement la protéine in vitro.
-
-Seuils :
-
-threshold_reject_core : > 2
-
-threshold_reject_interface : > 1
-
-Source : Boyken, S. E. et al. (2016). De novo design of protein homo-oligomers with modular hydrogen-bond network-mediated interfaces. Science.
-
-4.3. PackStat (Packing Density / RosettaHoles)
-
-Définition : Mesure la densité d'empaquetage du cœur hydrophobe. Les protéines naturelles sont très denses (peu de cavités vides).
-
-Seuils :
-
-threshold_accept : > 0.60 (Équivalent aux protéines natives).
-
-Source : Sheffler, W., & Baker, D. (2009). RosettaHoles: rapid assessment of protein core packing for structure prediction. Protein Science.
-
-4.4. SASA (Solvent Accessible Surface Area)
-
-Définition : Surface de la protéine exposée au solvant. Utilisé pour cibler l'épitope (vérifier qu'il est exposé) ou pour vérifier l'enfouissement du cœur hydrophobe.
-
-Utilisation pour le design : L'agent doit maximiser la polarité du SASA global pour assurer la solubilité, et mesurer le delta SASA (dSASA) lors du binding pour s'assurer que l'interface est large.
-
-Seuils (Interface dSASA) : > 1000 Å² pour une interaction de haute affinité.
-
-5. DIRECTIVES D'ÉVALUATION POUR L'AGENT (WORKFLOW LOGIQUE)
-
-FILTRE 1 (Géométrie de base) : Rejeter immédiatement si clash_score est critique ou RMSD == inf.
-
-FILTRE 2 (Confiance du réseau) : Rejeter si pLDDT < 75 ou pTM < 0.7.
-
-FILTRE 3 (Cohérence du Design) : Rejeter si scRMSD > 2.0 Å.
-
-FILTRE 4 (Affinité et Physique) : Valider l'interface via ipTM (> 0.8), Buns (le plus bas possible) et Sc (> 0.65).
+1. **Vérifier le pré-filtre :** ignorer les lignes `passed == "False (Pre-Filter)"` (ou diagnostiquer un excès de rejets si `n_validated == 0`).
+2. **Contrôler les 9 critères durs :** prioriser les variants `passed == "True"`.
+3. **Classer les survivants :** trier par `composite_score` décroissant (0–100), puis vérifier `n_steric_clashes == 0`, `iptm >= 0.70`, `pae_inter < 5.0 Å`, `ligand_burial_pct >= 75%` (en mode biosenseur), `n_metal_coord` conforme à la géométrie attendue, et `solubility_score > 0.45`.
+4. **Avant synthèse ADN (Twist / IDT) :** générer la séquence ADN via `POST /api/dna/optimize` (`restriction_sites_free == true`) et planifier la validation Apo vs Holo + contre-sélection sélectivité (voir [ETAT_DU_PROJET.md §4](ETAT_DU_PROJET.md#4-feuille-de-route-technique-priorisée-roadmap)).

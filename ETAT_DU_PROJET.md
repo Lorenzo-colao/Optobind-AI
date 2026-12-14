@@ -1,232 +1,97 @@
-# État des Lieux et Architecture Complète du Projet OptoBind-AI
+# État du Projet, Audit Technique & Feuille de Route — OptoBind-AI
 
-> **Document de référence exhaustif** — Architecture du pipeline, implémentation biophysique, audit de code, optimisations de performance, résultats et feuille de route stratégique.  
-> **Date de mise à jour :** Novembre 2026  
-> **Version du pipeline :** 0.2.0 (Production, Multi-Modèles & Colab GPU)  
-> **Auteur :** Équipe OptoBind-AI & Antigravity  
-> **Statut Git :** Synchronisé sur `main` (Dernier commit : `7cd40ef`)  
-> **Tests unitaires :** 15/15 tests validés (100% PASS)  
+> **Audit complet basé sur le code source, l'historique Git et les sorties réelles sur disque.**  
+> **Date de mise à jour :** 14 Décembre 2026  
+> **Branche :** `main` *(synchronisée avec `origin/main` ; branche archive `backup/working-pipeline-v1.0 @ 0f662e7`)*  
+> **Suite de tests unitaires :** **`28 / 28` PASS** (`pytest tests/ -v` exécuté sous WSL2 `optobind-ai` en `5.66 s`)
 
----
-
-## 1. Identité et Vision Scientifique du Projet
-
-### 1.1 Objectif
-Concevoir *de novo* des protéines fonctionnelles et biocapteurs d'élite à l'aide de l'intelligence artificielle générative structurale.  
-L'application pilote est un **biocapteur optogénétique réversible ON/OFF** spécifique du cation zinc divalent ($\text{Zn}^{2+}$) à **pH physiologique (7.4)**, exploitant l'activation de fluorescence du fluorophore synthétique **DFHBI-1T**.
-
-```
-       [ État OFF ]                                     [ État ON ]
-Protéine apo / déstabilisée                     Poche fermée + Stéréo-verrouillage
-  DFHBI-1T libre / mobile   +  Zn²⁺ (1 eq)   ──►  Pont méthine bloqué (80% enfoui)
- (Isomérisation non radiative)                    Phenolate déprotoné à pH 7.4
-      NON FLUORESCENT                               FLUORESCENCE VERTE INTENSE
-                                                  (λ_ex ≈ 470 nm, λ_em ≈ 505 nm)
-```
-
-### 1.2 Principes Biophysiques Fondamentaux
-1. **Photophysique du fluorophore DFHBI-1T :**
-   * Dans l'eau, le DFHBI-1T dissipe son énergie d'excitation par rotation ultrarapide (picoseconde) autour de son double pont méthine exocyclique ($C2-C3-C11-N2$). Il est **non fluorescent** ($\Phi_F < 0.001$).
-   * Pour briller, la protéine doit agir comme un **étau conformationnel rigide** : enfouir le cœur fluorophore ($\ge 75-80\%$ de surface inaccessible au solvant) et bloquer toute liberté rotationnelle interne.
-   * L'oxygène phénolique ($O1$) doit rester accessible pour être déprotoné à pH 7.4 sous forme phénolate (forme fluorescente).
-2. **Coordination du Zinc ($\text{Zn}^{2+}$) :**
-   * Coordination tétraédrique stricte ($T_d$) à **4 liaisons de coordination** : 2 Cystéines (thiolates $S\gamma$) et 2 Histidines ($N\delta1$ ou $N\epsilon2$).
-   * Distance métal-ligand native : $\approx 2.30\text{ \AA}$ ($\text{Zn}-S$) et $\approx 2.05\text{ \AA}$ ($\text{Zn}-N$).
-3. **Effet Hydrophobe & Stabilité Globulaire :**
-   * Le cœur interne doit être compact et composé d'acides aminés apolaires (**Leu, Ile, Val, Phe, Met, Ala**).
-   * La surface doit exposer des résidus hydrophiles et chargés pour garantir la solubilité aqueuse (seuil strict : **$\le 35\%$ de SASA hydrophobe en surface**).
+Pour l'architecture détaillée des modules, les diagrammes de flux inter-modèles (*Data Lineage*) et les API REST, consulter **[ARCHITECTURE.md](ARCHITECTURE.md)**. Pour les formules exactes et seuils des métriques, consulter **[GUIDE_METRIQUES_VALIDATION.md](GUIDE_METRIQUES_VALIDATION.md)**.
 
 ---
 
-## 2. Architecture Technique et Flux de Données du Pipeline
+## 1. Synthèse de l'état d'avancement réel
 
-Le pipeline est entièrement orchestré par [orchestrator.py](file:///c:/Users/colao/Desktop/Projet%20protéine/orchestrator.py). Il fonctionne nativement sous Linux/WSL2 avec redirection automatique depuis Windows, ainsi que sur Google Colab avec accélération GPU Nvidia (A100 / T4 / L4).
+### 1.1 Matrice de maturité des briques
 
-```
-┌────────────────────────────────────────────────────────────────────────────────────────┐
-│                                   INPUTS DU PROJET                                     │
-│  • Cible 3D : inputs/targets/zn2+_site.pdb (Zn²⁺ 4-bonds + DFHBI-1T)                   │
-│  • Ligand   : inputs/ligands/DFHBI-1T.sdf (stéréo-chimie)                              │
-│  • Config   : inputs/configs/default.yaml                                              │
-└───────────────────────────────────────────┬────────────────────────────────────────────┘
-                                            │
-                                            ▼
-┌────────────────────────────────────────────────────────────────────────────────────────┐
-│ MODULE 1 : Scaffolding 3D — RFdiffusion All-Atom (optobind_ai/modules/scaffolding.py) │
-│  • Diffusion tout-atomes conditionnée par le motif catalytique                          │
-│  • Préservation de la syntaxe des contigs intra/inter-chaînes (ex: A1-4/70-100)        │
-│  • Injection déterministe de la graine aléatoire (inference.seed = seed + start_num)   │
-│  • Parallélisme multi-workers concurrents sur GPU                                      │
-└───────────────────────────────────────────┬────────────────────────────────────────────┘
-                                            │
-                                            ▼
-┌────────────────────────────────────────────────────────────────────────────────────────┐
-│ MODULE 2 : Séquençage Inverse — LigandMPNN / ProteinMPNN (sequencing.py)               │
-│  • Routage automatique intelligent (detect_optimal_mpnn_model) :                       │
-│    - LigandMPNN si ligand organique / ion métallique présent (poids 10.5 MB officiels) │
-│    - ProteinMPNN Vanilla si cible purement protéique                                   │
-│  • Prise en compte explicite de la géométrie 3D des atomes de coordination (cutoff 8 Å)│
-│  • Compatibilité Python moderne (runner.py : patchs np.int, collections.abc, DGL)     │
-└───────────────────────────────────────────┬────────────────────────────────────────────┘
-                                            │
-                                            ▼
-┌────────────────────────────────────────────────────────────────────────────────────────┐
-│ FILTRE INTERMÉDIAIRE : Smart Pre-Filter CPU 0 ms (optobind_ai/modules/biophysics.py)   │
-│  • 1. Sequence Liabilities (élimination de NG, NS, DG, DS, DP, N-glyco, poly-AA)       │
-│  • 2. Parité & Coordination Cys adaptative (respecte le motif sans fausse exclusion)   │
-│  • 3. Biophysique globale : Indice GRAVY, Charge nette pH 7.4, Point Isoélectrique (pI)│
-│  • 4. Seuil MPNN Score (max_mpnn_score <= 1.40) & Quota Top-K par squelette            │
-│  • Économie de calcul GPU mesurée : 85 % à 94 % de séquences non viables écartées     │
-└───────────────────────────────────────────┬────────────────────────────────────────────┘
-                                            │
-                                            ▼
-┌────────────────────────────────────────────────────────────────────────────────────────┐
-│ MODULE 3 : Validation Structurale & Évaluation Haute Performance (validation.py)       │
-│  • Repliement multi-chaînes Chai-1 (Protéine + Ligand + Métal) en session batch VRAM   │
-│  • Accélération GPU : TensorFloat-32, cuDNN benchmark & vidage cache empty_cache()     │
-│  • Parsing PDB unique en mémoire RAM (_load_structure) : 1 seule passe I/O            │
-│  • Calcul SASA Shrake-Rupley mutualisé entre les modules biophysiques                  │
-│  • Détection des clashes stériques par indexation spatiale cKDTree O(N log N) (< 1 ms) │
-│  • Exemptions biophysiques sur les ponts disulfures (1.8-2.5 Å) et liaisons métal      │
-│  • Calcul du pLDDT_pocket adaptatif basé sur les résidus du motif fonctionnel           │
-└───────────────────────────────────────────┬────────────────────────────────────────────┘
-                                            │
-                                            ▼
-┌────────────────────────────────────────────────────────────────────────────────────────┐
-│ MODULE 4 : Reporting & Visualisation (optobind_ai/modules/reporting.py)                │
-│  • Annotation prédictive de solubilité E. coli via API Protein-Sol (seuil > 0.45)      │
-│  • Rapports complets synchronisés : CSV tabulaire + tableur Excel natif (.xlsx)       │
-│  • Reconstitution géométrique universelle des CONECT (1.15 Å <= d <= 1.75 Å)          │
-│  • Visualisation 3D interactive Mol* avec Sidecar dédié                                │
-└────────────────────────────────────────────────────────────────────────────────────────┘
-```
+| Brique / Fonctionnalité | État réel | Preuves vérifiées |
+| :--- | :---: | :--- |
+| **Constructeur de cibles 3D** (`pdb_builder.py`) : RCSB, AlphaFold DB, PubChem, 3 modes, pharmacophores $\pi$–$\pi$, contigs $C\alpha$–$C\alpha$ | **Opérationnel** | Tests `test_automated_pdb_builder_on_zn_site`, `test_ligand_pocket_configurable_anchor_residues`, `test_pharmacophore_anchor_selection_preserves_pi_stacking` PASS + 13 PDB générés dans `inputs/targets/`. |
+| **Mode Biosenseur universel + bouton `Auto`** (`pdb_builder.py`, `sequencing.py`, `validation.py`, `app.js`) | **Opérationnel (local & tests)** | Test `test_universal_biosensor_mode_across_all_target_modes` PASS, vérifié navigateur sur `6JJU` (`11.0 Å` ligand / `9.0 Å` métal). **Non encore testé sur GPU Colab** *(non poussé sur `origin/main`)*. |
+| **Support universel 27 ions métalliques** (`METAL_ION_SPECS`, Kabsch SVD, Chai-1 FASTA & restraints) | **Opérationnel (local & tests)** | Test `test_universal_metal_ion_pipeline_support` PASS (`Ca²⁺`, `Zn²⁺`, etc.). **Non encore testé sur GPU Colab** *(non poussé sur `origin/main`)*. |
+| **Module 1 : RFdiffusion All-Atom** (`scaffolding.py` + `patcher.py`) | **Opérationnel (GPU prouvé)** | Exécuté sur Colab GPU sur 8 campagnes réelles (`run_1793324356` à `run_1795602518`), multi-workers GPU, normalisation `A1-1`, 7 patchs runtime idempotents. |
+| **Module 2 : LigandMPNN / ProteinMPNN** (`sequencing.py` + `runner.py`) | **Opérationnel (GPU prouvé)** | Auto-routage validé (`test_auto_model_selection`), session batch GPU `--pdb_path_multi`, verrouillage motif `.trb` + DFS 3D, `omit_aa: "C"`, ranking NLL corrigé (`fbd2c78`). |
+| **Smart Pre-Filter CPU** (`biophysics.py`) | **Opérationnel (GPU prouvé)** | 6 filtres actifs, économie mesurée de 67–94% d'inférences Chai-1 sur les runs Colab (`run_1795602518`: `27 → 6` séquences envoyées à Chai-1, soit 78% d'économie). |
+| **Module 3 : Validation Chai-1 Batch** (`validation.py`) | **Opérationnel (GPU prouvé)** | Session VRAM persistante, sélection meilleur `model_idx`, `pae.npy`, `gemmi` CIF→PDB, `cKDTree` clashes, SASA/$\Delta\text{SASA}$/burial, Ramachandran, Protein-Sol API. |
+| **Module 3 : Backend ESMFold** (`validation.py:_run_esmfold`) | **Partiel / Monomère seul** | Implémenté sans ligand ni ion métallique ; peu utilisé depuis l'adoption de Chai-1. |
+| **Module 3 : Backend AlphaFold 3** (`validation.py:_run_alphafold3`) | **Squelette non opérationnel** | `alphafold3/run_alphafold.py` absent, `weights/alphafold3/` vide, et ion `ZN` hardcodé en dur (ligne 978). |
+| **Module 4 : Reporting CSV/XLSX & Export ADN CAI** (`reporting.py`, `biophysics.py`) | **Opérationnel** | 45 colonnes CSV + `.xlsx` générés à chaque run ; test `test_codon_optimization_restriction_free` PASS ; UI intégrée. |
+| **Interface Web OptoBind Studio + Mol\* v5.13.1** (`web/server.py`, `static/`) | **Opérationnel** | 18 endpoints REST actifs, Mol\* v5.13.1 WebGL2 local (0 erreur console/HTTP), 42 runs indexés, thème clair/sombre. |
+| **Pont Google Colab GPU** (`colab_worker.py` + `OptoBind_AI_Colab.ipynb` Étape 4A) | **Opérationnel (prouvé)** | 6 campagnes synchronisées automatiquement via tunnel Cloudflare (`Colab Sync` dans `outputs/`). |
+| **Évaluation différentielle Apo vs Holo (ON/OFF allostérique)** | **Non implémenté** | Aucun double repliement Apo (sans cible) vs Holo (avec cible) ni métrique $\Delta\text{RMSD}_{\text{poche}}$ / $\Delta\text{burial}_{\text{FLR}}$ dans le code. |
+| **Design négatif / contre-sélection sélectivité** | **Non implémenté** | Aucune évaluation *in silico* sur ions/ligands compétiteurs (ex. `Zn²⁺` vs `Mg²⁺`/`Ca²⁺` ou `ATP` vs `ADP`). |
 
 ---
 
-## 3. Détail des Modules et Algorithmes
+## 2. Bilan factuel des campagnes exécutées (`42` runs sur disque)
 
-### 3.1 Module 1 — Scaffolding (RFdiffusion All-Atom)
-* **Fichier :** [`optobind_ai/modules/scaffolding.py`](file:///c:/Users/colao/Desktop/Projet%20protéine/optobind_ai/modules/scaffolding.py)
-* **Génération *de novo* :** Crée des squelettes protéiques (70 à 100 résidus) bâtis autour des coordonnées spatiales fixes de la cible.
-* **Gestion des Contigs :** Préserve la syntaxe native de RFdiffusion (virgules pour segments intra-chaîne, `/` pour séparateurs de chaînes ou binders).
-* **Reproductibilité & Multi-Workers :** Transmission explicite de `inference.seed = seed + start_num` à Hydra pour garantir que chaque worker concurrent explore un espace stochastique distinct et déterministe.
+L'indexation de `outputs/` et `Output google colab/optobind_results/outputs/` recense **42 campagnes** :
 
-### 3.2 Module 2 — Séquençage Inverse (LigandMPNN & ProteinMPNN)
-* **Fichier :** [`optobind_ai/modules/sequencing.py`](file:///c:/Users/colao/Desktop/Projet%20protéine/optobind_ai/modules/sequencing.py)
-* **Routage Dynamique (`detect_optimal_mpnn_model`) :**
-  - **LigandMPNN** : S'active automatiquement dès qu'un hétéroatome (métal ou petite molécule) est détecté dans la cible ou le ligand. Utilise le modèle `ligandmpnn_v_32_010_25.pt` et intègre le contexte atomique complet dans un rayon de 8.0 Å.
-  - **ProteinMPNN Vanilla** : Sélectionné si la cible est purement peptidique.
-* **Compatibilité Python 3.10+ / NumPy 1.24+ :** Exécuté via [`optobind_ai/utils/runner.py`](file:///c:/Users/colao/Desktop/Projet%20protéine/optobind_ai/utils/runner.py), qui rétablit automatiquement les alias `np.int`, `np.float`, `collections.abc` et les couches de pooling DGL.
+| Origine | Nombre de runs | Nature |
+| :--- | :---: | :--- |
+| `Dry-Run` (local) | **33** | Simulations rapides sans GPU (validation logique & UI) |
+| `Colab Sync` (`outputs/`) | **6** | Runs réels GPU lancés depuis **OptoBind Studio** et synchronisés auto via ZIP |
+| `Colab GPU` (`Output google colab/`) | **2** | Runs réels GPU exécutés directement depuis le notebook Colab |
+| `Local` (`outputs/run_1795557316`) | **1** | Test local incomplet (4 séquences, 0 validée) |
 
-### 3.3 Pré-filtrage Analytique CPU Universel
-* **Fichier :** [`optobind_ai/modules/biophysics.py`](file:///c:/Users/colao/Desktop/Projet%20protéine/optobind_ai/modules/biophysics.py) (fonction `smart_pre_filter_sequences`)
-* **Filtres actifs :**
-  1. **Liabilities chimiques :** Déamidation spontanée (`NG`, `NS`), isomérisation de l'aspartate (`DG`, `DS`), clivage acide (`DP`), motifs de glycosylation aberrants (`N[^P][ST]`) et homopolymères consécutifs ($\ge 4$ résidus identiques).
-  2. **Règle adaptative des Cystéines :** Analyse le motif cible de référence :
-     - Si le motif impose des Cys (ex: site de zinc $C_2H_2$), leur présence est exigée.
-     - Si la cible est un métal non coordonné par Cys ($Mg^{2+}, Ca^{2+}, His_3$) ou une cible sans métal, aucune Cys n'est imposée arbitrairement, et les Cys additionnelles doivent obligatoirement être paires pour former des ponts disulfures.
-  3. **Risque de précipitation :** Exclusion des protéines présentant un pI neutre (7.1–7.7) combiné à une charge quasi nulle à pH 7.4.
-  4. **Score MPNN & Quota Top-K :** Filtrage des séquences énergétiquement défavorables et quota par squelette pour maximiser la diversité structurale.
+### Résultats des campagnes GPU réelles (données exactes des `report.csv`)
 
-### 3.4 Module 3 — Validation Structurale & Optimisations de Calcul
-* **Fichier :** [`optobind_ai/modules/validation.py`](file:///c:/Users/colao/Desktop/Projet%20protéine/optobind_ai/modules/validation.py)
-* **Session Batch Persistante Chai-1 :** Le modèle reste chargé en VRAM entre les prédictions pour éliminer le surcoût de rechargement des poids (économie de plusieurs minutes par run).
-* **Optimisation I/O (Single-Pass) :**
-  - La structure PDB/CIF est chargée une seule fois en mémoire RAM via `_load_structure()`.
-  - L'objet `Structure` est partagé entre `_compute_sasa()`, `analyze_cysteines()`, `analyze_interface_interactions()` et `analyze_secondary_structure_and_ramachandran()`.
-  - La surface accessible au solvant (SASA résidu) est calculée une seule fois et réutilisée immédiatement par le module d'analyse des cystéines.
-* **Détection de Clashes en $O(N \log N)$ (`cKDTree`) :**
-  - Remplacement de la boucle $O(N^2)$ par un arbre de partitionnement spatial SciPy `cKDTree`.
-  - Analyse stérique instantanée ($< 1\text{ ms}$ au lieu de 50 ms).
-  - Exemptions biophysiques sur les liaisons covalentes disulfures ($1.8 \le d(S\gamma-S\gamma) \le 2.5\text{ \AA}$) et liaisons de coordination métal-ligand ($1.7 \le d \le 2.6\text{ \AA}$).
-* **Accélération Matérielle GPU :**
-  - Activation de TensorFloat-32 (`allow_tf32 = True`, `set_float32_matmul_precision("high")`).
-  - Auto-tuning cuDNN (`benchmark = True`).
-  - Vidage régulier de la mémoire non référencée (`torch.cuda.empty_cache()`) entre les candidats.
+| Run ID | Origine | Config clé | Seqs (Val / Total) | Meilleur pLDDT | pTM / ipTM | RMSD / mRMSD (Å) | Score /100 | `PASS` |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `run_1793324356` | Colab GPU | `n=2`, `T=25`, `A1-4/70-100`, recycles=1 | 14 / 16 | **87.9** *(seq max)* | N/A | 2.83 / N/A | 50.4 | **0** |
+| `run_1793495836` | Colab GPU | `n=2`, `T=25`, `A1-4/70-100`, recycles=3 | 3 / 16 | **78.3** | 0.53 / 0.13 | 3.95 / 2.69 | 43.8 | **0** |
+| `run_1795602518` | Colab Sync | `n=3`, `T=28`, `contigs=auto`, recycles=1 | 6 / 27 | **71.4** | 0.67 / 0.23 | 8.23 / 5.33 | 39.0 | **0** |
+| `run_1795595828` | Colab Sync | `n=2`, test rapide | 1 / 16 | **63.9** | 0.58 / 0.20 | 11.74 / 4.25 | 36.9 | **0** |
+| `run_1795601901` | Colab Sync | `n=2`, test rapide | 3 / 18 | **63.9** | 0.43 / 0.18 | 6.35 / **1.67** | 32.0 | **0** |
+| `run_1795599536` | Colab Sync | `n=3`, test rapide | 8 / 24 | **71.3** | **0.71** / 0.26 | 4.07 / 1.80 | 29.6 | **0** |
+| `run_1795597466` / `7251` | Colab Sync | Tests interrompus avant Chai-1 | 0 / 16 | 0.0 | — | — | 0.0 | **0** |
 
-### 3.5 Module 4 — Post-Traitement, Solubilité & Visualisation
-* **Annotation de solubilité :** Les meilleurs candidats sont automatiquement soumis à l'API **Protein-Sol** (`scaled_sol > 0.45` pour garantir une expression soluble dans *E. coli* BL21).
-* **Rapports biformats :** Export simultané au format CSV et tableur Microsoft Excel natif (`.xlsx`).
-* **Générateur Universel de `CONECT` :** Reconstitution géométrique des liaisons covalentes du fluorophore et des coordinations métalliques ($1.15 \le d \le 1.75\text{ \AA}$).
-* **Visualiseur Mol* :** Rendu 3D interactif avec sidecar intégré.
+> [!WARNING]
+> **Diagnostic clé sur le `0 PASS` des runs GPU réels :**
+> 1. **Sous-échantillonnage extrême :** toutes les campagnes GPU réalisées à ce jour étaient des tests rapides (`n_variants = 2 à 3` squelettes et `num_steps = 25 à 28` pas de diffusion au lieu des `50–200` pas recommandés pour RFdiffusion All-Atom, et `num_trunk_recycles = 1` sur Chai-1). À 25 pas, les squelettes produits sont encore bruités, d'où des RMSD de `3.9–11.7 Å` et `pLDDT ~64–78`.
+> 2. **Seuil strict `pLDDT > 90` combiné à 9 filtres éliminatoires :** aucun candidat n'a encore franchi simultanément `pLDDT > 90`, `RMSD < 2.0 Å` et `mRMSD < 1.5 Å` sur un vrai run GPU *(le "Meilleur pLDDT 98.0" affiché dans le dashboard provient des runs `Dry-Run` simulés)*.
+> 3. **Dérive Git locale vs Colab :** les 10 derniers commits (`e6234d9` → `28df72a`) n'ayant pas été poussés sur `origin/main`, Colab exécute toujours la révision `947a01a` (antérieure aux 27 métaux, à la sélection pharmacophorique et au Mode Biosenseur).
 
 ---
 
-## 4. Bilan de l'Audit de Code et Corrections Apportées (Novembre 2026)
+## 3. Bilan de l'audit technique : 14 anomalies identifiées & résolues (14 Décembre 2026)
 
-Lors de l'audit exhaustif du code source, 9 anomalies logiques et 3 axes majeurs d'optimisation ont été résolus :
+L'intégralité des **14 anomalies et dettes techniques** identifiées lors de l'audit a été corrigée, vérifiée (`28/28` tests `pytest` + dry-run complet + test `1B89`/`6JJU`) et poussée sur `origin/main` :
 
-| Composant | Problème identifié | Correction appliquée | Statut |
-| :--- | :--- | :--- | :--- |
-| `validation.py` | `UnboundLocalError: cmd` non défini dans `_run_chai1`. | Construction explicite de la commande d'inférence avant appel. | **Résolu** |
-| `validation.py` | Écrasement des seuils de validation utilisateur par `DEFAULT_CONFIG`. | Utilisation stricte de `cfg.get(...)` sur tous les paramètres. | **Résolu** |
-| `validation.py` | Non-déterminisme dans le choix du fichier prédictif (`glob` non ordonné). | Sélection déterministe via `sorted(directory.glob(...))[0]`. | **Résolu** |
-| `validation.py` | Faux positifs de clashes stériques sur les ponts disulfures et métaux. | Exemptions géométriques pour $S\gamma-S\gamma$ (1.8–2.5 Å) et métal–$S/N/O$. | **Résolu** |
-| `validation.py` | Calcul du `plddt_pocket` figé sur les résidus arbitraires `[30:51]`. | Calcul dynamique ciblé sur les résidus du motif fonctionnel réel. | **Résolu** |
-| `biophysics.py` | Règle rigide des Cys imposant 2–4 Cys pour tous les métaux ($Mg^{2+}, Ca^{2+}$ bloqués). | Filtre adaptatif inspectant le motif cible d'origine. | **Résolu** |
-| `biophysics.py` | Interactions d'interface bloquées sur les chaînes uniques (`len(chains) <= 1`). | Séparation dynamique atomes protéiques vs hétéroatomes $HETATM$. | **Résolu** |
-| `scaffolding.py` | Omission de la graine `seed` dans la commande Hydra de RFdiffusion. | Injection de `f"inference.seed={seed + start_num}"` par worker. | **Résolu** |
-| `scaffolding.py` | Remplacement destructeur des `/` par des `,` dans les contigs de binders. | Préservation de la syntaxe native des contigs RFdiffusion. | **Résolu** |
-| **I/O & RAM** | Re-parsing PDB 5 fois d'affilée et double calcul de Shrake-Rupley. | Single-pass via `_load_structure()` et partage en mémoire RAM. | **Optimisé** |
-| **Algorithmique** | Calcul de clashes en boucle Python $O(N^2)$ (~50 ms par structure). | Indexation spatiale SciPy `cKDTree` en $O(N \log N)$ ($< 0.5\text{ ms}$). | **Optimisé** |
-| **VRAM & GPU** | Fragmentation mémoire PyTorch lors des batchs Chai-1. | Vidage de cache `empty_cache()` et activation TF32 / cuDNN benchmark. | **Optimisé** |
-
----
-
-## 5. Benchmarks et Validation en Conditions Réelles
-
-### 5.1 Test Direct sur le Site Réel (`inputs/targets/zn2+_site.pdb`)
-Exécuté le 12 Novembre 2026 sur l'environnement de production WSL2 :
-* **Détection de Clashes (`cKDTree`) :** 0 clash, validé sans faux positif en présence de l'ion $\text{Zn}^{2+}$.
-* **Chargement de Structure en Passe Unique :** Structure Biopython initialisée en mémoire en **312 ms**.
-* **Évaluation Biophysique Complète en Mémoire Partagée :**
-  - SASA totale : $862.4\text{ \AA}^2$, $\Delta\text{SASA}$ : $212.2\text{ \AA}^2$, Hydrophobe : $0.0\%$.
-  - Cystéines : 2 Cys détectées, 2 coordonnées au métal, 0 orpheline.
-  - Interactions d'interface : 2 liaisons H détectées (interaction valide avec le site).
-  - Structure secondaire & Ramachandran : 0% outliers.
-  - **Temps total d'exécution des 4 modules biophysiques combinés : 37.72 millisecondes.**
-
-### 5.2 Suite de Tests Unitaires
-* **Commande :** `pytest tests/ -v`
-* **Résultat :** **15/15 tests réussis (100%)** en 1.70 seconde.
-
-### 5.3 Simulation Globale de Bout en Bout
-* **Commande :** `python orchestrator.py --dry-run`
-* **Résultat :** Scaffolding $\rightarrow$ LigandMPNN $\rightarrow$ Smart Pre-Filter CPU (87.5% d'économie GPU) $\rightarrow$ Validation $\rightarrow$ Protein-Sol $\rightarrow$ Rapports CSV et Excel générés avec succès.
+| # | Localisation | Problème identifié | Résolution appliquée | Statut |
+| :-: | :--- | :--- | :--- | :---: |
+| **1** | `git` (`main` vs `origin/main`) | 10 commits locaux non poussés bloquant Colab sur `947a01a`. | Push complet de `main` sur `origin/main`. | **Résolu** |
+| **2** | [inputs/configs/default.yaml](inputs/configs/default.yaml#L8) | Pointait vers `1a1l_metal_site.pdb` (non suivi Git). | Mis à jour vers `inputs/targets/zn2+_1a1l_auto.pdb` (suivi Git). | **Résolu** |
+| **3** | [optobind_ai/modules/pdb_builder.py](optobind_ai/modules/pdb_builder.py) | `MSE` (sélénométhionine dans `1B89`) et autres AA modifiés détectés comme ligands ; typo `" DTT"`. | Ajout de `MODIFIED_AA_TO_CANONICAL` (`MSE → MET`, `SE → SD`), exclusion des polymères `N/CA/C/O` de `ligands_list`, fix `"DTT"` + test unitaire. (`1B89` : `321` résidus, `0` faux ligand.) | **Résolu** |
+| **4** | [optobind_ai/modules/validation.py](optobind_ai/modules/validation.py) | `_write_chai_restraints()` pouvait décaler la chaîne métal en mode Biosenseur ternaire + métal. | Ajout de `_compute_chai_chain_layout()` en miroir exact de `_write_chai_fasta()` (`A..D`) + test unitaire. | **Résolu** |
+| **5** | [optobind_ai/modules/biophysics.py](optobind_ai/modules/biophysics.py) | `analyze_cysteines()` limité à 9 métaux au lieu des 27 de `METAL_ION_SPECS`. | Généralisé à `ALL_METAL_SYMBOLS` / `_resolve_metal_spec()` + test unitaire (`HG`). | **Résolu** |
+| **6** | [orchestrator.py](orchestrator.py), [web/server.py](optobind_ai/web/server.py), [lancer_local.bat](lancer_local.bat) | Chemin personnel `/home/colao/miniconda3/...` codé en dur. | Résolution dynamique via `OPTOBIND_WSL_PYTHON` ou `$HOME/{miniconda3,miniforge3,anaconda3}` et `wslpath`. | **Résolu** |
+| **7** | [envs/environment.yaml](envs/environment.yaml) | Manquaient `starlette`, `uvicorn`, `openpyxl`, `requests`, `gemmi` ; `prody>=2.4.0`. | Passé à `prody>=2.6.0`, `numpy<2.0` et ajout des 5 dépendances Web/Excel/CIF. | **Résolu** |
+| **8** | [build_pdb.py](build_pdb.py) | Parité CLI incomplète pour `ligand_pocket`. | Ajout des options `--max-anchors` (0–12) et `--pocket-radius` (2.5–8.0 Å). | **Résolu** |
+| **9** | [optobind_ai/modules/validation.py](optobind_ai/modules/validation.py) | Duplication ~130 lignes ; `_dry_run_validation` ignorait `cfg` ; `_run_alphafold3` hardcodait `ZN`. | Factorisé dans `_score_and_build_validation_result()`, `_dry_run_validation(cfg=cfg)`, métaux dynamiques dans `_run_alphafold3()`. | **Résolu** |
+| **10** | [optobind_ai/modules/biophysics.py](optobind_ai/modules/biophysics.py) & [reporting.py](optobind_ai/modules/reporting.py) | Classement Protein-Sol divergent de `reporting.py` ; `Liab = 0` hardcodé en console. | Tri Protein-Sol aligné sur `composite_score` ; `print_summary(..., cfg=cfg)` affiche les seuils réels. | **Résolu** |
+| **11** | [optobind_ai/modules/scaffolding.py](optobind_ai/modules/scaffolding.py) | `_collect_scaffolds()` affichait `(dry-run)` même sur GPU réel. | Libellé corrigé en `"[1/3] Collecte scaffolds"`. | **Résolu** |
+| **12** | `optobind_ai/web/static/vendor/3Dmol-min.js` | Asset obsolète de 514 Ko depuis Mol\* v5.13.1. | Supprimé du dépôt (`git rm`). | **Résolu** |
+| **13** | `weights/v_48_020.pt` | Doublon SHA256 exact de `ProteinMPNN_v_48_020.pt` (6.7 Mo). | Supprimé du disque local. | **Résolu** |
+| **14** | Racine & `inputs/targets/` | Dossier parasite `C:`, `test2.py` (0 o), `inputs/targets/0 70-120.pdb`. | Supprimés du poste local. | **Résolu** |
 
 ---
 
-## 6. Inventaire des Fichiers du Dépôt
+## 4. Feuille de route technique priorisée (*Roadmap*)
 
-| Emplacement | Rôle principal |
-| :--- | :--- |
-| [`orchestrator.py`](file:///c:/Users/colao/Desktop/Projet%20protéine/orchestrator.py) | Point d'entrée principal orchestrant les modules 1 à 4. |
-| [`optobind_ai/modules/scaffolding.py`](file:///c:/Users/colao/Desktop/Projet%20protéine/optobind_ai/modules/scaffolding.py) | Interface et exécution de RFdiffusion All-Atom. |
-| [`optobind_ai/modules/sequencing.py`](file:///c:/Users/colao/Desktop/Projet%20protéine/optobind_ai/modules/sequencing.py) | Moteur de séquençage LigandMPNN & ProteinMPNN. |
-| [`optobind_ai/modules/biophysics.py`](file:///c:/Users/colao/Desktop/Projet%20protéine/optobind_ai/modules/biophysics.py) | Pré-filtres CPU, propriétés physico-chimiques, solubilité Protein-Sol. |
-| [`optobind_ai/modules/validation.py`](file:///c:/Users/colao/Desktop/Projet%20protéine/optobind_ai/modules/validation.py) | Session batch Chai-1, métriques structurales, cKDTree, SASA single-pass. |
-| [`optobind_ai/modules/reporting.py`](file:///c:/Users/colao/Desktop/Projet%20protéine/optobind_ai/modules/reporting.py) | Génération des rapports tabulaires CSV et Excel (.xlsx). |
-| [`optobind_ai/utils/config.py`](file:///c:/Users/colao/Desktop/Projet%20protéine/optobind_ai/utils/config.py) | Validation et fusion hiérarchique de la configuration YAML. |
-| [`optobind_ai/utils/runner.py`](file:///c:/Users/colao/Desktop/Projet%20protéine/optobind_ai/utils/runner.py) | Lanceur universel avec rétrocompatibilité NumPy/DGL/collections. |
-| [`optobind_ai/modules/pdb_builder.py`](file:///c:/Users/colao/Desktop/Projet%20protéine/optobind_ai/modules/pdb_builder.py) | Constructeur 100% automatisé de cibles PDB (RCSB, AlphaFold DB, PubChem, synthèse contigs 3D). |
-| [`optobind_ai/colab_worker.py`](file:///c:/Users/colao/Desktop/Projet%20protéine/optobind_ai/colab_worker.py) | Démon Worker HTTP GPU distant pour exécution Google Colab pilotée depuis l'interface Web. |
-| [`optobind_ai/web/server.py`](file:///c:/Users/colao/Desktop/Projet%20protéine/optobind_ai/web/server.py) | Serveur ASGI Starlette/Uvicorn pour l'application Web **OptoBind Studio**. |
-| [`web_server.py`](file:///c:/Users/colao/Desktop/Projet%20protéine/web_server.py) / [`lancer_interface_web.bat`](file:///c:/Users/colao/Desktop/Projet%20protéine/lancer_interface_web.bat) | Lanceurs directs de l'interface Web locale (`http://127.0.0.1:8080`). |
-| [`build_pdb.py`](file:///c:/Users/colao/Desktop/Projet%20protéine/build_pdb.py) | Interface CLI pour l'inspection et la génération automatisée de fichiers PDB cibles. |
-| [`tests/test_pipeline.py`](file:///c:/Users/colao/Desktop/Projet%20protéine/tests/test_pipeline.py) | Suite de 18 tests unitaires automatisés (100% PASS). |
-| [`inputs/targets/zn2+_1a1l_auto.pdb`](file:///c:/Users/colao/Desktop/Projet%20protéine/inputs/targets/zn2+_1a1l_auto.pdb) | Cible tétraédrique Zn²⁺ (1A1L) + DFHBI-1T générée automatiquement avec contigs multi-boucles. |
-| [`inputs/configs/default.yaml`](file:///c:/Users/colao/Desktop/Projet%20protéine/inputs/configs/default.yaml) | Configuration d'expérience modifiable par l'utilisateur (`contigs: "auto"`). |
-| [`OptoBind_AI_Colab.ipynb`](file:///c:/Users/colao/Desktop/Projet%20protéine/OptoBind_AI_Colab.ipynb) | Notebook cloud GPU Nvidia avec cellule de connexion directe à l'interface Web (Étape 4A). |
+### P0 — Immédiat (Prochaine étape scientifique)
+1. **Lancer la première campagne GPU de production** sur Colab L4/A100 (`num_steps: 100–200`, `n_variants: 10–20`, `num_trunk_recycles: 3`) sur `zn2+_1a1l_auto.pdb` (Zn²⁺ + DFHBI-1T) et sur une poche ligand biosenseur (`6JJU` `ACP` + DFHBI-1T) afin d'obtenir les premiers candidats **`PASS OK` réels**.
 
----
-
-## 7. Feuille de Route et Statut d'Avancement
-
-1. **Générateur Automatique de PDB & Synthétiseur de Boucles (`pdb_builder.py`) :** **[COMPLÉTÉ]**
-   * Extraction automatisée depuis RCSB PDB ou AlphaFold DB, positionnement sans clash de ligands/fluorophores (SDF ou PubChem 3D), calcul exact des écarts $C\alpha-C\alpha$ et synthèse automatique des contigs multi-boucles.
-2. **Interface Web Professionnelle & Pont Google Colab (`OptoBind Studio`) :** **[COMPLÉTÉ]**
-   * Application Web complète (`http://127.0.0.1:8080`) avec visualiseur WebGL 3Dmol.js local, télémétrie temps réel, connexion tunnel HTTPS vers Google Colab GPU et synchronisation automatique des archives de résultats.
-3. **Export pour Commande de Gènes Synthétiques (ADN) :** **[COMPLÉTÉ]**
-   * Rétro-traduction optimisée CAI (*E. coli* BL21 / *Homo sapiens*), élimination des sites BsaI/BbsI/EcoRI/NdeI/XhoI et ajout optionnel His6-TEV.
-4. **Score de Couplage Allostérique in silico (Apo vs Holo) :** **[PROCHAINE ÉTAPE]**
-   * Évaluation double état sous Chai-1 (avec et sans ion cible) pour quantifier le ratio dynamique ON/OFF avant synthèse humide.
+### P1 — Capacités scientifiques de nouvelle génération (Biosenseurs ON/OFF haute affinité)
+2. **Validation différentielle Apo vs Holo sous Chai-1** : replier les Top-K candidats **avec** et **sans** cible (ion ou ligand) afin de mesurer le **couplage allostérique** ($\Delta\text{burial}_{\text{FLR}}$, $\Delta\text{RMSD}_{\text{poche}}$, $\Delta\text{pLDDT}_{\text{poche}}$) et quantifier le contraste ON/OFF avant synthèse ADN.
+3. **Contre-sélection de sélectivité (*Negative Design*)** : évaluer les champions face à des compétiteurs physiologiques (ex. `Mg²⁺` / `Ca²⁺` pour un capteur `Zn²⁺` ; `ADP`/`AMP` pour un capteur `ATP`) via Chai-1 (`ipTM`, `PAE`, coordination).
+4. **Relaxation énergétique rapide / scoring affinité** (OpenMM / Vina ou Boltz-2 co-folding optionnel) pour affiner les chaînes latérales des poches ligands avant commande Twist / IDT.
