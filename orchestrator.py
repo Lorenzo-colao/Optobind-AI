@@ -89,7 +89,7 @@ from optobind_ai.utils.logger     import setup_logger
 from optobind_ai.utils.io_helpers import ensure_output_dirs, copy_inputs_snapshot
 from optobind_ai.modules.scaffolding   import run_rfdiffusion, _build_contigs
 from optobind_ai.modules.sequencing    import run_proteinmpnn
-from optobind_ai.modules.validation    import run_alphafold
+from optobind_ai.modules.validation    import run_alphafold, run_differential_allostery_validation
 from optobind_ai.modules.reporting     import build_report, print_summary
 from optobind_ai.modules.biophysics    import smart_pre_filter_sequences
 
@@ -284,6 +284,22 @@ def main() -> int:
             logger      = logger,
         )
         logger.info("└─ Validation terminée en %.1fs.", time.time() - t0)
+
+        # ── MODULE 3bis : Validation Différentielle Apo/Holo (ON/OFF) & Sélectivité ──
+        if validation_results and cfg.get("allostery", {}).get("enabled", True):
+            logger.info("")
+            logger.info("┌─ MODULE 3bis : Allostérie ON/OFF (Apo/Holo) & Sélectivité ──")
+            t_allo = time.time()
+            run_differential_allostery_validation(
+                validation_results = validation_results,
+                ligand_file        = ligand_path,
+                target_pdb         = target_path,
+                output_dir         = out_dirs["pdbs"],
+                dry_run            = args.dry_run,
+                cfg                = cfg,
+                logger             = logger,
+            )
+            logger.info("└─ Validation allostérique terminée en %.1fs.", time.time() - t_allo)
 
         # ── Annotation de solubilité (API Protein-Sol sur le Top 3) ───────────
         if validation_results:

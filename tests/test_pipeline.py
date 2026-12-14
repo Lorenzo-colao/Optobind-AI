@@ -887,6 +887,104 @@ class TestPdbBuilderAndOptimizations:
         assert res["metal_coord"] == [1]
         assert res["n_unpaired"] == 0
 
+    def test_differential_allostery_competitor_and_fastas(self, tmp_path):
+        """Vérifie la résolution auto des compétiteurs, les FASTA Apo/OffTarget et le score ON/OFF."""
+        from optobind_ai.modules.validation import (
+            resolve_competitor_spec,
+            _write_apo_chai_fasta,
+            _write_competitor_chai_fasta,
+            compute_allosteric_switch_score,
+        )
+
+        pdb_zn = tmp_path / "zn_bio.pdb"
+        pdb_zn.write_text(
+            "REMARK   OptoBind-AI Automated Target PDB Builder (mode=metal_site, source=1A1L)\n"
+            "REMARK   OPTOBIND BIOSENSOR: true\n"
+            "ATOM      1  SG  CYS A   1       1.800   0.000   0.000  1.00 20.00           S\n"
+            "HETATM    2  ZN   ZN A 100       4.000   0.000   0.000  1.00 20.00          ZN\n"
+            "END\n",
+            encoding="utf-8",
+        )
+        comp_zn = resolve_competitor_spec("auto", pdb_zn)
+        assert comp_zn is not None and comp_zn["element"] == "MG" and comp_zn["smiles"] == "[Mg+2]"
+
+        comp_custom = resolve_competitor_spec("CA", pdb_zn)
+        assert comp_custom is not None and comp_custom["element"] == "CA"
+        assert resolve_competitor_spec("none", pdb_zn) is None
+
+        # FASTA Apo : retire Zn2+ mais garde le fluorophore rapporteur
+        apo_fa = tmp_path / "apo.fasta"
+        has_rep = _write_apo_chai_fasta(apo_fa, "MKEEEEEE", "CCO", target_pdb=pdb_zn)
+        apo_txt = apo_fa.read_text(encoding="utf-8")
+        assert has_rep is True
+        assert ">ligand|name=fluorophore_reporter\nCCO" in apo_txt
+        assert "[Zn+2]" not in apo_txt
+
+        # FASTA Compétiteur : remplace Zn2+ par Mg2+ et conserve le fluorophore
+        comp_fa = tmp_path / "comp.fasta"
+        _write_competitor_chai_fasta(comp_fa, "MKEEEEEE", "CCO", pdb_zn, comp_zn)
+        comp_txt = comp_fa.read_text(encoding="utf-8")
+        assert ">ligand|name=fluorophore_reporter\nCCO" in comp_txt
+        assert "[Mg+2]" in comp_txt and "[Zn+2]" not in comp_txt
+
+        # Score Switch ON/OFF : fort contraste > faible contraste
+        s_high = compute_allosteric_switch_score(
+            delta_burial_pct=35.0, delta_iptm_on_off=0.40,
+            holo_apo_pocket_rmsd=2.2, selectivity_margin=0.35, apo_plddt=85.0,
+        )
+        s_low = compute_allosteric_switch_score(
+            delta_burial_pct=0.0, delta_iptm_on_off=-0.05,
+            holo_apo_pocket_rmsd=0.1, selectivity_margin=-0.10, apo_plddt=85.0,
+        )
+        assert s_high >= 90.0 and s_low <= 5.0
+
+    def test_differential_allostery_dry_run_and_report_export(self, tmp_path):
+        """Vérifie run_differential_allostery_validation en dry_run et l'export des 55 colonnes CSV."""
+        import csv
+        import logging
+        from optobind_ai.modules.validation import run_differential_allostery_validation
+        from optobind_ai.modules.reporting import build_report
+        from optobind_ai.utils.config import DEFAULT_CONFIG
+        from optobind_ai.utils.io_helpers import Scaffold, DesignedSequence, ValidationResult
+
+        logger = logging.getLogger("test_allo")
+        tgt = Path("inputs/targets/zn2+_1a1l_auto.pdb")
+        lig = Path("inputs/ligands/DFHBI-1T.sdf")
+        scaf = Scaffold(index=0, pdb_path=tmp_path / "scaf.pdb", run_id="r1", n_residues=80)
+        seq = DesignedSequence(index=1, scaffold=scaf, sequence="A" * 80, fasta_path=tmp_path / "s1.fasta")
+        vr = ValidationResult(
+            sequence=seq, pdb_path=tmp_path / "pred.pdb",
+            plddt_mean=94.0, plddt_pocket=93.0, rmsd=1.2, motif_rmsd=0.8,
+            iptm=0.82, ptm=0.88, ligand_burial_pct=82.0, delta_sasa=650.0,
+            hbond_density=0.35, hydrophobic_sasa_pct=15.0, coil_pct=25.0,
+            ramachandran_outliers_pct=0.0, passed=True,
+        )
+        vr.compute_composite_score()
+
+        run_differential_allostery_validation(
+            validation_results=[vr],
+            ligand_file=lig,
+            target_pdb=tgt,
+            output_dir=tmp_path / "pdbs",
+            dry_run=True,
+            cfg=DEFAULT_CONFIG,
+            logger=logger,
+        )
+        assert vr.apo_plddt is not None
+        assert vr.delta_burial_pct is not None
+        assert vr.offtarget_name == "Mg2+"
+        assert vr.selectivity_margin is not None
+        assert vr.allosteric_switch_score is not None and 0.0 <= vr.allosteric_switch_score <= 100.0
+
+        rep_csv = build_report([scaf], [seq], [vr], tmp_path / "report.csv", "r1", DEFAULT_CONFIG, logger)
+        with rep_csv.open("r", encoding="utf-8-sig") as fh:
+            rows = list(csv.DictReader(fh))
+        assert len(rows) == 1
+        assert rows[0]["offtarget_name"] == "Mg2+"
+        assert rows[0]["allosteric_switch_score"] != "N/A"
+        assert rows[0]["delta_burial_pct"] != "N/A"
+
+
 
 
 

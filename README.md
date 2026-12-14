@@ -1,6 +1,6 @@
 # OptoBind-AI — Plateforme de Design Protéique *De Novo* & Biosenseurs Optiques
 
-> **Statut :** v0.2.1 (Pipeline GPU bout-en-bout opérationnel, OptoBind Studio + Mol\* v5.13.1, Pont Colab GPU, `28/28` tests unitaires PASS, audit P0/P1 résolu et synchronisé sur `origin/main`)  
+> **Statut :** v0.3.0 (Pipeline GPU bout-en-bout + **Module 3bis Allostérie ON/OFF & Sélectivité**, OptoBind Studio + Mol\* v5.13.1, Pont Colab GPU, `30/30` tests unitaires PASS)  
 > **Branche active :** `main`
 
 **OptoBind-AI** est une plateforme modulaire d'ingénierie protéique *de novo* conçue pour générer, séquencer, pré-filtrer, replier et valider *in silico* des mini-protéines liantes (**sites métalliques** sur 27 ions, **poches de petites molécules**, **binders protéine-protéine**) ainsi que des **biosenseurs optiques allostériques ON/OFF** couplés à un fluorophore (ex. **DFHBI-1T**).
@@ -146,7 +146,7 @@ python orchestrator.py \
 ```bash
 # Sous WSL2 / Linux (environnement optobind-ai)
 pytest tests/ -v
-# Résultat vérifié : 28 passed in ~5.7s
+# Résultat vérifié : 30 passed in ~3.9s
 ```
 
 ---

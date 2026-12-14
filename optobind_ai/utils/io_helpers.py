@@ -94,6 +94,16 @@ class ValidationResult:
     metal_coord_details      : str   = ""           # Détail des liaisons métal (ex: CYS14:SG(2.25Å))
     n_liabilities            : int   = 0            # Nombre de motifs de vulnérabilité de séquence (NG, DG, DP...)
     liabilities_details      : str   = ""           # Détail des vulnérabilités de séquence
+    apo_plddt                : float | None = None  # pLDDT moyen état OFF (Apo, sans cible)
+    apo_iptm                 : float | None = None  # ipTM état OFF (affinité résiduelle fluorophore sans cible)
+    apo_ligand_burial_pct    : float | None = None  # % enfouissement fluorophore à l'état OFF (Apo)
+    holo_apo_pocket_rmsd     : float | None = None  # Amplitude allostérique RMSD Cα poche Holo <-> Apo (Å)
+    delta_burial_pct         : float | None = None  # Contraste fermeture poche : burial(Holo) - burial(Apo) (%)
+    delta_iptm_on_off        : float | None = None  # Contraste ON/OFF : ipTM(Holo) - ipTM(Apo)
+    offtarget_name           : str   = ""           # Compétiteur / leurre testé (ex: Mg2+, Ca2+, SMILES)
+    offtarget_iptm           : float | None = None  # ipTM sur le compétiteur (doit être << ipTM Holo)
+    selectivity_margin       : float | None = None  # Marge de sélectivité : ipTM(Holo) - ipTM(OffTarget)
+    allosteric_switch_score  : float | None = None  # Score synthétique ON/OFF & sélectivité (0–100)
     composite_score          : float = 0.0          # Score global multi-critères sur 100
     passed               : bool  = False
     metadata             : dict  = field(default_factory=dict)

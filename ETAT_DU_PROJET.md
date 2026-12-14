@@ -3,7 +3,7 @@
 > **Audit complet basé sur le code source, l'historique Git et les sorties réelles sur disque.**  
 > **Date de mise à jour :** 14 Décembre 2026  
 > **Branche :** `main` *(synchronisée avec `origin/main` ; branche archive `backup/working-pipeline-v1.0 @ 0f662e7`)*  
-> **Suite de tests unitaires :** **`28 / 28` PASS** (`pytest tests/ -v` exécuté sous WSL2 `optobind-ai` en `5.66 s`)
+> **Suite de tests unitaires :** **`30 / 30` PASS** (`pytest tests/ -v` exécuté sous WSL2 `optobind-ai` en `3.93 s`)
 
 Pour l'architecture détaillée des modules, les diagrammes de flux inter-modèles (*Data Lineage*) et les API REST, consulter **[ARCHITECTURE.md](ARCHITECTURE.md)**. Pour les formules exactes et seuils des métriques, consulter **[GUIDE_METRIQUES_VALIDATION.md](GUIDE_METRIQUES_VALIDATION.md)**.
 
@@ -27,8 +27,7 @@ Pour l'architecture détaillée des modules, les diagrammes de flux inter-modèl
 | **Module 4 : Reporting CSV/XLSX & Export ADN CAI** (`reporting.py`, `biophysics.py`) | **Opérationnel** | 45 colonnes CSV + `.xlsx` générés à chaque run ; test `test_codon_optimization_restriction_free` PASS ; UI intégrée. |
 | **Interface Web OptoBind Studio + Mol\* v5.13.1** (`web/server.py`, `static/`) | **Opérationnel** | 18 endpoints REST actifs, Mol\* v5.13.1 WebGL2 local (0 erreur console/HTTP), 42 runs indexés, thème clair/sombre. |
 | **Pont Google Colab GPU** (`colab_worker.py` + `OptoBind_AI_Colab.ipynb` Étape 4A) | **Opérationnel (prouvé)** | 6 campagnes synchronisées automatiquement via tunnel Cloudflare (`Colab Sync` dans `outputs/`). |
-| **Évaluation différentielle Apo vs Holo (ON/OFF allostérique)** | **Non implémenté** | Aucun double repliement Apo (sans cible) vs Holo (avec cible) ni métrique $\Delta\text{RMSD}_{\text{poche}}$ / $\Delta\text{burial}_{\text{FLR}}$ dans le code. |
-| **Design négatif / contre-sélection sélectivité** | **Non implémenté** | Aucune évaluation *in silico* sur ions/ligands compétiteurs (ex. `Zn²⁺` vs `Mg²⁺`/`Ca²⁺` ou `ATP` vs `ADP`). |
+| **Évaluation différentielle Apo vs Holo (ON/OFF allostérique) & Contre-sélection** | **Opérationnel (Module 3bis)** | Session batch VRAM Chai-1 unique sur Top-K (`run_differential_allostery_validation`), résolution auto du compétiteur physiologique (`Zn²⁺→Mg²⁺`, `Ca²⁺→Mg²⁺`, etc.), 10 colonnes CSV/Excel, jauge UI OptoBind Studio, `2` tests unitaires PASS. |
 
 ---
 

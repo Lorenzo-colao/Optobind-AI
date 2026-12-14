@@ -191,6 +191,10 @@
     if (vl.plddt_threshold !== undefined) $("cfg-plddt-thresh").value = vl.plddt_threshold;
     if (vl.rmsd_threshold !== undefined) $("cfg-rmsd-thresh").value = vl.rmsd_threshold;
     if (vl.motif_rmsd_threshold !== undefined) $("cfg-mrmsd-thresh").value = vl.motif_rmsd_threshold;
+
+    const allo = cfg.allostery || {};
+    if (allo.enabled !== undefined) $("cfg-allostery-enabled").checked = Boolean(allo.enabled);
+    if (allo.competitor !== undefined) $("cfg-allostery-competitor").value = allo.competitor;
   }
 
   function collectFormConfig() {
@@ -242,6 +246,11 @@
       plddt_threshold: parseFloat($("cfg-plddt-thresh").value) || 85.0,
       rmsd_threshold: parseFloat($("cfg-rmsd-thresh").value) || 2.0,
       motif_rmsd_threshold: parseFloat($("cfg-mrmsd-thresh").value) || 1.5,
+    };
+    base.allostery = {
+      ...(base.allostery || {}),
+      enabled: Boolean($("cfg-allostery-enabled").checked),
+      competitor: $("cfg-allostery-competitor").value.trim() || "auto",
     };
     return base;
   }

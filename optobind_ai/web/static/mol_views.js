@@ -1199,6 +1199,10 @@
       if (sol >= 0) {
         gaugesHtml.push(buildGaugeRow("Solubilité (Protein-Sol)", sol.toFixed(1), "%", sol, sol >= 60 ? "pass" : sol >= 45 ? "warn" : "fail", "cible ≥ 60%", 60));
       }
+      const swScore = parseNum(variant.allosteric_switch_score);
+      if (swScore >= 0) {
+        gaugesHtml.push(buildGaugeRow("Switch ON/OFF & Sélectivité", swScore.toFixed(1), " /100", swScore, swScore >= 60 ? "pass" : swScore >= 35 ? "warn" : "fail", "cible ≥ 60", 60));
+      }
 
       $("insp-gauges-list").innerHTML = gaugesHtml.length
         ? gaugesHtml.join("")
@@ -1234,6 +1238,13 @@
         ["Cystéines libres", variant.n_unpaired_cys && variant.n_unpaired_cys !== "N/A" ? `${variant.n_unpaired_cys} (${variant.unpaired_cys_details || "-"})` : "—"],
         ["Liabilities", variant.n_liabilities && variant.n_liabilities !== "N/A" ? `${variant.n_liabilities} (${variant.liabilities_details || "-"})` : "—"],
       ];
+      if (variant.allosteric_switch_score && variant.allosteric_switch_score !== "N/A") {
+        specs.push(
+          ["Contraste ON/OFF (ΔBurial · ΔipTM)", `${variant.delta_burial_pct || "—"} · ${variant.delta_iptm_on_off || "—"}`],
+          ["Amplitude poche Holo↔Apo", variant.holo_apo_pocket_rmsd && variant.holo_apo_pocket_rmsd !== "N/A" ? `${variant.holo_apo_pocket_rmsd} Å (Apo pLDDT ${variant.apo_plddt || "—"})` : "—"],
+          [`Sélectivité (vs ${variant.offtarget_name && variant.offtarget_name !== "N/A" ? variant.offtarget_name : "leurre"})`, variant.selectivity_margin && variant.selectivity_margin !== "N/A" ? `ΔipTM ${variant.selectivity_margin} (off ${variant.offtarget_iptm || "—"})` : "—"],
+        );
+      }
 
       $("insp-spec-grid").innerHTML = specs
         .map(([dt, dd]) => `<div class="spec-item"><dt>${escapeHtml(dt)}</dt><dd class="mono">${escapeHtml(dd)}</dd></div>`)

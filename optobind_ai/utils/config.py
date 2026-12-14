@@ -81,6 +81,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "min_hbond_density"             : 0.15,  # Densité min de liaisons H (H-bonds / 100 Å² de ΔSASA)
         "max_liabilities"               : 1,     # Nombre max de pièges chimiques tolérés (NG, DG, DP...)
     },
+    "allostery": {
+        "enabled"          : True,   # Validation différentielle Apo vs Holo (ON/OFF) & sélectivité
+        "top_k"            : 3,      # Nombre de meilleurs candidats évalués en session batch GPU unique
+        "check_apo"        : True,   # État OFF : replier sans la cible (vérifier fermeture dépendante de la cible)
+        "check_competitor" : True,   # Contre-sélection : replier avec un compétiteur physiologique / leurre
+        "competitor"       : "auto", # "auto" (ex: Zn2+->Mg2+, Ca2+->Mg2+), symbole métal ("MG","CA"), SMILES ou .sdf
+    },
 }
 
 

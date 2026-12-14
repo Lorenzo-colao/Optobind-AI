@@ -99,3 +99,13 @@ validation:
   max_ramachandran_outliers_pct: 2.0 # % max de résidus hors zones autorisées du diagramme de Ramachandran
   min_hbond_density       : 0.15   # Densité minimale de liaisons H (H-bonds / 100 Å² de surface enfouie ΔSASA)
   max_liabilities         : 1      # Tolérance pièges chimiques de séquence (1 = 1 motif mineur DG/DP toléré)
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Validation Différentielle Allostérique (Apo vs Holo ON/OFF & Sélectivité)
+# ─────────────────────────────────────────────────────────────────────────────
+allostery:
+  enabled          : true          # Active le double repliement ON/OFF + contre-sélection sur le Top-K
+  top_k            : 3             # Nombre max de meilleurs candidats évalués en batch GPU unique
+  check_apo        : true          # Repliement état OFF (sans cible) pour quantifier le contraste ON/OFF
+  check_competitor : true          # Contre-sélection sur compétiteur (ex: Mg2+ pour Zn2+/Ca2+)
+  competitor       : "auto"        # "auto" | symbole métal ("MG","CA","ZN") | SMILES | chemin .sdf

@@ -1897,3 +1897,485 @@ def _dry_run_validation(
         max_liabilities=vcfg.get("max_liabilities", val_def["max_liabilities"]),
     )
     return result
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Validation Différentielle Allostérique (Apo vs Holo ON/OFF & Sélectivité)
+# ──────────────────────────────────────────────────────────────────────────────
+
+# Compétiteurs physiologiques majeurs par ion cible (série d'Irving–Williams & abondance cellulaire)
+_PHYSIOLOGICAL_METAL_COMPETITORS: dict[str, str] = {
+    "ZN": "MG",
+    "CA": "MG",
+    "MG": "CA",
+    "FE": "ZN", "FE2": "ZN", "FE3": "ZN",
+    "CU": "ZN", "CU1": "ZN",
+    "MN": "MG",
+    "NI": "ZN",
+    "CO": "ZN",
+    "CD": "ZN",
+    "NA": "K",
+    "K":  "NA",
+    "SR": "CA",
+    "BA": "CA",
+    "LA": "CA", "GD": "CA", "EU": "CA", "TB": "CA",
+    "HG": "ZN", "PB": "ZN", "PT": "ZN", "AU": "ZN",
+    "MO": "MG", "V": "MG", "W": "MG",
+}
+
+
+def resolve_competitor_spec(
+    competitor_cfg: str | None,
+    target_pdb: Path | str | None,
+    logger: logging.Logger | None = None,
+) -> dict[str, str] | None:
+    """
+    Résout le compétiteur (leurre / off-target) à évaluer pour la contre-sélection :
+      - ``"auto"`` : choisit automatiquement l'interférent physiologique majeur si un ion
+        métallique est détecté (ex: ``Zn2+ -> Mg2+``, ``Ca2+ -> Mg2+``, ``Mg2+ -> Ca2+``).
+      - Symbole métallique explicite (ex: ``"MG"``, ``"CA"``, ``"ZN"``).
+      - Chemin ``.sdf`` local (converti en SMILES via RDKit).
+      - Chaîne SMILES directe (ex: ``"Nc1ncnc2c1ncn2..."`` pour ADP face à ATP).
+      - ``"none"`` / vide : désactive la contre-sélection.
+    """
+    raw = str(competitor_cfg or "auto").strip()
+    if not raw or raw.lower() in ("none", "off", "false", "0"):
+        return None
+
+    if raw.lower() == "auto":
+        metals = detect_target_metals(target_pdb)
+        if not metals:
+            return None
+        primary_sym = metals[0]["element"].upper()
+        comp_sym = _PHYSIOLOGICAL_METAL_COMPETITORS.get(primary_sym, "MG")
+        if comp_sym == primary_sym:
+            comp_sym = "CA" if primary_sym != "CA" else "MG"
+        spec = METAL_ION_SPECS[comp_sym]
+        return {"kind": "metal", "name": spec["label"], "smiles": spec["smiles"], "element": spec["element"]}
+
+    # Symbole métallique explicite (ex: "MG", "Ca2+", "CA")
+    norm_sym = raw.upper().replace("2+", "").replace("3+", "").replace("+", "").strip()
+    if norm_sym in METAL_ION_SPECS:
+        spec = METAL_ION_SPECS[norm_sym]
+        return {"kind": "metal", "name": spec["label"], "smiles": spec["smiles"], "element": spec["element"]}
+
+    # Fichier SDF local
+    cand_path = Path(raw)
+    if cand_path.is_file() and cand_path.suffix.lower() == ".sdf":
+        smi = _sdf_to_smiles(cand_path, logger or logging.getLogger("optobind"))
+        return {"kind": "ligand", "name": cand_path.stem[:18], "smiles": smi, "element": ""}
+
+    # Chaîne SMILES directe
+    label = raw[:18] + ("…" if len(raw) > 18 else "")
+    return {"kind": "ligand", "name": f"SMILES:{label}", "smiles": raw, "element": ""}
+
+
+def _write_apo_chai_fasta(
+    fasta_path: Path,
+    protein_seq: str,
+    ligand_smiles: str,
+    target_pdb: Path | str | None = None,
+) -> bool:
+    """
+    Écrit le FASTA Chai-1 de l'état **OFF (Apo)** : retire la cible (métal, ligand cible
+    ou protéine cible) tout en conservant le fluorophore rapporteur en mode Biosenseur,
+    afin de mesurer si le fluorophore reste bien éteint/non-enfoui sans la cible.
+
+    Returns ``True`` si un fluorophore rapporteur est présent dans le FASTA Apo.
+    """
+    from optobind_ai.modules.pdb_builder import extract_biosensor_metadata
+
+    meta = extract_biosensor_metadata(target_pdb) if target_pdb is not None else {}
+    mode = meta.get("mode")
+    is_biosensor = meta.get("biosensor")
+    reporter_sdf = meta.get("reporter_sdf")
+
+    lines = [f">protein|name=designed_protein\n{protein_seq}\n"]
+    has_reporter = False
+
+    if is_biosensor is True:
+        rep_smi = (
+            _sdf_to_smiles(reporter_sdf, logging.getLogger("optobind"))
+            if (reporter_sdf and reporter_sdf.is_file())
+            else ligand_smiles
+        )
+        if rep_smi:
+            lines.append(f">ligand|name=fluorophore_reporter\n{rep_smi}\n")
+            has_reporter = True
+    elif mode != "protein_binder" and mode != "ligand_pocket" and is_biosensor is not False and ligand_smiles:
+        # Compatibilité ascendante avec les sites métal+DFHBI sans REMARK OPTOBIND BIOSENSOR explicite
+        if detect_target_metals(target_pdb):
+            lines.append(f">ligand|name=fluorophore_reporter\n{ligand_smiles}\n")
+            has_reporter = True
+
+    fasta_path.write_text("".join(lines), encoding="utf-8")
+    return has_reporter
+
+
+def _write_competitor_chai_fasta(
+    fasta_path: Path,
+    protein_seq: str,
+    ligand_smiles: str,
+    target_pdb: Path | str | None,
+    competitor_spec: dict[str, str],
+) -> None:
+    """
+    Écrit le FASTA Chai-1 de **contre-sélection (Off-Target)** : remplace la cible
+    par le compétiteur physiologique ou leurre (sans contrainte de coordination, pour
+    mesurer l'affinité spontanée non-désirée).
+    """
+    from optobind_ai.modules.pdb_builder import extract_biosensor_metadata
+
+    meta = extract_biosensor_metadata(target_pdb) if target_pdb is not None else {}
+    mode = meta.get("mode")
+    is_biosensor = meta.get("biosensor")
+    reporter_sdf = meta.get("reporter_sdf")
+
+    lines = [f">protein|name=designed_protein\n{protein_seq}\n"]
+
+    # En mode Biosenseur, garder le fluorophore rapporteur pour tester l'activation parasite
+    include_reporter = (is_biosensor is True) or (
+        is_biosensor is not False and mode not in ("ligand_pocket", "protein_binder") and bool(detect_target_metals(target_pdb))
+    )
+    if include_reporter:
+        rep_smi = (
+            _sdf_to_smiles(reporter_sdf, logging.getLogger("optobind"))
+            if (reporter_sdf and reporter_sdf.is_file())
+            else ligand_smiles
+        )
+        if rep_smi:
+            lines.append(f">ligand|name=fluorophore_reporter\n{rep_smi}\n")
+
+    comp_label = competitor_spec["name"].replace(" ", "_").replace("|", "_")
+    lines.append(f">ligand|name=competitor_{comp_label}\n{competitor_spec['smiles']}\n")
+    fasta_path.write_text("".join(lines), encoding="utf-8")
+
+
+def compute_allosteric_switch_score(
+    delta_burial_pct: float | None = None,
+    delta_iptm_on_off: float | None = None,
+    holo_apo_pocket_rmsd: float | None = None,
+    selectivity_margin: float | None = None,
+    apo_plddt: float | None = None,
+) -> float:
+    """
+    Calcule le score calibré **Allosteric Switch & Selectivity (0–100)** :
+      - Contraste de fermeture de poche (ΔBurial = Holo - Apo)
+      - Contraste d'affinité ON/OFF (ΔipTM = Holo - Apo)
+      - Amplitude du réarrangement conformationnel de la poche (RMSD Holo ↔ Apo)
+      - Marge de sélectivité contre le compétiteur (ipTM_Holo - ipTM_OffTarget)
+    """
+    def _cl(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
+        return max(lo, min(hi, v))
+
+    total_w = 0.0
+    acc = 0.0
+
+    if delta_burial_pct is not None:
+        acc += 30.0 * _cl(delta_burial_pct / 30.0)
+        total_w += 30.0
+    if delta_iptm_on_off is not None:
+        acc += 30.0 * _cl(delta_iptm_on_off / 0.35)
+        total_w += 30.0
+    if holo_apo_pocket_rmsd is not None:
+        # Réarrangement idéal ~1.0–2.5 Å sans effondrement total du repliement Apo
+        fold_factor = _cl(((apo_plddt if apo_plddt is not None else 80.0) - 45.0) / 30.0, 0.3, 1.0)
+        acc += 15.0 * _cl(holo_apo_pocket_rmsd / 2.5) * fold_factor
+        total_w += 15.0
+    if selectivity_margin is not None:
+        acc += 25.0 * _cl(selectivity_margin / 0.30)
+        total_w += 25.0
+
+    if total_w <= 0.0:
+        return 0.0
+    return round(_cl(100.0 * acc / total_w, 0.0, 100.0), 1)
+
+
+def run_differential_allostery_validation(
+    validation_results: list[ValidationResult],
+    ligand_file       : Path,
+    target_pdb        : Path,
+    output_dir        : Path,
+    dry_run           : bool,
+    cfg               : dict[str, Any],
+    logger            : logging.Logger,
+) -> list[ValidationResult]:
+    """
+    Exécute en **une seule session GPU batch VRAM persistante** la validation différentielle
+    des Top-K meilleurs candidats :
+      1. **État OFF (Apo)** : repliement sans cible pour quantifier le contraste ON/OFF
+         (``delta_burial_pct``, ``delta_iptm_on_off``, ``holo_apo_pocket_rmsd``).
+      2. **Contre-sélection (Off-Target)** : repliement avec le compétiteur physiologique
+         (ex: ``Mg2+`` face à ``Zn2+`` / ``Ca2+``) ou un leurre utilisateur pour mesurer
+         ``selectivity_margin = ipTM(Holo) - ipTM(OffTarget)``.
+    """
+    allo_cfg = cfg.get("allostery", {})
+    if not allo_cfg.get("enabled", True) or not validation_results:
+        return validation_results
+
+    top_k = max(1, int(allo_cfg.get("top_k", 3)))
+    check_apo = bool(allo_cfg.get("check_apo", True))
+    check_comp = bool(allo_cfg.get("check_competitor", True))
+    if not check_apo and not check_comp:
+        return validation_results
+
+    comp_spec = resolve_competitor_spec(allo_cfg.get("competitor", "auto"), target_pdb, logger) if check_comp else None
+
+    # Sélectionner strictement les Top-K candidats (zéro gaspillage GPU sur les faibles variants)
+    ranked = sorted(
+        validation_results,
+        key=lambda v: (1 if v.passed else 0, v.composite_score, v.plddt_mean),
+        reverse=True,
+    )
+    top_candidates = ranked[:top_k]
+
+    comp_desc = comp_spec["name"] if comp_spec else "aucun (non-métal / auto)"
+    logger.info(
+        "  ▸ Validation Allostérique ON/OFF (Top %d) | Apo=%s | Compétiteur=%s",
+        len(top_candidates),
+        "ON" if check_apo else "OFF",
+        comp_desc,
+    )
+
+    # ── Mode dry_run : simulation analytique instantanée (< 1 ms) ─────────────
+    if dry_run:
+        import random
+        for cand in top_candidates:
+            if check_apo:
+                apo_plddt = round(max(55.0, min(95.0, cand.plddt_mean - random.uniform(2.0, 9.0))), 2)
+                apo_iptm = round(max(0.05, cand.iptm - random.uniform(0.18, 0.42)), 4)
+                apo_burial = round(max(10.0, cand.ligand_burial_pct - random.uniform(18.0, 42.0)), 1)
+                pocket_rmsd = round(random.uniform(0.9, 2.8), 3)
+                cand.apo_plddt = apo_plddt
+                cand.apo_iptm = apo_iptm
+                cand.apo_ligand_burial_pct = apo_burial
+                cand.holo_apo_pocket_rmsd = pocket_rmsd
+                cand.delta_burial_pct = round(cand.ligand_burial_pct - apo_burial, 1)
+                cand.delta_iptm_on_off = round(cand.iptm - apo_iptm, 4)
+            if comp_spec:
+                off_iptm = round(max(0.05, cand.iptm - random.uniform(0.12, 0.38)), 4)
+                cand.offtarget_name = comp_spec["name"]
+                cand.offtarget_iptm = off_iptm
+                cand.selectivity_margin = round(cand.iptm - off_iptm, 4)
+            cand.allosteric_switch_score = compute_allosteric_switch_score(
+                delta_burial_pct=cand.delta_burial_pct,
+                delta_iptm_on_off=cand.delta_iptm_on_off,
+                holo_apo_pocket_rmsd=cand.holo_apo_pocket_rmsd,
+                selectivity_margin=cand.selectivity_margin,
+                apo_plddt=cand.apo_plddt,
+            )
+            logger.info(
+                "    ✓ [DRY-RUN] %s | Switch=%.1f/100 | ΔBurial=%s%% | ΔipTM(ON/OFF)=%s | Sel(%s)=%s",
+                cand.sequence.name,
+                cand.allosteric_switch_score or 0.0,
+                f"{cand.delta_burial_pct:+.1f}" if cand.delta_burial_pct is not None else "N/A",
+                f"{cand.delta_iptm_on_off:+.2f}" if cand.delta_iptm_on_off is not None else "N/A",
+                cand.offtarget_name or "-",
+                f"{cand.selectivity_margin:+.2f}" if cand.selectivity_margin is not None else "N/A",
+            )
+        return validation_results
+
+    af_cfg = cfg.get("alphafold", {})
+    if af_cfg.get("backend", "chai-1") != "chai-1":
+        logger.info("  [ALLOSTERY] Validation différentielle GPU réservée au backend chai-1 — ignorée.")
+        return validation_results
+
+    # ── Préparation des tâches batch Chai-1 (Apo + Compétiteur en 1 seule session VRAM) ──
+    fasta_dir = output_dir / "_chai_fastas"
+    fasta_dir.mkdir(parents=True, exist_ok=True)
+    ligand_smiles = _sdf_to_smiles(ligand_file, logger)
+
+    tasks: list[dict[str, Any]] = []
+    task_meta: dict[str, tuple[ValidationResult, str, bool]] = {}
+
+    for cand in top_candidates:
+        seq = cand.sequence
+        if check_apo:
+            apo_key = f"{seq.name}__apo"
+            apo_fa = fasta_dir / f"{apo_key}.fasta"
+            has_rep = _write_apo_chai_fasta(apo_fa, seq.sequence, ligand_smiles, target_pdb=target_pdb)
+            apo_out = output_dir / apo_key
+            tasks.append({
+                "name": apo_key,
+                "fasta": str(apo_fa.resolve()),
+                "out": str(apo_out.resolve()),
+                "constraint": None,  # État OFF strictement non contraint
+            })
+            task_meta[apo_key] = (cand, "apo", has_rep)
+
+        if comp_spec:
+            comp_key = f"{seq.name}__offtarget"
+            comp_fa = fasta_dir / f"{comp_key}.fasta"
+            _write_competitor_chai_fasta(comp_fa, seq.sequence, ligand_smiles, target_pdb, comp_spec)
+            comp_out = output_dir / comp_key
+            tasks.append({
+                "name": comp_key,
+                "fasta": str(comp_fa.resolve()),
+                "out": str(comp_out.resolve()),
+                "constraint": None,  # Compétiteur strictement non contraint
+            })
+            task_meta[comp_key] = (cand, "offtarget", True)
+
+    if not tasks:
+        return validation_results
+
+    import json as _json
+    tasks_file = fasta_dir / "allostery_batch_tasks.json"
+    tasks_file.write_text(_json.dumps(tasks), encoding="utf-8")
+
+    max_seq_len = max((len(c.sequence.sequence) for c in top_candidates), default=100)
+    recycles = int(af_cfg.get("num_trunk_recycles", 1))
+    samples = max(1, min(2, int(af_cfg.get("num_diffn_samples", 3))))  # 2 samples max pour vitesse 1.5x sur Apo/OffTarget
+    use_esm = bool(af_cfg.get("use_esm_embeddings", True))
+
+    batch_runner_py = f"""
+import os, sys, json, time, pathlib, shutil
+os.environ["MPLBACKEND"] = "Agg"
+os.environ["DISABLE_PANDERA_IMPORT_WARNING"] = "True"
+try:
+    import torch
+    if torch.cuda.is_available():
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        torch.backends.cudnn.benchmark = True
+        try:
+            torch.set_float32_matmul_precision("high")
+        except Exception:
+            pass
+    is_high_vram = False
+    if torch.cuda.is_available():
+        vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
+        if vram_gb >= 30 or (vram_gb >= 20 and {max_seq_len} <= 350):
+            is_high_vram = True
+    from chai_lab.chai1 import run_inference
+except Exception as exc:
+    print(f"ALLO_INIT_FAIL: {{exc}}", file=sys.stderr)
+    sys.exit(1)
+
+with open('{tasks_file.as_posix()}', 'r', encoding='utf-8') as f:
+    task_list = json.load(f)
+
+for i, t in enumerate(task_list, 1):
+    out_p = pathlib.Path(t['out'])
+    fasta_p = pathlib.Path(t['fasta'])
+    name = t['name']
+    if out_p.exists():
+        shutil.rmtree(out_p, ignore_errors=True)
+    out_p.mkdir(parents=True, exist_ok=True)
+    for attempt in range(1, 4):
+        try:
+            t0 = time.time()
+            cands = run_inference(
+                fasta_file=fasta_p,
+                output_dir=out_p,
+                device=torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu"),
+                constraint_path=None,
+                num_trunk_recycles={recycles},
+                num_diffn_samples={samples},
+                use_esm_embeddings={use_esm},
+                low_memory=not is_high_vram,
+            )
+            del cands
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            print(f"ALLO_DONE:{{i}}/{{len(task_list)}}:{{name}}:{{time.time()-t0:.1f}}", flush=True)
+            break
+        except Exception as exc:
+            is_net = any(k in str(exc).lower() for k in ("incompleteread", "connection", "timeout", "download", "http"))
+            if attempt < 3 and is_net:
+                time.sleep(5)
+                continue
+            print(f"ALLO_FAIL:{{name}}:{{exc}}", file=sys.stderr, flush=True)
+            break
+"""
+
+    env = os.environ.copy()
+    env["MPLBACKEND"] = "Agg"
+    env["DISABLE_PANDERA_IMPORT_WARNING"] = "True"
+    for cand_dir in [
+        "/content/chai_ssd",
+        os.environ.get("CHAI_DOWNLOADS_DIR", ""),
+        "/content/drive/MyDrive/optobind_weights_cache/chai",
+        str(Path.home() / ".cache" / "chai"),
+    ]:
+        if cand_dir and Path(cand_dir).exists() and any(Path(cand_dir).iterdir()):
+            env["CHAI_DOWNLOADS_DIR"] = str(cand_dir)
+            break
+
+    logger.info("  ⚡ [ALLOSTERY BATCH] Session Chai-1 VRAM unique pour %d états différentiels...", len(tasks))
+    proc = subprocess.run(
+        [sys.executable, "-u", "-c", batch_runner_py],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    if proc.returncode != 0:
+        logger.warning("  [ALLOSTERY] Session GPU partiellement échouée : %s", proc.stderr.strip()[:240])
+
+    # ── Évaluation single-pass des états Apo & Off-Target ────────────────────
+    for t_key, (cand, kind, has_rep) in task_meta.items():
+        t_dir = output_dir / t_key
+        if not t_dir.is_dir():
+            continue
+        best_idx = _select_best_chai_model_idx(t_dir)
+        cif_file = _find_prediction_file(t_dir, [f"pred.model_idx_{best_idx}.cif", "*.cif"])
+        pred_pdb = t_dir / "pred.pdb"
+        if cif_file and not pred_pdb.exists():
+            try:
+                import gemmi
+                doc = gemmi.cif.read_file(str(cif_file))
+                st = gemmi.make_structure_from_block(doc.sole_block())
+                st.write_minimal_pdb(str(pred_pdb))
+            except Exception:
+                pred_pdb = cif_file
+        if not pred_pdb.exists():
+            pred_pdb = _find_prediction_file(t_dir, ["*.pdb", "*.cif"])
+
+        _, t_iptm = _parse_chai_tm_scores(t_dir, logger)
+        t_plddts = _parse_chai_plddt(t_dir, logger)
+        t_plddt_mean = round(sum(t_plddts) / len(t_plddts), 2) if t_plddts else 0.0
+
+        if kind == "apo":
+            cand.apo_plddt = t_plddt_mean
+            cand.apo_iptm = t_iptm
+            if pred_pdb and has_rep:
+                struct_apo = _load_structure(pred_pdb)
+                _, _, _, apo_burial = _compute_sasa_and_burial(pred_pdb, logger, structure=struct_apo)
+                cand.apo_ligand_burial_pct = apo_burial
+                cand.delta_burial_pct = round(cand.ligand_burial_pct - apo_burial, 1)
+            cand.delta_iptm_on_off = round(cand.iptm - t_iptm, 4)
+
+            if pred_pdb and cand.pdb_path and cand.pdb_path.exists():
+                pocket_idx = _find_3d_pocket_residue_indices(cand.pdb_path, cutoff=6.0)
+                cand.holo_apo_pocket_rmsd = _compute_rmsd(
+                    reference_pdb=cand.pdb_path,
+                    predicted_pdb=pred_pdb,
+                    logger=logger,
+                    residue_indices=pocket_idx or None,
+                )
+        elif kind == "offtarget" and comp_spec:
+            cand.offtarget_name = comp_spec["name"]
+            cand.offtarget_iptm = t_iptm
+            cand.selectivity_margin = round(cand.iptm - t_iptm, 4)
+
+    for cand in top_candidates:
+        cand.allosteric_switch_score = compute_allosteric_switch_score(
+            delta_burial_pct=cand.delta_burial_pct,
+            delta_iptm_on_off=cand.delta_iptm_on_off,
+            holo_apo_pocket_rmsd=cand.holo_apo_pocket_rmsd,
+            selectivity_margin=cand.selectivity_margin,
+            apo_plddt=cand.apo_plddt,
+        )
+        logger.info(
+            "    ✓ %s | Switch=%.1f/100 | ΔBurial=%s%% | ΔipTM(ON/OFF)=%s | PocketΔRMSD=%s Å | Sel(%s)=%s",
+            cand.sequence.name,
+            cand.allosteric_switch_score or 0.0,
+            f"{cand.delta_burial_pct:+.1f}" if cand.delta_burial_pct is not None else "N/A",
+            f"{cand.delta_iptm_on_off:+.2f}" if cand.delta_iptm_on_off is not None else "N/A",
+            f"{cand.holo_apo_pocket_rmsd:.2f}" if cand.holo_apo_pocket_rmsd is not None else "N/A",
+            cand.offtarget_name or "-",
+            f"{cand.selectivity_margin:+.2f}" if cand.selectivity_margin is not None else "N/A",
+        )
+
+    return validation_results

@@ -137,9 +137,9 @@ Implémenté dans `analyze_secondary_structure_and_ramachandran()` :
 
 ---
 
-## 5. Schéma exact des rapports (`report.csv` & `report.xlsx` — 45 colonnes)
+## 5. Schéma exact des rapports (`report.csv` & `report.xlsx` — 55 colonnes)
 
-Triés par `(passed == True, composite_score ↓, _rank_nll ↑)` dans [reporting.py](optobind_ai/modules/reporting.py#L30-L76) :
+Triés par `(passed == True, composite_score ↓, _rank_nll ↑)` dans [reporting.py](optobind_ai/modules/reporting.py#L30-L86) :
 
 | Groupe | Colonnes exactes |
 | :--- | :--- |
@@ -149,6 +149,7 @@ Triés par `(passed == True, composite_score ↓, _rank_nll ↑)` dans [reportin
 | **Cystéines & Liabilities (4)** | `n_unpaired_cys`, `unpaired_cys_details`, `n_liabilities`, `liabilities_details` |
 | **Architecture 2D & Rama (6)** | `helix_pct`, `beta_pct`, `coil_pct`, `ramachandran_outliers_pct`, `n_ramachandran_outliers`, `ramachandran_details` |
 | **Géométrie & Métal (6)** | `rmsd_angstrom`, `motif_rmsd_angstrom`, `n_steric_clashes`, `ligand_burial_pct`, `n_metal_coord`, `metal_coord_details` |
+| **Allostérie ON/OFF & Sélectivité (10)** | `apo_plddt`, `apo_iptm`, `apo_ligand_burial_pct`, `holo_apo_pocket_rmsd`, `delta_burial_pct`, `delta_iptm_on_off`, `offtarget_name`, `offtarget_iptm`, `selectivity_margin`, `allosteric_switch_score` |
 | **Verdict & Traçabilité (6)** | `composite_score`, `passed`, `sequence`, `scaffold_pdb`, `predicted_pdb`, `fasta_path` |
 
 ---

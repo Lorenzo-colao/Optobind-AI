@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/vendor/molstar/molstar.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261130d" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261214a" />
   <script src="/static/vendor/molstar/molstar.js"></script>
 </head>
 <body>
@@ -579,6 +579,18 @@
                       </label>
                     </div>
                   </div>
+                  <div class="grid-2">
+                    <div class="field field-toggle">
+                      <label class="toggle-row" title="Replie les Top-3 candidats sans cible (état OFF) et sur un compétiteur pour valider le contraste ON/OFF et la sélectivité">
+                        <input id="cfg-allostery-enabled" type="checkbox" checked />
+                        <span>Allostérie ON/OFF &amp; Sélectivité</span>
+                      </label>
+                    </div>
+                    <div class="field">
+                      <label for="cfg-allostery-competitor">Compétiteur (auto, métal ou SMILES)</label>
+                      <input id="cfg-allostery-competitor" class="input mono" type="text" value="auto" placeholder="auto, MG, CA, SMILES..." />
+                    </div>
+                  </div>
                 </div>
               </details>
             </div>
@@ -900,7 +912,7 @@
   </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="/static/mol_views.js?v=20261130d"></script>
-  <script src="/static/app.js?v=20261130d"></script>
+  <script src="/static/mol_views.js?v=20261214a"></script>
+  <script src="/static/app.js?v=20261214a"></script>
 </body>
 </html>
