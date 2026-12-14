@@ -50,6 +50,54 @@ if ! command -v conda &>/dev/null; then
     done
 fi
 
+# Helper robuste de création d'un venv Python >= 3.11 (compatible Google Colab sans python3.12-venv)
+create_py312_env_and_install() {
+    local env_dir="$1"
+    local pkg_spec="$2"
+    local expected_bin="$3"
+
+    # Nettoyer un éventuel venv incomplet issu d'un échec précédent
+    if [ -d "$env_dir" ] && [ ! -x "$env_dir/bin/$expected_bin" ]; then
+        rm -rf "$env_dir"
+    fi
+
+    # 1. Voie ultra-rapide via uv (pré-installé sur Colab ou installable via pip, aucun besoin de python3.12-venv)
+    if ! command -v uv &>/dev/null; then
+        python3 -m pip install -q uv 2>/dev/null || true
+    fi
+    if command -v uv &>/dev/null; then
+        if [ ! -x "$env_dir/bin/python" ]; then
+            uv venv "$env_dir" --python 3.12 --seed 2>/dev/null || uv venv "$env_dir" --seed
+        fi
+        uv pip install --python "$env_dir/bin/python" "$pkg_spec"
+        return 0
+    fi
+
+    # 2. Fallback standard python3.12 -m venv (avec installation automatique de python3.12-venv si absent)
+    local py_bin
+    py_bin="$(command -v python3.12 || command -v python3.11 || true)"
+    if [ -z "$py_bin" ]; then
+        echo "  ✗ Python >= 3.11 requis. Installez Miniconda ou python3.12."
+        return 1
+    fi
+    local py_ver
+    py_ver="$("$py_bin" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+
+    if ! "$py_bin" -m venv "$env_dir" 2>/dev/null; then
+        rm -rf "$env_dir"
+        echo "  -> ensurepip absent : installation automatique de python${py_ver}-venv..."
+        if [ "$(id -u)" -eq 0 ] && command -v apt-get &>/dev/null; then
+            apt-get update -qq && apt-get install -y -qq "python${py_ver}-venv"
+        elif command -v sudo &>/dev/null && command -v apt-get &>/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq "python${py_ver}-venv"
+        fi
+        "$py_bin" -m venv "$env_dir"
+    fi
+
+    "$env_dir/bin/pip" install --upgrade pip
+    "$env_dir/bin/pip" install "$pkg_spec"
+}
+
 if [ "$INSTALL_BOLTZ2" -eq 1 ]; then
     echo "================================================================"
     echo "  [1/3] Installation isolée de Boltz-2 (Affinité ΔG/Kd + Consensus)"
@@ -63,13 +111,7 @@ if [ "$INSTALL_BOLTZ2" -eq 1 ]; then
         B2_BIN="$(conda run -n boltz2 which boltz)"
         echo "  ✓ Boltz-2 installé : $B2_BIN"
     else
-        PY312="$(command -v python3.12 || command -v python3.11 || true)"
-        if [ -z "$PY312" ]; then
-            echo "  ✗ Python >= 3.11 requis pour Boltz-2. Installez Miniconda ou python3.12."
-            exit 1
-        fi
-        "$PY312" -m venv /content/boltz2_env
-        /content/boltz2_env/bin/pip install --upgrade pip "boltz[cuda]"
+        create_py312_env_and_install "/content/boltz2_env" "boltz[cuda]" "boltz"
         echo "  ✓ Boltz-2 installé : /content/boltz2_env/bin/boltz"
     fi
 fi
@@ -87,14 +129,7 @@ if [ "$INSTALL_BOLTZGEN" -eq 1 ]; then
         BG_BIN="$(conda run -n boltzgen which boltzgen)"
         echo "  ✓ BoltzGen installé : $BG_BIN"
     else
-        # Fallback Google Colab / Linux sans conda (venv isolé)
-        PY312="$(command -v python3.12 || command -v python3.11 || true)"
-        if [ -z "$PY312" ]; then
-            echo "  ✗ Python >= 3.11 requis pour BoltzGen. Installez Miniconda ou python3.12."
-            exit 1
-        fi
-        "$PY312" -m venv /content/boltzgen_env
-        /content/boltzgen_env/bin/pip install --upgrade pip boltzgen
+        create_py312_env_and_install "/content/boltzgen_env" "boltzgen" "boltzgen"
         echo "  ✓ BoltzGen installé : /content/boltzgen_env/bin/boltzgen"
     fi
 fi
