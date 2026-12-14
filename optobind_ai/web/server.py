@@ -645,10 +645,17 @@ async def api_job_start(request: Request) -> JSONResponse:
 
         if exec_mode == "local_wsl" and sys.platform == "win32":
             wsl_proj = "/mnt/" + PROJECT_ROOT.drive[0].lower() + PROJECT_ROOT.as_posix()[2:]
+            py_resolve = (
+                'WSL_PY="${OPTOBIND_WSL_PYTHON:-}"; '
+                'for d in "$HOME/miniconda3" "$HOME/miniforge3" "$HOME/anaconda3" "/opt/conda"; do '
+                '[ -z "$WSL_PY" ] && [ -x "$d/envs/optobind-ai/bin/python" ] && WSL_PY="$d/envs/optobind-ai/bin/python"; '
+                'done; WSL_PY="${WSL_PY:-python3}"'
+            )
             bash_cmd = (
+                f"{py_resolve} && "
                 f"ln -sfn '{wsl_proj}' /tmp/optobind_project && "
                 f"cd /tmp/optobind_project && "
-                f"PYTHONIOENCODING=utf-8 /home/colao/miniconda3/envs/optobind-ai/bin/python -u orchestrator.py "
+                f'PYTHONIOENCODING=utf-8 "$WSL_PY" -u orchestrator.py '
                 f"--run-id {run_id} --config '{rel_cfg_posix}' "
                 f"--target '{target_rel}' --ligand '{ligand_rel}' --output-dir outputs"
             )

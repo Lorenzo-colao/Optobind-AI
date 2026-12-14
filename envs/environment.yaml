@@ -14,8 +14,8 @@ dependencies:
 
   # ── Bio-informatique structurale ─────────────────────────────────────────────
   - biopython>=1.81
-  - prody>=2.4.0
-  - numpy>=1.24
+  - prody>=2.6.0
+  - numpy>=1.24,<2.0
   - scipy>=1.11
 
   # ── Chimie computationnelle ──────────────────────────────────────────────────
@@ -37,7 +37,12 @@ dependencies:
     - chai-lab>=0.3.0
     # ESMFold (Meta) — backend alternatif
     - fair-esm>=2.0.0
-    # Visualisation et analyse
+    # Visualisation, rapports & interface Web OptoBind Studio
     - matplotlib>=3.8
     - pandas>=2.1
+    - openpyxl>=3.1
+    - requests>=2.31
+    - gemmi>=0.6.5
+    - starlette>=0.37
+    - uvicorn>=0.29
     - tqdm>=4.66

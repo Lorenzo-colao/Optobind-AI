@@ -26,6 +26,8 @@ def main() -> int:
     parser.add_argument("--mode", choices=["metal_site", "ligand_pocket", "protein_binder"], default="metal_site")
     parser.add_argument("--metal", type=str, default=None, help="Élément ou ID du métal cible (ex: ZN ou ZN:A:201).")
     parser.add_argument("--ligand", type=str, default=None, help="Code ou ID du ligand cristallographique (mode ligand_pocket).")
+    parser.add_argument("--max-anchors", type=int, default=4, help="Nombre max de résidus d'ancrage en mode ligand_pocket (0-12, défaut: 4).")
+    parser.add_argument("--pocket-radius", type=float, default=4.5, help="Rayon de détection de la poche ligand en Å (2.5-8.0, défaut: 4.5).")
     parser.add_argument("--reporter", type=str, default=None, help="Chemin SDF, nom PubChem ou CID du fluorophore rapporteur (ex: DFHBI-1T).")
     parser.add_argument("--reporter-dist", type=float, default=8.5, help="Distance allostérique cible-rapporteur en Å (défaut: 8.5).")
     parser.add_argument("--chain", type=str, default=None, help="Chaîne cible (mode protein_binder).")
@@ -58,6 +60,8 @@ def main() -> int:
         reporter_distance=args.reporter_dist,
         target_chain=args.chain,
         residue_range=res_range,
+        pocket_cutoff=max(2.5, min(8.0, args.pocket_radius)),
+        max_anchor_residues=max(0, min(12, args.max_anchors)),
         min_length=args.min_len,
         max_length=args.max_len,
     )

@@ -46,12 +46,17 @@ if sys.platform == "win32" and "--wsl-passthrough" not in sys.argv and not os.en
         drive = cur_dir[0].lower()
         subpath = cur_dir[2:].replace("\\", "/")
         wsl_dir = f"/mnt/{drive}{subpath}"
+        wsl_py_probe = (
+            'if [ -n "$OPTOBIND_WSL_PYTHON" ] && [ -x "$OPTOBIND_WSL_PYTHON" ]; then echo "$OPTOBIND_WSL_PYTHON"; '
+            'else for d in "$HOME/miniconda3" "$HOME/miniforge3" "$HOME/anaconda3" "/opt/conda"; do '
+            'if [ -x "$d/envs/optobind-ai/bin/python" ]; then echo "$d/envs/optobind-ai/bin/python"; break; fi; done; fi'
+        )
         check_env = subprocess.run(
-            ["wsl", "-d", "Ubuntu", "-e", "bash", "-c",
-             "[ -f /home/colao/miniconda3/envs/optobind-ai/bin/python ] && echo ok"],
+            ["wsl", "-d", "Ubuntu", "-e", "bash", "-c", wsl_py_probe],
             capture_output=True, text=True,
         )
-        if "ok" in check_env.stdout:
+        wsl_python = check_env.stdout.strip().splitlines()[0].strip() if check_env.stdout.strip() else ""
+        if wsl_python:
             subprocess.run([
                 "wsl", "-d", "Ubuntu", "-e", "bash", "-c",
                 f"ln -sfn '{wsl_dir}' /tmp/optobind_project"
@@ -69,7 +74,7 @@ if sys.platform == "win32" and "--wsl-passthrough" not in sys.argv and not os.en
             cmd = [
                 "wsl", "-d", "Ubuntu", "-e", "bash", "-c",
                 f"cd /tmp/optobind_project && PYTHONIOENCODING=utf-8 "
-                f"/home/colao/miniconda3/envs/optobind-ai/bin/python orchestrator.py {cli_args}"
+                f"'{wsl_python}' orchestrator.py {cli_args}"
             ]
             ret = subprocess.run(cmd)
             sys.exit(ret.returncode)
@@ -318,6 +323,7 @@ def main() -> int:
         report_path        = report_path,
         plddt_threshold    = cfg["validation"]["plddt_threshold"],
         rmsd_threshold     = cfg["validation"]["rmsd_threshold"],
+        cfg                = cfg,
     )
 
     logger.info("")
