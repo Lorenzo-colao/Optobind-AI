@@ -66,7 +66,18 @@ TRANSITION_METALS = {
 CRYSTAL_ARTIFACTS = {
     "HOH", "WAT", "DOD", "SO4", "PO4", "GOL", "EDO", "PEG", "PGE", "PG4",
     "ACT", "ACE", "DMS", "FMT", "TRS", "EPE", "MES", "MPD", "CIT", "TAR",
-    "CL", "BR", "IOD", "BME", " DTT", "NO3", "SUL",
+    "CL", "BR", "IOD", "BME", "DTT", "NO3", "SUL",
+}
+
+# Acides aminés modifiés (ex: MSE sélénométhionine en phasage MAD, résidus phosphorylés)
+# enregistrés en HETATM dans la PDB mais appartenant au squelette polymérique.
+MODIFIED_AA_TO_CANONICAL: dict[str, str] = {
+    "MSE": "MET", "FME": "MET", "MHO": "MET",
+    "SEP": "SER", "TPO": "THR", "PTR": "TYR", "TYS": "TYR",
+    "CSO": "CYS", "CSD": "CYS", "CME": "CYS", "OCS": "CYS",
+    "CSS": "CYS", "CAS": "CYS", "CAF": "CYS", "SEC": "CYS", "SMC": "CYS",
+    "KCX": "LYS", "MLY": "LYS", "M3L": "LYS", "MLZ": "LYS", "ALY": "LYS", "LLP": "LYS", "PYL": "LYS",
+    "HYP": "PRO", "PCA": "GLU", "CGU": "GLU", "NEP": "HIS", "HIP": "HIS",
 }
 
 DONOR_ATOMS_BY_RES = {
@@ -285,6 +296,17 @@ def _parse_clean_pdb_atoms(pdb_path: Path) -> list[dict[str, Any]]:
                 stripped = "".join(c for c in atom_name.upper() if c.isalpha())
                 elem = stripped[:2] if stripped[:2] in METAL_ELEMENTS else stripped[:1]
 
+            # Normaliser les acides aminés polymériques modifiés (ex: MSE -> MET, SE -> SD)
+            if res_name in MODIFIED_AA_TO_CANONICAL:
+                orig_res = res_name
+                res_name = MODIFIED_AA_TO_CANONICAL[orig_res]
+                record = "ATOM"
+                if orig_res == "MSE" and (atom_name == "SE" or elem == "SE"):
+                    atom_name = "SD"
+                    elem = "S"
+                elif orig_res in {"SEP", "TPO", "PTR"} and atom_name in {"P", "O1P", "O2P", "O3P"}:
+                    continue
+
             # Ignorer les hydrogènes pour alléger RFdiffusion / LigandMPNN
             if elem == "H":
                 continue
@@ -468,11 +490,15 @@ def inspect_structure(source: str | Path, cache_dir: Path | None = None) -> dict
     for r in residues:
         if r["is_protein"]:
             continue
-        if r["res_name"] in CRYSTAL_ARTIFACTS or r["res_name"] in METAL_ELEMENTS:
+        if r["res_name"] in CRYSTAL_ARTIFACTS or r["res_name"] in METAL_ELEMENTS or r["res_name"] in MODIFIED_AA_TO_CANONICAL:
             continue
         if len(r["atoms"]) == 1 and r["atoms"][0]["element"] in METAL_ELEMENTS:
             continue
         if len(r["atoms"]) < 3:
+            continue
+        # Ignorer tout autre acide aminé non-canonique incorporé dans une chaîne peptidique (N, CA, C, O)
+        atom_names_set = {a["atom_name"] for a in r["atoms"]}
+        if {"N", "CA", "C", "O"}.issubset(atom_names_set):
             continue
 
         lig_coords = np.array([a["coord"] for a in r["atoms"]], dtype=np.float64)

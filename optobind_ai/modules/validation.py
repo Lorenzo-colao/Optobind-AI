@@ -126,7 +126,7 @@ def run_alphafold(
         logger.info("  ── %s  (len=%d AA)", seq.name, len(seq.sequence))
 
         if dry_run:
-            res = _dry_run_validation(seq, output_dir, target_pdb=target_pdb)
+            res = _dry_run_validation(seq, output_dir, target_pdb=target_pdb, cfg=cfg)
         else:
             res = _predict_and_validate(
                 seq         = seq,
@@ -157,38 +157,16 @@ def run_alphafold(
 # Dispatcher de backend
 # ──────────────────────────────────────────────────────────────────────────────
 
-def _predict_and_validate(
-    seq         : DesignedSequence,
-    ligand_file : Path,
-    target_pdb  : Path,
-    output_dir  : Path,
-    backend     : str,
-    model_dir   : str,
-    use_cuda    : bool,
-    cfg         : dict[str, Any],
-    logger      : logging.Logger,
+def _score_and_build_validation_result(
+    seq           : DesignedSequence,
+    predicted_pdb : Path | None,
+    plddt_scores  : list[float],
+    out_dir       : Path,
+    target_pdb    : Path,
+    cfg           : dict[str, Any],
+    logger        : logging.Logger,
 ) -> ValidationResult:
-    """Dispatche vers le backend de prédiction approprié."""
-
-    if backend == "chai-1":
-        predicted_pdb, plddt_scores = _run_chai1(
-            seq, ligand_file, target_pdb, output_dir, model_dir, use_cuda, cfg, logger
-        )
-    elif backend == "esmfold":
-        predicted_pdb, plddt_scores = _run_esmfold(
-            seq, output_dir, use_cuda, logger
-        )
-    elif backend == "alphafold3":
-        predicted_pdb, plddt_scores = _run_alphafold3(
-            seq, ligand_file, target_pdb, output_dir, model_dir, use_cuda, cfg, logger
-        )
-    else:
-        raise ValueError(
-            f"Backend inconnu : '{backend}'. "
-            "Valeurs acceptées : 'chai-1', 'esmfold', 'alphafold3'."
-        )
-
-    # ── Calcul des métriques ──────────────────────────────────────────────────
+    """Calcule l'ensemble des métriques biophysiques en passe unique et construit ValidationResult."""
     plddt_mean = sum(plddt_scores) / len(plddt_scores) if plddt_scores else 0.0
 
     rmsd = _compute_rmsd(
@@ -212,7 +190,7 @@ def _predict_and_validate(
     max_coil     = cfg.get("max_coil_pct", DEFAULT_CONFIG["validation"].get("max_coil_pct", 45.0))
     max_rama     = cfg.get("max_ramachandran_outliers_pct", DEFAULT_CONFIG["validation"].get("max_ramachandran_outliers_pct", 2.0))
     min_hbd      = cfg.get("min_hbond_density", DEFAULT_CONFIG["validation"].get("min_hbond_density", 0.15))
-    max_liab     = cfg.get("max_liabilities", DEFAULT_CONFIG["validation"].get("max_liabilities", 0))
+    max_liab     = cfg.get("max_liabilities", DEFAULT_CONFIG["validation"].get("max_liabilities", 1))
 
     from optobind_ai.modules.sequencing import motif_positions_from_contigs
     contigs = cfg.get("contigs", DEFAULT_CONFIG["rfdiffusion"].get("contigs", ""))
@@ -234,6 +212,7 @@ def _predict_and_validate(
         plddt_pocket = sum(pocket_slice) / len(pocket_slice) if pocket_slice else 0.0
     else:
         plddt_pocket = sum(plddt_scores) / len(plddt_scores) if plddt_scores else 0.0
+
     if predicted_pdb and motif_positions:
         motif_rmsd = _compute_rmsd(
             reference_pdb   = seq.scaffold.pdb_path,
@@ -244,8 +223,8 @@ def _predict_and_validate(
     else:
         motif_rmsd = rmsd
 
-    ptm, iptm = _parse_chai_tm_scores(output_dir / seq.name, logger)
-    pae_mean, pae_inter = _parse_chai_pae(output_dir / seq.name, len(seq.sequence), logger)
+    ptm, iptm = _parse_chai_tm_scores(out_dir, logger)
+    pae_mean, pae_inter = _parse_chai_pae(out_dir, len(seq.sequence), logger)
     struct = _load_structure(predicted_pdb)
     sasa, delta_sasa, hydro_pct, lig_burial = _compute_sasa_and_burial(predicted_pdb, logger, structure=struct)
     cys_info = analyze_cysteines(predicted_pdb, logger=logger, structure=struct)
@@ -301,6 +280,48 @@ def _predict_and_validate(
     return result
 
 
+def _predict_and_validate(
+    seq         : DesignedSequence,
+    ligand_file : Path,
+    target_pdb  : Path,
+    output_dir  : Path,
+    backend     : str,
+    model_dir   : str,
+    use_cuda    : bool,
+    cfg         : dict[str, Any],
+    logger      : logging.Logger,
+) -> ValidationResult:
+    """Dispatche vers le backend de prédiction approprié."""
+
+    if backend == "chai-1":
+        predicted_pdb, plddt_scores = _run_chai1(
+            seq, ligand_file, target_pdb, output_dir, model_dir, use_cuda, cfg, logger
+        )
+    elif backend == "esmfold":
+        predicted_pdb, plddt_scores = _run_esmfold(
+            seq, output_dir, use_cuda, logger
+        )
+    elif backend == "alphafold3":
+        predicted_pdb, plddt_scores = _run_alphafold3(
+            seq, ligand_file, target_pdb, output_dir, model_dir, use_cuda, cfg, logger
+        )
+    else:
+        raise ValueError(
+            f"Backend inconnu : '{backend}'. "
+            "Valeurs acceptées : 'chai-1', 'esmfold', 'alphafold3'."
+        )
+
+    return _score_and_build_validation_result(
+        seq=seq,
+        predicted_pdb=predicted_pdb,
+        plddt_scores=plddt_scores,
+        out_dir=output_dir / seq.name,
+        target_pdb=target_pdb,
+        cfg=cfg,
+        logger=logger,
+    )
+
+
 def _evaluate_single_prediction(
     seq         : DesignedSequence,
     out_dir     : Path,
@@ -327,116 +348,16 @@ def _evaluate_single_prediction(
     if pred_pdb and pred_pdb.suffix.lower() == ".pdb":
         ensure_metal_coordination_conect(pred_pdb, target_pdb=target_pdb)
     plddt_scores = _parse_chai_plddt(out_dir, logger)
-    plddt_mean = sum(plddt_scores) / len(plddt_scores) if plddt_scores else 0.0
 
-    rmsd = _compute_rmsd(
-        reference_pdb = seq.scaffold.pdb_path,
-        predicted_pdb = pred_pdb,
-        logger        = logger,
-    ) if pred_pdb else float("inf")
-
-    n_clashes = _count_clashes(
-        pdb_path   = pred_pdb,
-        vdw_cutoff = cfg.get("clash_vdw_cutoff", 0.6),
-        logger     = logger,
-    ) if pred_pdb else 0
-
-    from optobind_ai.utils.config import DEFAULT_CONFIG
-    rmsd_thresh  = cfg.get("rmsd_threshold", DEFAULT_CONFIG["validation"]["rmsd_threshold"])
-    motif_thresh = cfg.get("motif_rmsd_threshold", DEFAULT_CONFIG["validation"].get("motif_rmsd_threshold", 1.5))
-    plddt_thresh = cfg.get("plddt_threshold", DEFAULT_CONFIG["validation"]["plddt_threshold"])
-    max_cys      = cfg.get("max_unpaired_cys", DEFAULT_CONFIG["validation"].get("max_unpaired_cys", 0))
-    max_hydro    = cfg.get("max_hydrophobic_sasa_pct", DEFAULT_CONFIG["validation"].get("max_hydrophobic_sasa_pct", 35.0))
-    max_coil     = cfg.get("max_coil_pct", DEFAULT_CONFIG["validation"].get("max_coil_pct", 45.0))
-    max_rama     = cfg.get("max_ramachandran_outliers_pct", DEFAULT_CONFIG["validation"].get("max_ramachandran_outliers_pct", 2.0))
-    min_hbd      = cfg.get("min_hbond_density", DEFAULT_CONFIG["validation"].get("min_hbond_density", 0.15))
-    max_liab     = cfg.get("max_liabilities", DEFAULT_CONFIG["validation"].get("max_liabilities", 0))
-
-    from optobind_ai.modules.sequencing import motif_positions_from_contigs
-    contigs = cfg.get("contigs", DEFAULT_CONFIG["rfdiffusion"].get("contigs", ""))
-    motif_positions = motif_positions_from_contigs(
-        contigs,
-        seq.scaffold.n_residues,
-        logger,
-        scaffold_pdb=seq.scaffold.pdb_path,
+    return _score_and_build_validation_result(
+        seq=seq,
+        predicted_pdb=pred_pdb,
+        plddt_scores=plddt_scores,
+        out_dir=out_dir,
         target_pdb=target_pdb,
+        cfg=cfg,
+        logger=logger,
     )
-
-    # pLDDT sur la poche de liaison (voisinage 3D 6.0 Å ligand/métal + résidus motif)
-    pocket_indices = _find_3d_pocket_residue_indices(pred_pdb, motif_positions)
-    if pocket_indices and plddt_scores:
-        m_scores = [plddt_scores[p - 1] for p in pocket_indices if 0 <= p - 1 < len(plddt_scores)]
-        plddt_pocket = sum(m_scores) / len(m_scores) if m_scores else (sum(plddt_scores) / len(plddt_scores))
-    elif len(plddt_scores) > 50:
-        pocket_slice = plddt_scores[30:51]
-        plddt_pocket = sum(pocket_slice) / len(pocket_slice) if pocket_slice else 0.0
-    else:
-        plddt_pocket = sum(plddt_scores) / len(plddt_scores) if plddt_scores else 0.0
-    if pred_pdb and motif_positions:
-        motif_rmsd = _compute_rmsd(
-            reference_pdb   = seq.scaffold.pdb_path,
-            predicted_pdb   = pred_pdb,
-            logger          = logger,
-            residue_indices = motif_positions,
-        )
-    else:
-        motif_rmsd = rmsd
-
-    ptm, iptm = _parse_chai_tm_scores(out_dir, logger)
-    pae_mean, pae_inter = _parse_chai_pae(out_dir, len(seq.sequence), logger)
-    struct = _load_structure(pred_pdb)
-    sasa, delta_sasa, hydro_pct, lig_burial = _compute_sasa_and_burial(pred_pdb, logger, structure=struct)
-    cys_info = analyze_cysteines(pred_pdb, logger=logger, structure=struct)
-    inter_info = analyze_interface_interactions(pred_pdb, logger=logger, structure=struct)
-    metal_info = analyze_metal_coordination(pred_pdb, logger=logger)
-    ss_info = analyze_secondary_structure_and_ramachandran(pred_pdb, logger=logger, structure=struct)
-    liab_info = analyze_sequence_liabilities(seq.sequence)
-    hbond_density = round(100.0 * inter_info["n_hbonds"] / delta_sasa, 2) if delta_sasa > 0 else 0.0
-
-    res = ValidationResult(
-        sequence                  = seq,
-        pdb_path                  = pred_pdb,
-        plddt_mean                = plddt_mean,
-        plddt_pocket              = plddt_pocket,
-        rmsd                      = rmsd,
-        motif_rmsd                = motif_rmsd,
-        n_clashes                 = n_clashes,
-        ptm                       = ptm,
-        iptm                      = iptm,
-        pae_mean                  = pae_mean,
-        pae_inter                 = pae_inter,
-        sasa                      = sasa,
-        delta_sasa                = delta_sasa,
-        hydrophobic_sasa_pct      = hydro_pct,
-        n_interface_hbonds        = inter_info["n_hbonds"],
-        n_interface_salt_bridges  = inter_info["n_salt_bridges"],
-        hbond_density             = hbond_density,
-        ligand_burial_pct         = lig_burial,
-        n_metal_coord             = metal_info["coordination_number"],
-        metal_coord_details       = metal_info["coordination_details"],
-        n_unpaired_cys            = cys_info["n_unpaired"],
-        unpaired_details          = cys_info["details"],
-        helix_pct                 = ss_info["helix_pct"],
-        beta_pct                  = ss_info["beta_pct"],
-        coil_pct                  = ss_info["coil_pct"],
-        ramachandran_outliers_pct = ss_info["ramachandran_outliers_pct"],
-        n_ramachandran_outliers   = ss_info["n_ramachandran_outliers"],
-        ramachandran_details      = ss_info["ramachandran_details"],
-        n_liabilities             = liab_info["n_liabilities"],
-        liabilities_details       = liab_info["details"],
-    )
-    res.validate(
-        rmsd_thresh,
-        plddt_thresh,
-        motif_rmsd_threshold=motif_thresh,
-        max_unpaired_cys=max_cys,
-        max_hydrophobic_sasa_pct=max_hydro,
-        max_coil_pct=max_coil,
-        max_ramachandran_outliers_pct=max_rama,
-        min_hbond_density=min_hbd,
-        max_liabilities=max_liab,
-    )
-    return res
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -494,6 +415,7 @@ def _run_chai1_batch(
                 motif_positions=motif_pos,
                 protein_seq=seq.sequence,
                 has_organic_ligand=bool(ligand_smiles),
+                ligand_smiles=ligand_smiles,
             )
             restraints_by_scaffold[sc_name] = sc_restraints_path if ok_r else None
             if ok_r:
@@ -969,14 +891,21 @@ def _run_alphafold3(
 
     ligand_smiles = _sdf_to_smiles(ligand_file, logger)
 
-    # JSON d'entrée AlphaFold 3
+    # JSON d'entrée AlphaFold 3 (ions métalliques détectés dynamiquement)
+    af3_sequences: list[dict[str, Any]] = [
+        {"protein": {"id": "A", "sequence": seq.sequence}},
+    ]
+    next_chain_ord = ord("B")
+    if ligand_smiles:
+        af3_sequences.append({"ligand": {"id": chr(next_chain_ord), "smiles": ligand_smiles}})
+        next_chain_ord += 1
+    for m in detect_target_metals(target_pdb):
+        af3_sequences.append({"ion": {"id": chr(next_chain_ord), "ion": m["element"]}})
+        next_chain_ord += 1
+
     af3_input = {
         "name"     : seq.name,
-        "sequences": [
-            {"protein": {"id": "A", "sequence": seq.sequence}},
-            {"ligand":  {"id": "B", "smiles": ligand_smiles}},
-            {"ion":     {"id": "C", "ion": "ZN"}},
-        ],
+        "sequences": af3_sequences,
         "modelSeeds": [42],
     }
     input_json = out_dir / "af3_input.json"
@@ -1713,12 +1642,57 @@ def _write_chai_fasta(
     fasta_path.write_text("".join(lines), encoding="utf-8")
 
 
+def _compute_chai_chain_layout(
+    ligand_smiles: str,
+    target_pdb: Path | str | None = None,
+) -> tuple[str, str]:
+    """
+    Détermine exactement les lettres de chaînes Chai-1 ``(protein_chain, metal_chain)``
+    en miroir strict de ``_write_chai_fasta()`` afin que les contraintes CSV
+    ne puissent jamais se décaler en mode Biosenseur (2 ligands + métal, etc.).
+    """
+    from optobind_ai.modules.pdb_builder import extract_biosensor_metadata
+
+    meta = extract_biosensor_metadata(target_pdb) if target_pdb is not None else {}
+    mode = meta.get("mode")
+    is_biosensor = meta.get("biosensor")
+    target_lig_sdf = meta.get("target_ligand_sdf")
+    reporter_sdf = meta.get("reporter_sdf")
+    target_prot_seq = meta.get("target_protein_sequence") or ""
+
+    n_entities_before_metal = 0
+    protein_chain = "A"
+    if mode == "protein_binder" and target_prot_seq:
+        protein_chain = "B"
+        n_entities_before_metal = 2  # A=target_protein, B=designed_binder
+        if is_biosensor:
+            rep_smi = _sdf_to_smiles(reporter_sdf, logging.getLogger("optobind")) if (reporter_sdf and reporter_sdf.is_file()) else ligand_smiles
+            if rep_smi:
+                n_entities_before_metal += 1
+    elif mode == "ligand_pocket" and is_biosensor:
+        n_entities_before_metal = 1  # A=designed_protein
+        tgt_smi = _sdf_to_smiles(target_lig_sdf, logging.getLogger("optobind")) if (target_lig_sdf and target_lig_sdf.is_file()) else ""
+        rep_smi = _sdf_to_smiles(reporter_sdf, logging.getLogger("optobind")) if (reporter_sdf and reporter_sdf.is_file()) else ligand_smiles
+        if tgt_smi:
+            n_entities_before_metal += 1
+        if rep_smi:
+            n_entities_before_metal += 1
+    else:
+        n_entities_before_metal = 1  # A=designed_protein
+        if ligand_smiles and not (mode == "metal_site" and is_biosensor is False):
+            n_entities_before_metal += 1
+
+    metal_chain = chr(ord("A") + n_entities_before_metal)
+    return protein_chain, metal_chain
+
+
 def _write_chai_restraints(
     restraints_path: Path,
     target_pdb: Path,
     motif_positions: list[int] | None = None,
     protein_seq: str | None = None,
     has_organic_ligand: bool = True,
+    ligand_smiles: str | None = None,
 ) -> bool:
     """
     Génère un fichier de contraintes CSV pour Chai-1 afin de verrouiller
@@ -1746,8 +1720,9 @@ def _write_chai_restraints(
     metal_label = primary_metal["label"]
     metal_elem = primary_metal["element"]
     metal_cutoff = float(primary_metal["cutoff"])
-    # Ordre des chaînes dans le FASTA Chai-1 : A = protéine, B = ligand (si présent) sinon métal, C = métal
-    metal_chain = "C" if has_organic_ligand else "B"
+    # Ordre exact des chaînes dans le FASTA Chai-1 (supporte 0, 1 ou 2 ligands + protein_binder)
+    eff_smiles = ligand_smiles if ligand_smiles is not None else ("C" if has_organic_ligand else "")
+    protein_chain, metal_chain = _compute_chai_chain_layout(eff_smiles, target_pdb=target_pdb)
 
     import re as _re
     rows = [
@@ -1808,7 +1783,7 @@ def _write_chai_restraints(
 
         tag = metal_elem.lower()
         rows.append(
-            f"restraint_{tag}_{idx},{metal_chain},,A,{res_token},pocket,1.0,0.0,{max_d},Coordination {r_str} ({res_token}) - {metal_label}"
+            f"restraint_{tag}_{idx},{metal_chain},,{protein_chain},{res_token},pocket,1.0,0.0,{max_d},Coordination {r_str} ({res_token}) - {metal_label}"
         )
 
     if len(rows) > 1:
@@ -1834,6 +1809,7 @@ def _dry_run_validation(
     seq        : DesignedSequence,
     output_dir : Path,
     target_pdb : Path | None = None,
+    cfg        : dict[str, Any] | None = None,
 ) -> ValidationResult:
     """Génère des métriques et un PDB prédit réalistes pour les tests sans GPU."""
     import random
@@ -1906,15 +1882,18 @@ def _dry_run_validation(
         liabilities_details       = "-",
         metadata                  = {"dry_run": True},
     )
+    from optobind_ai.utils.config import DEFAULT_CONFIG
+    vcfg = cfg or {}
+    val_def = DEFAULT_CONFIG["validation"]
     result.validate(
-        rmsd_threshold=2.0,
-        plddt_threshold=90.0,
-        motif_rmsd_threshold=1.5,
-        max_unpaired_cys=0,
-        max_hydrophobic_sasa_pct=35.0,
-        max_coil_pct=45.0,
-        max_ramachandran_outliers_pct=2.0,
-        min_hbond_density=0.15,
-        max_liabilities=0,
+        rmsd_threshold=vcfg.get("rmsd_threshold", val_def["rmsd_threshold"]),
+        plddt_threshold=vcfg.get("plddt_threshold", val_def["plddt_threshold"]),
+        motif_rmsd_threshold=vcfg.get("motif_rmsd_threshold", val_def["motif_rmsd_threshold"]),
+        max_unpaired_cys=vcfg.get("max_unpaired_cys", val_def["max_unpaired_cys"]),
+        max_hydrophobic_sasa_pct=vcfg.get("max_hydrophobic_sasa_pct", val_def["max_hydrophobic_sasa_pct"]),
+        max_coil_pct=vcfg.get("max_coil_pct", val_def["max_coil_pct"]),
+        max_ramachandran_outliers_pct=vcfg.get("max_ramachandran_outliers_pct", val_def["max_ramachandran_outliers_pct"]),
+        min_hbond_density=vcfg.get("min_hbond_density", val_def["min_hbond_density"]),
+        max_liabilities=vcfg.get("max_liabilities", val_def["max_liabilities"]),
     )
     return result

@@ -5,7 +5,7 @@
 # Fichiers d'entrée (Target & Ligand)
 # ─────────────────────────────────────────────────────────────────────────────
 inputs:
-  target      : "inputs/targets/1a1l_metal_site.pdb"  # Cible (ex: ion Zn²⁺ + DFHBI-1T)
+  target      : "inputs/targets/zn2+_1a1l_auto.pdb"  # Cible suivie Git (site Zn²⁺ 1A1L + DFHBI-1T)
   ligand      : "inputs/ligands/DFHBI-1T.sdf"        # Fluorophore (ex: DFHBI-1T)
 
 # ─────────────────────────────────────────────────────────────────────────────

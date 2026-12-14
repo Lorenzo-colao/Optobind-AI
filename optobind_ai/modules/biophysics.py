@@ -505,11 +505,12 @@ def annotate_top_candidates_solubility(
     if not validation_results or top_n <= 0:
         return
 
-    # Tri : candidats 'passed' en priorité, puis pLDDT décroissant, puis RMSD croissant
+    # Tri cohérent avec reporting.py : candidats 'passed' d'abord, puis composite_score décroissant, puis pLDDT
     ranked = sorted(
         validation_results,
         key=lambda v: (
             1 if v.passed else 0,
+            getattr(v, "composite_score", 0.0),
             v.plddt_mean,
             -v.rmsd if v.rmsd != float("inf") else -999.0,
         ),
@@ -615,19 +616,24 @@ def analyze_cysteines(
             except Exception:
                 pass
 
-        # 1. Extraction des atomes métalliques (hors acides aminés standards)
+        # 1. Extraction universelle des atomes métalliques (27 ions de METAL_ION_SPECS, hors AA standards)
         std_aa = {
             "ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE",
             "LEU", "LYS", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL",
         }
-        metal_elements = {"ZN", "FE", "CU", "MG", "MN", "NI", "CO", "CD", "CA"}
         metal_atoms = []
         for atom in structure.get_atoms():
-            if atom.parent.resname.upper() in std_aa:
+            resn = atom.parent.resname.upper()
+            if resn in std_aa:
                 continue
             elem = atom.element.strip().upper() if atom.element else ""
             name = atom.name.strip().upper()
-            if elem in metal_elements or any(name.startswith(m) for m in ["ZN", "FE", "CU", "MG", "MN", "NI", "CO", "CD"]):
+            clean_name = "".join(c for c in name if c.isalpha())
+            if (
+                _resolve_metal_spec(resn, name, elem) is not None
+                or clean_name in ALL_METAL_SYMBOLS
+                or any(name.startswith(m) for m in ("ZN", "FE", "CU", "MG", "MN", "NI", "CO", "CD", "HG", "PT", "AU", "PB"))
+            ):
                 metal_atoms.append(atom)
 
         # 2. Identification des résidus CYS

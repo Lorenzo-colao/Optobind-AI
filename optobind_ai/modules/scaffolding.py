@@ -553,7 +553,7 @@ def _collect_scaffolds(output_dir: Path, run_id: str, n_variants: int) -> list[S
     # Recherche robuste par nommage direct ou glob
     try:
         from tqdm import tqdm
-        iterator = tqdm(range(n_variants), desc="  [1/3] Génération scaffolds (dry-run)", unit="scaffold")
+        iterator = tqdm(range(n_variants), desc="  [1/3] Collecte scaffolds", unit="scaffold")
     except ImportError:
         iterator = range(n_variants)
 

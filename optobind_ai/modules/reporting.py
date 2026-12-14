@@ -218,6 +218,7 @@ def print_summary(
     report_path        : Path,
     plddt_threshold    : float,
     rmsd_threshold     : float,
+    cfg                : dict[str, Any] | None = None,
 ) -> None:
     """
     Affiche un tableau récapitulatif coloré en console.
@@ -254,7 +255,14 @@ def print_summary(
     _print(f"  Sequences optimisees: {len(sequences)}")
     _print(f"  Variants valides    : {GREEN}{n_pass} PASS{RESET}  /  {RED}{n_fail} FAIL{RESET}"
            + (f"  /  {YELLOW}{n_no_val} non valides{RESET}" if n_no_val else ""))
-    _print(f"  Seuils appliques    : pLDDT > {plddt_threshold}  |  RMSD < {rmsd_threshold} A  |  mRMSD <= 1.5 A  |  Cys = 0  |  %Hydro <= 35%  |  %Coil <= 45%  |  Rama <= 2%  |  Liab = 0")
+    from optobind_ai.utils.config import DEFAULT_CONFIG
+    val_cfg = {**DEFAULT_CONFIG["validation"], **((cfg or {}).get("validation") or {})}
+    _print(
+        f"  Seuils appliques    : pLDDT > {plddt_threshold}  |  RMSD < {rmsd_threshold} A  |  "
+        f"mRMSD < {val_cfg['motif_rmsd_threshold']} A  |  Cys <= {val_cfg['max_unpaired_cys']}  |  "
+        f"%Hydro <= {val_cfg['max_hydrophobic_sasa_pct']}%  |  %Coil <= {val_cfg['max_coil_pct']}%  |  "
+        f"Rama <= {val_cfg['max_ramachandran_outliers_pct']}%  |  Liab <= {val_cfg['max_liabilities']}"
+    )
     _print(f"{sep}")
 
     if validation_results:

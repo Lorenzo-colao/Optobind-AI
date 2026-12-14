@@ -799,6 +799,95 @@ class TestPdbBuilderAndOptimizations:
         _write_chai_fasta(fa_pb_pure, "MGGGGGG", "CCO", target_pdb=out_pb_pure)
         assert "fluorophore_reporter" not in fa_pb_pure.read_text(encoding="utf-8")
 
+    def test_modified_aa_selenomethionine_normalized_not_ligand(self, tmp_path):
+        """MSE (sélénométhionine) en HETATM doit être normalisé en MET (SE->SD) et exclu des ligands."""
+        from optobind_ai.modules.pdb_builder import inspect_structure, _parse_clean_pdb_atoms
+
+        pdb_mse = tmp_path / "mse_prot.pdb"
+        pdb_mse.write_text(
+            "ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00 20.00           N\n"
+            "ATOM      2  CA  ALA A   1       1.450   0.000   0.000  1.00 20.00           C\n"
+            "ATOM      3  C   ALA A   1       2.000   1.400   0.000  1.00 20.00           C\n"
+            "ATOM      4  O   ALA A   1       1.300   2.400   0.000  1.00 20.00           O\n"
+            "HETATM    5  N   MSE A   2       3.300   1.500   0.000  1.00 20.00           N\n"
+            "HETATM    6  CA  MSE A   2       4.000   2.800   0.000  1.00 20.00           C\n"
+            "HETATM    7  C   MSE A   2       5.500   2.700   0.000  1.00 20.00           C\n"
+            "HETATM    8  O   MSE A   2       6.100   1.600   0.000  1.00 20.00           O\n"
+            "HETATM    9  CB  MSE A   2       3.500   3.600   1.200  1.00 20.00           C\n"
+            "HETATM   10  CG  MSE A   2       4.200   4.900   1.400  1.00 20.00           C\n"
+            "HETATM   11 SE   MSE A   2       3.500   5.900   2.800  1.00 20.00          SE\n"
+            "HETATM   12  CE  MSE A   2       4.600   7.300   2.800  1.00 20.00           C\n"
+            "END\n",
+            encoding="utf-8",
+        )
+        atoms = _parse_clean_pdb_atoms(pdb_mse)
+        mse_atoms = [a for a in atoms if a["res_seq"] == 2]
+        assert all(a["res_name"] == "MET" and a["record"] == "ATOM" for a in mse_atoms)
+        assert any(a["atom_name"] == "SD" and a["element"] == "S" for a in mse_atoms)
+
+        info = inspect_structure(pdb_mse)
+        assert info["chains"][0]["n_residues"] == 2
+        assert len(info["ligands"]) == 0
+
+    def test_chai_restraints_chain_layout_biosensor_and_metal(self, tmp_path):
+        """Vérifie que _compute_chai_chain_layout aligne exactement la chaîne métal avec _write_chai_fasta."""
+        from optobind_ai.modules.validation import _compute_chai_chain_layout, _write_chai_restraints
+
+        # 1. ligand_pocket + Biosenseur (2 ligands : target + reporter) + métal -> chaîne métal = D
+        tgt_sdf = tmp_path / "tgt.sdf"
+        tgt_sdf.write_text("M  END\n$$$$\n", encoding="utf-8")
+        pdb_ternary_metal = tmp_path / "lp_bio_metal.pdb"
+        pdb_ternary_metal.write_text(
+            "REMARK   OptoBind-AI Automated Target PDB Builder (mode=ligand_pocket, source=TEST)\n"
+            "REMARK   OPTOBIND BIOSENSOR: true\n"
+            f"REMARK   OPTOBIND TARGET_LIGAND_SDF: {tgt_sdf.as_posix()}\n"
+            "ATOM      1  CA  CYS A   1       0.000   0.000   0.000  1.00 20.00           C\n"
+            "ATOM      2  SG  CYS A   1       1.800   0.000   0.000  1.00 20.00           S\n"
+            "HETATM    3  ZN   ZN A 100       4.000   0.000   0.000  1.00 20.00          ZN\n"
+            "END\n",
+            encoding="utf-8",
+        )
+        p_ch, m_ch = _compute_chai_chain_layout("CCO", target_pdb=pdb_ternary_metal)
+        assert (p_ch, m_ch) == ("A", "D")
+
+        rest_csv = tmp_path / "rest.csv"
+        ok = _write_chai_restraints(
+            rest_csv, pdb_ternary_metal, motif_positions=[5], protein_seq="AAAACAAAAA", ligand_smiles="CCO"
+        )
+        assert ok is True
+        assert ",D,,A,C5,pocket," in rest_csv.read_text(encoding="utf-8")
+
+        # 2. metal_site sans biosenseur -> métal sur chaîne B (aucun ligand fantôme)
+        pdb_metal_pure = tmp_path / "metal_pure.pdb"
+        pdb_metal_pure.write_text(
+            "REMARK   OptoBind-AI Automated Target PDB Builder (mode=metal_site, source=TEST)\n"
+            "REMARK   OPTOBIND BIOSENSOR: false\n"
+            "ATOM      1  SG  CYS A   1       1.800   0.000   0.000  1.00 20.00           S\n"
+            "HETATM    2  ZN   ZN A 100       4.000   0.000   0.000  1.00 20.00          ZN\n"
+            "END\n",
+            encoding="utf-8",
+        )
+        assert _compute_chai_chain_layout("CCO", target_pdb=pdb_metal_pure) == ("A", "B")
+
+    def test_analyze_cysteines_universal_27_metals(self, tmp_path):
+        """analyze_cysteines doit reconnaître les métaux lourds de METAL_ION_SPECS (ex: HG, PT, PB)."""
+        from optobind_ai.modules.biophysics import analyze_cysteines
+
+        pdb_hg = tmp_path / "hg_cys.pdb"
+        pdb_hg.write_text(
+            "ATOM      1  N   CYS A   1       0.000   0.000   0.000  1.00 20.00           N\n"
+            "ATOM      2  CA  CYS A   1       1.450   0.000   0.000  1.00 20.00           C\n"
+            "ATOM      3  SG  CYS A   1       2.000   1.500   0.000  1.00 20.00           S\n"
+            "HETATM    4 HG    HG B 100       4.300   1.500   0.000  1.00 20.00          HG\n"
+            "END\n",
+            encoding="utf-8",
+        )
+        res = analyze_cysteines(pdb_hg)
+        assert res["total_cys"] == 1
+        assert res["metal_coord"] == [1]
+        assert res["n_unpaired"] == 0
+
+
 
 
 
