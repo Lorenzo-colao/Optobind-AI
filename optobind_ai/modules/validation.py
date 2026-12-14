@@ -396,6 +396,94 @@ def _resolve_chai_env() -> dict[str, str]:
     return env
 
 
+def _chai_vram_cache_prelude(max_seq_len: int) -> str:
+    """
+    Génère le préambule Python exécuté dans les sous-processus batch Chai-1 :
+      1. Active TF32 + ``torch.device("cuda:0")`` (évite le piège interne ``chai_lab`` où
+         ``torch.device("cuda") != torch.device("cuda:0")`` forçait un chargement CPU RAM).
+      2. Met réellement en cache les 6 composants TorchScript de Chai-1 en VRAM sur GPU
+         >= 20 Go (``chai_lab.chai1.load_exported`` n'ayant aucun cache natif, il rechargeait
+         5,6 Go depuis le disque à CHAQUE séquence !).
+      3. Mémoïse les embeddings ESM-2 par séquence et garde ESM-2 résident en VRAM sur GPU
+         >= 30 Go (évite l'offload 6 Go GPU → CPU → GPU à chaque séquence).
+    """
+    return f"""
+import gc, os, sys, json, time, pathlib, shutil
+from contextlib import contextmanager
+
+os.environ["MPLBACKEND"] = "Agg"
+os.environ["DISABLE_PANDERA_IMPORT_WARNING"] = "True"
+try:
+    import matplotlib
+    matplotlib.use("Agg")
+except Exception:
+    pass
+
+import torch
+if torch.cuda.is_available():
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cudnn.allow_tf32 = True
+    torch.backends.cudnn.benchmark = True
+    try:
+        torch.set_float32_matmul_precision("high")
+    except Exception:
+        pass
+
+total_vram_gb = 0.0
+is_high_vram = False
+if torch.cuda.is_available():
+    total_vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
+    if total_vram_gb >= 30 or (total_vram_gb >= 20 and {max_seq_len} <= 350):
+        is_high_vram = True
+
+chai_device = torch.device("cuda:0") if torch.cuda.is_available() else torch.device("cpu")
+
+import chai_lab.chai1 as _chai1_mod
+from chai_lab.chai1 import run_inference
+
+# Cache VRAM persistant des 6 sous-modèles TorchScript Chai-1 (~5,6 Go)
+if is_high_vram and hasattr(_chai1_mod, "load_exported"):
+    _ORIG_LOAD_EXPORTED = _chai1_mod.load_exported
+    _VRAM_COMP_CACHE = {{}}
+    def _cached_load_exported(comp_key, device):
+        dev = torch.device("cuda:0") if (isinstance(device, torch.device) and device.type == "cuda" and device.index is None) else device
+        key = (comp_key, str(dev))
+        if key not in _VRAM_COMP_CACHE:
+            _VRAM_COMP_CACHE[key] = _ORIG_LOAD_EXPORTED(comp_key, dev)
+        return _VRAM_COMP_CACHE[key]
+    _chai1_mod.load_exported = _cached_load_exported
+
+# Mémoïsation par séquence + résidence VRAM d'ESM-2 3B (sur GPU >= 30 Go type A100 40/80 Go)
+try:
+    from chai_lab.data.dataset.embeddings import esm as _esm_mod
+    if total_vram_gb >= 30.0 and hasattr(_esm_mod, "esm_model"):
+        @contextmanager
+        def _resident_esm_model(device):
+            dev = torch.device("cuda:0") if (isinstance(device, torch.device) and device.type == "cuda" and device.index is None) else device
+            local_esm_path = _esm_mod.downloads_path.joinpath("esm/traced_sdpa_esm2_t36_3B_UR50D_fp16.pt")
+            _esm_mod.download_if_not_exists(_esm_mod.ESM_URL, local_esm_path)
+            if len(_esm_mod._esm_model) == 0:
+                m = torch.jit.load(local_esm_path).to(dev) if dev == torch.device("cuda:0") else torch.jit.load(local_esm_path, map_location="cpu").to(dev)
+                m.eval()
+                _esm_mod._esm_model.append(m)
+            [m] = _esm_mod._esm_model
+            yield m  # Reste en VRAM sans offload CPU inutile sur A100 !
+        _esm_mod.esm_model = _resident_esm_model
+
+    if hasattr(_esm_mod, "_get_esm_contexts_for_sequences"):
+        _ORIG_GET_ESM = _esm_mod._get_esm_contexts_for_sequences
+        _ESM_SEQ_CACHE = {{}}
+        def _cached_get_esm(prot_sequences, device):
+            missing = {{s for s in prot_sequences if s not in _ESM_SEQ_CACHE}}
+            if missing:
+                _ESM_SEQ_CACHE.update(_ORIG_GET_ESM(missing, device))
+            return {{s: _ESM_SEQ_CACHE[s] for s in prot_sequences}}
+        _esm_mod._get_esm_contexts_for_sequences = _cached_get_esm
+except Exception:
+    pass
+"""
+
+
 def _run_chai1_batch(
     sequences   : list[DesignedSequence],
     ligand_file : Path,
@@ -477,48 +565,18 @@ def _run_chai1_batch(
     samples  = int(cfg.get("num_diffn_samples", 1))
     use_esm  = bool(cfg.get("use_esm_embeddings", True))
 
+    prelude = _chai_vram_cache_prelude(max_seq_len)
     batch_runner_py = f"""
-import os
-import sys
-import json
-import time
-import pathlib
-import shutil
-
-os.environ["MPLBACKEND"] = "Agg"
-os.environ["DISABLE_PANDERA_IMPORT_WARNING"] = "True"
 try:
-    import matplotlib
-    matplotlib.use("Agg")
-except Exception:
-    pass
-
-try:
-    import torch
-    # Activer TensorFloat-32 et semi-précision pour une inférence VRAM ultra-rapide
-    if torch.cuda.is_available():
-        torch.backends.cuda.matmul.allow_tf32 = True
-        torch.backends.cudnn.allow_tf32 = True
-        torch.backends.cudnn.benchmark = True
-        try:
-            torch.set_float32_matmul_precision("high")
-        except Exception:
-            pass
-    # Activer low_memory=False sur GPU >= 30 Go (A100/G4) OU >= 20 Go (NVIDIA L4 22.5 Go) pour chaînes <= 350 AA
-    is_high_vram = False
-    if torch.cuda.is_available():
-        total_vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
-        if total_vram_gb >= 30 or (total_vram_gb >= 20 and {max_seq_len} <= 350):
-            is_high_vram = True
-    from chai_lab.chai1 import run_inference
+{textwrap.indent(prelude, "    ")}
 except Exception as exc:
-    print(f"CHAI1_INIT_FAIL: {{exc}}", file=sys.stderr)
+    print(f"CHAI1_INIT_FAIL: {{exc}}", file=sys.stderr, flush=True)
     sys.exit(1)
 
 with open('{tasks_file.as_posix()}', 'r', encoding='utf-8') as f:
     task_list = json.load(f)
 
-vram_mode = "Direct VRAM (haute vitesse)" if is_high_vram else "Low-Memory (<20 Go)"
+vram_mode = f"Direct VRAM + Cache Persistant ({{total_vram_gb:.0f}} Go)" if is_high_vram else "Low-Memory (<20 Go)"
 print(f"CHAI1_SESSION_START: {{len(task_list)}} séquences à replier avec poids chauds en VRAM [Mode : {{vram_mode}}].", flush=True)
 
 for i, t in enumerate(task_list, 1):
@@ -544,7 +602,7 @@ for i, t in enumerate(task_list, 1):
             cands = run_inference(
                 fasta_file=fasta_p,
                 output_dir=out_p,
-                device=torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu"),
+                device=chai_device,
                 constraint_path=constraint_p if (constraint_p and constraint_p.exists()) else None,
                 num_trunk_recycles={recycles},
                 num_diffn_samples={samples},
@@ -561,7 +619,7 @@ for i, t in enumerate(task_list, 1):
                 pass
             try:
                 del cands
-                if torch.cuda.is_available():
+                if not is_high_vram and torch.cuda.is_available():
                     torch.cuda.empty_cache()
             except Exception:
                 pass
@@ -769,7 +827,7 @@ for attempt in range(1, max_retries + 1):
         cands = run_inference(
             fasta_file=fasta_p,
             output_dir=out_p,
-            device=torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu"),
+            device=torch.device("cuda:0") if torch.cuda.is_available() else torch.device("cpu"),
             constraint_path=constraint_p if (constraint_p and constraint_p.exists()) else None,
             num_trunk_recycles={recycles},
             num_diffn_samples={samples},
@@ -2243,26 +2301,10 @@ def run_differential_allostery_validation(
     samples = max(1, min(2, int(af_cfg.get("num_diffn_samples", 3))))  # 2 samples max pour vitesse 1.5x sur Apo/OffTarget
     use_esm = bool(af_cfg.get("use_esm_embeddings", True))
 
+    allo_prelude = _chai_vram_cache_prelude(max_seq_len)
     batch_runner_py = f"""
-import gc, os, sys, json, time, pathlib, shutil
-os.environ["MPLBACKEND"] = "Agg"
-os.environ["DISABLE_PANDERA_IMPORT_WARNING"] = "True"
 try:
-    import torch
-    if torch.cuda.is_available():
-        torch.backends.cuda.matmul.allow_tf32 = True
-        torch.backends.cudnn.allow_tf32 = True
-        torch.backends.cudnn.benchmark = True
-        try:
-            torch.set_float32_matmul_precision("high")
-        except Exception:
-            pass
-    is_high_vram = False
-    if torch.cuda.is_available():
-        vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
-        if vram_gb >= 30 or (vram_gb >= 20 and {max_seq_len} <= 350):
-            is_high_vram = True
-    from chai_lab.chai1 import run_inference
+{textwrap.indent(allo_prelude, "    ")}
 except Exception as exc:
     print(f"ALLO_INIT_FAIL: {{exc}}", file=sys.stderr, flush=True)
     sys.exit(1)
@@ -2284,7 +2326,7 @@ for i, t in enumerate(task_list, 1):
             cands = run_inference(
                 fasta_file=fasta_p,
                 output_dir=out_p,
-                device=torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu"),
+                device=chai_device,
                 constraint_path=None,
                 num_trunk_recycles={recycles},
                 num_diffn_samples={samples},
@@ -2292,9 +2334,10 @@ for i, t in enumerate(task_list, 1):
                 low_memory=not is_high_vram,
             )
             del cands
-            gc.collect()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
+            if not is_high_vram:
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
             print(f"ALLO_DONE:{{i}}/{{len(task_list)}}:{{name}}:{{time.time()-t0:.1f}}", flush=True)
             break
         except Exception as exc:

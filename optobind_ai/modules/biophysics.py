@@ -1381,6 +1381,14 @@ def analyze_buns(
                 is_water = resn in _WATER_RESNAMES
                 is_std_aa = resn in _STD_AA_3
 
+                # Pré-calcul des coordonnées lourdes pour les ligands organiques (exclut les N tertiaires/amidiques deg>=3)
+                lig_heavy_coords: list[np.ndarray] = []
+                if not is_std_aa and not is_water:
+                    for a_h in res:
+                        if _atom_element(a_h) != "H":
+                            lig_heavy_coords.append(a_h.coord)
+                lig_heavy_arr = np.asarray(lig_heavy_coords, dtype=np.float64) if len(lig_heavy_coords) >= 4 else None
+
                 for atom in res:
                     elem = _atom_element(atom)
                     if elem == "H":
@@ -1409,8 +1417,16 @@ def analyze_buns(
                     polar_is_backbone.append(is_bb)
                     polar_is_ligand.append(is_lig)
 
+                    # Exclure les azotes tertiaires / amidiques de ligand (deg covalent >= 3, sans H ni doublet accepteur fort, ex: DFHBI-1T:N2)
+                    is_tertiary_lig_n = False
+                    if is_lig and elem == "N" and lig_heavy_arr is not None:
+                        dists_lig = np.linalg.norm(lig_heavy_arr - atom.coord, axis=1)
+                        cov_deg = int(np.sum((dists_lig > 0.1) & (dists_lig <= 1.78)))
+                        if cov_deg >= 3:
+                            is_tertiary_lig_n = True
+
                     # Candidat BUNS : atome polaire de chaîne latérale ou de ligand enfoui
-                    if not is_water and not is_bb:
+                    if not is_water and not is_bb and not is_tertiary_lig_n:
                         atom_sasa = float(getattr(atom, "sasa", 99.0))
                         if atom_sasa < sasa_cutoff:
                             cand_indices.append(idx)
@@ -1586,10 +1602,16 @@ def analyze_fluorophore_photophysics(
         cov_neighbors = flr_tree.query_ball_point(coords, r=1.78)
         degrees = np.asarray([max(0, len(nbs) - 1) for nbs in cov_neighbors], dtype=np.int32)
 
-        # Cœur conjugué : atomes de degré >= 2 + O/N directement rattachés à un atome de degré >= 2
-        core_mask = degrees >= 2
+        # Cœur conjugué sp2 : atomes de degré 2 ou 3 (exclut les groupes sp3 comme -CH2-CF3 de DFHBI-1T)
+        # + O/N terminaux directement rattachés au cœur conjugué
+        sp3_center = (degrees >= 4)
+        adj_to_sp3 = np.array(
+            [any(sp3_center[j] for j in nbs if j != i) for i, nbs in enumerate(cov_neighbors)],
+            dtype=bool,
+        )
+        core_mask = (degrees >= 2) & (degrees <= 3) & (~adj_to_sp3)
         for i, nbs in enumerate(cov_neighbors):
-            if not core_mask[i] and elems[i] in ("O", "N"):
+            if not core_mask[i] and elems[i] in ("O", "N") and not adj_to_sp3[i]:
                 if any(core_mask[j] for j in nbs if j != i):
                     core_mask[i] = True
 

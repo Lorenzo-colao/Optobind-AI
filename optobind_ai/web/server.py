@@ -524,7 +524,7 @@ def _stage_from_log_line(line: str, cur_stage: str, cur_pct: int) -> tuple[str, 
         return "solubility", max(cur_pct, 93)
     if "RAPPORT :" in line or "Rapport sauvegardé" in line:
         return "reporting", max(cur_pct, 97)
-    if "Pipeline terminé avec succès" in line or "Run terminé avec succès" in line or "OPTOBIND TERMINÉ" in line.upper():
+    if "Pipeline OptoBind-AI terminé avec succès" in line or "Pipeline terminé avec succès" in line or "Run terminé avec succès" in line:
         return "completed", 100
     return cur_stage, cur_pct
 
