@@ -112,16 +112,22 @@ def run_rfdiffusion(
     seed      = cfg.get("seed", 42)
     use_cuda  = cfg.get("use_cuda", True)
 
-    default_workers = 2
+    default_workers = min(2, max(1, n_variants))
     try:
         import torch
         if use_cuda and torch.cuda.is_available():
             vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
-            if vram_gb >= 30:  # A100 (40/80 Go) ou G4 (96 Go) : mise à l'échelle jusqu'à 4 workers
+            if vram_gb >= 60:    # A100-80GB / H100 / G4 : jusqu'à 4 workers GPU simultanés
                 default_workers = min(4, n_variants)
+            elif vram_gb >= 30:  # A100-40GB : jusqu'à 3 workers GPU simultanés
+                default_workers = min(3, n_variants)
     except ImportError:
         pass
-    num_workers = int(cfg.get("num_workers", default_workers))
+    raw_workers = cfg.get("num_workers", 0)
+    if raw_workers is None or str(raw_workers).strip().lower() in ("", "0", "auto", "none"):
+        num_workers = default_workers
+    else:
+        num_workers = max(1, min(int(raw_workers), max(1, n_variants)))
 
     # Auto-détection des hotspots depuis contigs si binder design (/0 ou /)
     if not hotspots and auto_hotspots and ("/" in contigs or "/0" in contigs):

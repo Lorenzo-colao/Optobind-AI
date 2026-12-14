@@ -214,9 +214,8 @@ def build_boltz2_yaml(
     elif mode == "ligand_pocket" and is_biosensor is True:
         sequences.append(_protein_entry(protein_seq, allow_msa=False))
         tgt_smi = (
-            _sdf_to_smiles(target_lig_sdf, _log)
-            if (target_lig_sdf and target_lig_sdf.is_file())
-            else ""
+            meta.get("target_ligand_smiles")
+            or (_sdf_to_smiles(target_lig_sdf, _log) if (target_lig_sdf and target_lig_sdf.is_file()) else "")
         )
         rep_smi = (
             _sdf_to_smiles(reporter_sdf, _log)

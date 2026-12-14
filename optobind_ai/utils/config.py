@@ -35,7 +35,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "contigs"             : "auto",
         "hotspot_residues"    : [],
         "auto_hotspots"       : True,
-        "num_workers"         : 2,
+        "num_workers"         : 0,           # 0 = auto (4 workers sur A100-80GB, 3 sur A100-40GB, 2 sur L4/T4)
         "use_cuda"            : True,
         "seed"                : 42,
     },

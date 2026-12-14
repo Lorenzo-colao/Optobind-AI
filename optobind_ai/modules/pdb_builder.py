@@ -1393,10 +1393,32 @@ def build_target_pdb(
             except Exception as exc:
                 warnings_list.append(f"Fluorophore rapporteur non placé : {exc}")
 
-        # Générer également un fichier SDF 3D compagnon du ligand cible pour Chai-1
+        # Générer également un fichier SDF 3D compagnon + résoudre le SMILES canonique exact (RCSB CCD → RDKit)
         target_sdf_path = out_path.with_suffix(".sdf")
         _write_minimal_sdf(lig_res["atoms"], target_sdf_path, title=lig_res["res_name"])
         resolved_sdf = reporter_sdf_path if reporter_sdf_path else target_sdf_path
+
+        target_smiles = ""
+        try:
+            import requests as _req
+            ccd_resp = _req.get(f"https://data.rcsb.org/rest/v1/core/chemcomp/{lig_res['res_name'].strip().upper()}", timeout=6)
+            if ccd_resp.status_code == 200:
+                ccd_json = ccd_resp.json()
+                for desc in ccd_json.get("pdbx_chem_comp_descriptor", []):
+                    if desc.get("type") in ("SMILES_CANONICAL", "SMILES") and desc.get("descriptor"):
+                        target_smiles = str(desc["descriptor"]).strip()
+                        if desc.get("type") == "SMILES_CANONICAL":
+                            break
+        except Exception:
+            pass
+        if not target_smiles:
+            try:
+                from rdkit import Chem
+                m_lig = Chem.MolFromMolFile(str(target_sdf_path))
+                if m_lig:
+                    target_smiles = Chem.MolToSmiles(m_lig)
+            except Exception:
+                pass
 
         pdb_lines = [
             f"REMARK   OptoBind-AI Automated Target PDB Builder (mode=ligand_pocket, source={source})",
@@ -1406,6 +1428,8 @@ def build_target_pdb(
             f"REMARK   OPTOBIND HOTSPOTS: {','.join(hotspots)}",
             f"REMARK   OPTOBIND TARGET_LIGAND_SDF: {target_sdf_path.as_posix()}",
         ]
+        if target_smiles:
+            pdb_lines.append(f"REMARK   OPTOBIND TARGET_LIGAND_SMILES: {target_smiles}")
         if reporter_sdf_path:
             pdb_lines.append(f"REMARK   OPTOBIND REPORTER_SDF: {reporter_sdf_path.as_posix()}")
 
@@ -1636,6 +1660,7 @@ def extract_biosensor_metadata(pdb_path: Path | str | None) -> dict[str, Any]:
         "mode": None,
         "biosensor": None,
         "target_ligand_sdf": None,
+        "target_ligand_smiles": "",
         "reporter_sdf": None,
         "target_protein_sequence": "",
     }
@@ -1664,6 +1689,8 @@ def extract_biosensor_metadata(pdb_path: Path | str | None) -> dict[str, Any]:
                         raw = line.split("OPTOBIND TARGET_LIGAND_SDF:", 1)[1].strip()
                         if raw:
                             meta["target_ligand_sdf"] = Path(raw)
+                    elif "OPTOBIND TARGET_LIGAND_SMILES:" in line:
+                        meta["target_ligand_smiles"] = line.split("OPTOBIND TARGET_LIGAND_SMILES:", 1)[1].strip()
                     elif "OPTOBIND REPORTER_SDF:" in line:
                         raw = line.split("OPTOBIND REPORTER_SDF:", 1)[1].strip()
                         if raw:

@@ -1301,6 +1301,32 @@ class TestPdbBuilderAndOptimizations:
         job.append_log("MODULE 3ter : Boltz-2 (Consensus Orthogonal & Affinité ΔG/Kd)")
         assert job.stage == "boltz2" and job.progress_pct >= 90
 
+    def test_chai_multiworker_vram_scaling_and_group_sharding(self):
+        """Vérifie le scaling VRAM A100-80GB/40GB/L4 et le sharding groupé pour mémoïsation ESM-2."""
+        from optobind_ai.modules.validation import (
+            _detect_optimal_chai_workers,
+            _shard_tasks_for_workers,
+        )
+
+        # A100-80GB -> 3 workers ; A100-40GB -> 2 workers ; L4 22.5GB -> 1 worker
+        assert _detect_optimal_chai_workers(9, 100, use_cuda=True, vram_gb_override=79.2) == 3
+        assert _detect_optimal_chai_workers(9, 100, use_cuda=True, vram_gb_override=40.0) == 2
+        assert _detect_optimal_chai_workers(9, 100, use_cuda=True, vram_gb_override=22.5) == 1
+        assert _detect_optimal_chai_workers(2, 100, use_cuda=True, vram_gb_override=79.2) == 2
+
+        # Sharding groupé Allostérie : Apo et OffTarget d'un même candidat restent sur le même worker
+        tasks = [
+            {"name": "c1__apo", "group": "c1"}, {"name": "c1__off", "group": "c1"},
+            {"name": "c2__apo", "group": "c2"}, {"name": "c2__off", "group": "c2"},
+            {"name": "c3__apo", "group": "c3"}, {"name": "c3__off", "group": "c3"},
+        ]
+        shards = _shard_tasks_for_workers(tasks, 3, group_key="group")
+        assert len(shards) == 3
+        for sh in shards:
+            assert len(sh) == 2
+            assert len({t["group"] for t in sh}) == 1
+
+
 
 
 

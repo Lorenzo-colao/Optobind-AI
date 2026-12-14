@@ -327,7 +327,7 @@ def build_boltzgen_yaml(
         entities.append({"protein": {"id": _next_chain(), "sequence": seq_spec}})
 
         tgt_src = target_lig_sdf if (target_lig_sdf and target_lig_sdf.is_file()) else ligand_file
-        tgt_smi = _sdf_to_smiles(tgt_src, _log)
+        tgt_smi = meta.get("target_ligand_smiles") or _sdf_to_smiles(tgt_src, _log)
         if tgt_smi:
             entities.append({"ligand": {"id": _next_chain(), "smiles": tgt_smi}})
 

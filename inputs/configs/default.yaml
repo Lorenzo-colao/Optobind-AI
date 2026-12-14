@@ -37,7 +37,7 @@ rfdiffusion:
   # Résidus chauds (hotspots) imposant la poche de liaison (ex: A12+A34)
   hotspot_residues  : []
   auto_hotspots     : true
-  num_workers       : 2            # Parallélisme multi-scaffolds (2x plus rapide sur GPU)
+  num_workers       : 0            # 0 = auto-scaling VRAM (4 workers sur A100-80GB, 3 sur A100-40GB, 2 sur L4/T4)
   use_cuda          : true
   seed              : 42
 

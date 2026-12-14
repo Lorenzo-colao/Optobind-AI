@@ -396,6 +396,76 @@ def _resolve_chai_env() -> dict[str, str]:
     return env
 
 
+def _detect_optimal_chai_workers(
+    n_tasks: int,
+    max_seq_len: int,
+    use_cuda: bool = True,
+    cfg: dict[str, Any] | None = None,
+    vram_gb_override: float | None = None,
+) -> int:
+    """
+    Détermine le nombre optimal de workers GPU Chai-1 concurrents selon la VRAM disponible.
+    Chaque worker résident (6 modèles Chai-1 + ESM-2 3B + activations <= 350 AA) consomme
+    ~10–12 Go de VRAM :
+      - GPU >= 60 Go (A100-80GB / H100 / G4) : jusqu'à 3 workers concurrents (~32 Go / 80 Go)
+      - GPU >= 36 Go (A100-40GB)             : jusqu'à 2 workers concurrents (~22 Go / 40 Go)
+      - GPU <  36 Go (L4 / T4) ou CPU        : 1 worker
+    """
+    if n_tasks <= 1 or not use_cuda:
+        return 1
+    explicit = (cfg or {}).get("chai_workers")
+    if explicit is not None and str(explicit).strip().lower() not in ("", "0", "auto", "none"):
+        try:
+            return max(1, min(int(explicit), n_tasks))
+        except ValueError:
+            pass
+
+    vram_gb = vram_gb_override
+    if vram_gb is None:
+        vram_gb = 0.0
+        try:
+            import torch
+            if torch.cuda.is_available():
+                vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
+        except Exception:
+            pass
+
+    if max_seq_len <= 350:
+        if vram_gb >= 60.0:
+            return min(3, n_tasks)
+        if vram_gb >= 36.0:
+            return min(2, n_tasks)
+    elif max_seq_len <= 600 and vram_gb >= 60.0:
+        return min(2, n_tasks)
+    return 1
+
+
+def _shard_tasks_for_workers(
+    tasks: list[dict[str, Any]],
+    n_workers: int,
+    group_key: str | None = None,
+) -> list[list[dict[str, Any]]]:
+    """
+    Répartit ``tasks`` sur ``n_workers`` shards équilibrés.
+    Si ``group_key`` est fourni (ex: ``"group"`` en Allostérie), toutes les tâches partageant
+    la même séquence protéique restent sur le même worker (100 % de hit sur ``_ESM_SEQ_CACHE``).
+    """
+    k = max(1, min(n_workers, len(tasks)))
+    shards: list[list[dict[str, Any]]] = [[] for _ in range(k)]
+    if group_key:
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for t in tasks:
+            g = str(t.get(group_key, t.get("name", "")))
+            groups.setdefault(g, []).append(t)
+        for g_tasks in groups.values():
+            target_idx = min(range(k), key=lambda idx: len(shards[idx]))
+            shards[target_idx].extend(g_tasks)
+    else:
+        for idx, t in enumerate(tasks):
+            shards[idx % k].append(t)
+    return [s for s in shards if s]
+
+
 def _chai_vram_cache_prelude(max_seq_len: int) -> str:
     """
     Génère le préambule Python exécuté dans les sous-processus batch Chai-1 :
@@ -556,8 +626,8 @@ def _run_chai1_batch(
         logger.info("  🔒 Contraintes de coordination métallique Chai-1 activées par squelette")
 
     import json as _json
-    tasks_file = fasta_dir / "batch_tasks.json"
-    tasks_file.write_text(_json.dumps(tasks), encoding="utf-8")
+    import queue as _queue
+    import threading as _threading
 
     python_env_path = sys.executable
     max_seq_len = max((len(s.sequence) for s in sequences), default=100)
@@ -565,26 +635,35 @@ def _run_chai1_batch(
     samples  = int(cfg.get("num_diffn_samples", 1))
     use_esm  = bool(cfg.get("use_esm_embeddings", True))
 
+    n_workers = _detect_optimal_chai_workers(len(tasks), max_seq_len, use_cuda=use_cuda, cfg=cfg)
+    shards = _shard_tasks_for_workers(tasks, n_workers)
+    n_active = len(shards)
+
     prelude = _chai_vram_cache_prelude(max_seq_len)
-    batch_runner_py = f"""
+    base_env = _resolve_chai_env()
+    threads_per_w = max(1, (os.cpu_count() or 4) // max(1, n_active))
+    base_env["OMP_NUM_THREADS"] = str(threads_per_w)
+    base_env["MKL_NUM_THREADS"] = str(threads_per_w)
+
+    def _build_worker_py(shard_tasks_file: Path, worker_tag: str) -> str:
+        return f"""
 try:
 {textwrap.indent(prelude, "    ")}
 except Exception as exc:
-    print(f"CHAI1_INIT_FAIL: {{exc}}", file=sys.stderr, flush=True)
+    print(f"CHAI1_INIT_FAIL: {worker_tag} {{exc}}", file=sys.stderr, flush=True)
     sys.exit(1)
 
-with open('{tasks_file.as_posix()}', 'r', encoding='utf-8') as f:
+with open('{shard_tasks_file.as_posix()}', 'r', encoding='utf-8') as f:
     task_list = json.load(f)
 
 vram_mode = f"Direct VRAM + Cache Persistant ({{total_vram_gb:.0f}} Go)" if is_high_vram else "Low-Memory (<20 Go)"
-print(f"CHAI1_SESSION_START: {{len(task_list)}} séquences à replier avec poids chauds en VRAM [Mode : {{vram_mode}}].", flush=True)
+print(f"CHAI1_SESSION_START: {worker_tag} — {{len(task_list)}} séquences [{{vram_mode}}]", flush=True)
 
 for i, t in enumerate(task_list, 1):
     out_p = pathlib.Path(t['out'])
     fasta_p = pathlib.Path(t['fasta'])
     name = t['name']
 
-    # Nettoyer le répertoire de sortie pour Chai-1
     if out_p.exists():
         for item in out_p.iterdir():
             if item.is_dir():
@@ -597,7 +676,7 @@ for i, t in enumerate(task_list, 1):
     for attempt in range(1, max_retries + 1):
         try:
             t0 = time.time()
-            print(f"CHAI1_ITEM_START: {{i}}/{{len(task_list)}}:{{name}}", flush=True)
+            print(f"CHAI1_ITEM_START: {worker_tag} {{i}}/{{len(task_list)}}:{{name}}", flush=True)
             constraint_p = pathlib.Path(t['constraint']) if t.get('constraint') else None
             cands = run_inference(
                 fasta_file=fasta_p,
@@ -609,7 +688,6 @@ for i, t in enumerate(task_list, 1):
                 use_esm_embeddings={use_esm},
                 low_memory=not is_high_vram,
             )
-            # Sauvegarder la matrice PAE (Predicted Aligned Error) pour analyse inter-domaines
             try:
                 if hasattr(cands, "pae") and cands.pae is not None:
                     import numpy as _np
@@ -624,7 +702,7 @@ for i, t in enumerate(task_list, 1):
             except Exception:
                 pass
             elapsed = time.time() - t0
-            print(f"CHAI1_ITEM_DONE: {{i}}/{{len(task_list)}}:{{name}}:{{elapsed:.1f}}", flush=True)
+            print(f"CHAI1_ITEM_DONE: {worker_tag} {{i}}/{{len(task_list)}}:{{name}}:{{elapsed:.1f}}", flush=True)
             break
         except Exception as exc:
             err_str = str(exc)
@@ -639,77 +717,99 @@ for i, t in enumerate(task_list, 1):
 print("CHAI1_SESSION_DONE", flush=True)
 sys.exit(0)
 """
-    env = _resolve_chai_env()
 
-    cmd = [python_env_path, "-u", "-c", batch_runner_py]
-    logger.info("  [CHAI-1 BATCH] Lancement de la session d'inférence persistante (modèle conservé en VRAM)...")
+    if n_active > 1:
+        logger.info("  ⚡ [CHAI-1 BATCH] Parallélisme GPU actif : %d workers VRAM persistants pour %d séquences...", n_active, len(tasks))
+    else:
+        logger.info("  [CHAI-1 BATCH] Lancement de la session d'inférence persistante (modèle conservé en VRAM)...")
 
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-        env=env,
-    )
-    stdout_lines: list[str] = []
+    procs: list[subprocess.Popen] = []
+    worker_logs: list[list[str]] = [[] for _ in range(n_active)]
+    log_q: _queue.Queue = _queue.Queue()
+
+    def _reader(w_i: int, p_obj: subprocess.Popen) -> None:
+        if p_obj.stdout:
+            for ln in iter(p_obj.stdout.readline, ""):
+                worker_logs[w_i].append(ln)
+                log_q.put((w_i, ln))
+            p_obj.stdout.close()
+        log_q.put((w_i, None))
+
+    for w_i, shard in enumerate(shards):
+        sf = fasta_dir / f"batch_tasks_w{w_i}.json"
+        sf.write_text(_json.dumps(shard), encoding="utf-8")
+        w_tag = f"W{w_i + 1}/{n_active}" if n_active > 1 else "W1"
+        w_py = _build_worker_py(sf, w_tag)
+        p = subprocess.Popen(
+            [python_env_path, "-u", "-c", w_py],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            env=base_env,
+        )
+        procs.append(p)
+        _threading.Thread(target=_reader, args=(w_i, p), daemon=True).start()
+
     evaluated_results: dict[str, ValidationResult] = {}
     seq_map = {s.name: s for s in sequences}
+    done_count = 0
+    alive = n_active
 
-    import time as _time
-    if proc.stdout:
-        for line in iter(proc.stdout.readline, ""):
-            stdout_lines.append(line)
-            line_str = line.strip()
+    while alive > 0:
+        _, line = log_q.get()
+        if line is None:
+            alive -= 1
+            continue
+        line_str = line.strip()
 
-            if line_str.startswith("CHAI1_SESSION_START:"):
-                total_s = line_str.split(":", 1)[1].strip()
-                logger.info("  ⏳ Modèle Chai-1 prêt en VRAM — Début du repliement (%s)...", total_s)
+        if line_str.startswith("CHAI1_SESSION_START:"):
+            total_s = line_str.split(":", 1)[1].strip()
+            logger.info("  ⏳ Modèle Chai-1 prêt en VRAM — %s", total_s)
 
-            elif line_str.startswith("CHAI1_ITEM_START:"):
-                parts = line_str.split(":", 2)
-                progress = parts[1].strip()
-                item_name = parts[2].strip() if len(parts) > 2 else ""
-                logger.info("     ▸ [Chai-1 %s] Repliement en cours de %s...", progress, item_name)
+        elif line_str.startswith("CHAI1_ITEM_START:"):
+            parts = line_str.split(":", 2)
+            progress = parts[1].strip()
+            item_name = parts[2].strip() if len(parts) > 2 else ""
+            logger.info("     ▸ [Chai-1 %s] Repliement en cours de %s...", progress, item_name)
 
-            elif line_str.startswith("CHAI1_ITEM_DONE:"):
-                parts = line_str.split(":", 3)
-                progress = parts[1].strip()
-                item_name = parts[2].strip() if len(parts) > 2 else ""
-                dur = parts[3].strip() if len(parts) > 3 else ""
-                dur_str = f" ({dur}s)" if dur else ""
+        elif line_str.startswith("CHAI1_ITEM_DONE:"):
+            parts = line_str.split(":", 3)
+            progress = parts[1].strip()
+            item_name = parts[2].strip() if len(parts) > 2 else ""
+            dur = parts[3].strip() if len(parts) > 3 else ""
+            dur_str = f" ({dur}s)" if dur else ""
+            done_count += 1
 
-                seq_obj = seq_map.get(item_name)
-                if seq_obj:
-                    res = _evaluate_single_prediction(
-                        seq         = seq_obj,
-                        out_dir     = output_dir / item_name,
-                        target_pdb  = target_pdb,
-                        ligand_file = ligand_file,
-                        cfg         = cfg,
-                        logger      = logger,
-                    )
-                    evaluated_results[item_name] = res
-                    status = "✓ PASS" if res.passed else "✗ FAIL"
-                    logger.info(
-                        "     ✓ [Chai-1 %s] %s replié%s → %s  |  pLDDT=%.1f  |  pTM=%.3f  |  ipTM=%.3f  |  PAE=%.1f Å  |  ΔSASA=%.0f Å²  |  RMSD=%.2f Å  |  clashes=%d",
-                        progress, item_name, dur_str, status, res.plddt_mean, res.ptm, res.iptm, res.pae_inter, res.delta_sasa, res.rmsd, res.n_clashes,
-                    )
-                else:
-                    logger.info("     ✓ [Chai-1 %s] %s replié%s !", progress, item_name, dur_str)
+            seq_obj = seq_map.get(item_name)
+            if seq_obj:
+                res = _evaluate_single_prediction(
+                    seq         = seq_obj,
+                    out_dir     = output_dir / item_name,
+                    target_pdb  = target_pdb,
+                    ligand_file = ligand_file,
+                    cfg         = cfg,
+                    logger      = logger,
+                )
+                evaluated_results[item_name] = res
+                status = "✓ PASS" if res.passed else "✗ FAIL"
+                logger.info(
+                    "     ✓ [Chai-1 %d/%d | %s] %s replié%s → %s  |  pLDDT=%.1f  |  pTM=%.3f  |  ipTM=%.3f  |  PAE=%.1f Å  |  ΔSASA=%.0f Å²  |  RMSD=%.2f Å  |  clashes=%d",
+                    done_count, len(tasks), progress, item_name, dur_str, status, res.plddt_mean, res.ptm, res.iptm, res.pae_inter, res.delta_sasa, res.rmsd, res.n_clashes,
+                )
+            else:
+                logger.info("     ✓ [Chai-1 %d/%d | %s] %s replié%s !", done_count, len(tasks), progress, item_name, dur_str)
 
-            elif "CHAI1_ITEM_FAIL:" in line_str:
-                logger.warning("     ✗ %s", line_str)
+        elif "CHAI1_ITEM_FAIL:" in line_str or "CHAI1_INIT_FAIL:" in line_str:
+            logger.warning("     ✗ %s", line_str)
 
-            elif "Tentative" in line_str and "interrompue" in line_str:
-                logger.warning("     ⚠️ %s", line_str)
+        elif "Tentative" in line_str and "interrompue" in line_str:
+            logger.warning("     ⚠️ %s", line_str)
 
-        proc.stdout.close()
-
-    ret = proc.wait()
-    if ret != 0:
-        err_msg = "".join(stdout_lines[-30:])
-        logger.warning("  [CHAI-1 BATCH] La session globale a rencontré une anomalie :\n%s", textwrap.indent(err_msg, "    "))
+    ret_codes = [p.wait() for p in procs]
+    if any(rc != 0 for rc in ret_codes):
+        tail_err = "".join(ln for wl in worker_logs for ln in wl[-15:])
+        logger.warning("  [CHAI-1 BATCH] Un worker a rencontré une anomalie :\n%s", textwrap.indent(tail_err, "    "))
     else:
         logger.info("  ✓ [CHAI-1 BATCH] Repliement de toutes les structures terminé avec succès.")
 
@@ -1685,7 +1785,10 @@ def _write_chai_fasta(
                 lines.append(f">ligand|name=fluorophore_reporter\n{rep_smi}\n")
     elif mode == "ligand_pocket" and is_biosensor:
         lines.append(f">protein|name=designed_protein\n{protein_seq}\n")
-        tgt_smi = _sdf_to_smiles(target_lig_sdf, logging.getLogger("optobind")) if (target_lig_sdf and target_lig_sdf.is_file()) else ""
+        tgt_smi = (
+            meta.get("target_ligand_smiles")
+            or (_sdf_to_smiles(target_lig_sdf, logging.getLogger("optobind")) if (target_lig_sdf and target_lig_sdf.is_file()) else "")
+        )
         rep_smi = _sdf_to_smiles(reporter_sdf, logging.getLogger("optobind")) if (reporter_sdf and reporter_sdf.is_file()) else ligand_smiles
         if tgt_smi:
             lines.append(f">ligand|name=target_ligand\n{tgt_smi}\n")
@@ -2270,6 +2373,7 @@ def run_differential_allostery_validation(
             apo_out = output_dir / apo_key
             tasks.append({
                 "name": apo_key,
+                "group": seq.name,
                 "fasta": str(apo_fa.resolve()),
                 "out": str(apo_out.resolve()),
                 "constraint": None,  # État OFF strictement non contraint
@@ -2283,6 +2387,7 @@ def run_differential_allostery_validation(
             comp_out = output_dir / comp_key
             tasks.append({
                 "name": comp_key,
+                "group": seq.name,
                 "fasta": str(comp_fa.resolve()),
                 "out": str(comp_out.resolve()),
                 "constraint": None,  # Compétiteur strictement non contraint
@@ -2293,23 +2398,36 @@ def run_differential_allostery_validation(
         return validation_results
 
     import json as _json
-    tasks_file = fasta_dir / "allostery_batch_tasks.json"
-    tasks_file.write_text(_json.dumps(tasks), encoding="utf-8")
+    import queue as _queue
+    import threading as _threading
 
     max_seq_len = max((len(c.sequence.sequence) for c in top_candidates), default=100)
     recycles = int(af_cfg.get("num_trunk_recycles", 1))
     samples = max(1, min(2, int(af_cfg.get("num_diffn_samples", 3))))  # 2 samples max pour vitesse 1.5x sur Apo/OffTarget
+    diffn_steps = max(50, int(allo_cfg.get("num_diffn_timesteps", 100)))  # 100 pas = ~1.6x plus rapide sur criblage ON/OFF
     use_esm = bool(af_cfg.get("use_esm_embeddings", True))
 
+    n_workers = _detect_optimal_chai_workers(
+        len(top_candidates), max_seq_len, use_cuda=bool(af_cfg.get("use_cuda", True)), cfg=af_cfg
+    )
+    shards = _shard_tasks_for_workers(tasks, n_workers, group_key="group")
+    n_active = len(shards)
+
     allo_prelude = _chai_vram_cache_prelude(max_seq_len)
-    batch_runner_py = f"""
+    base_env = _resolve_chai_env()
+    threads_per_w = max(1, (os.cpu_count() or 4) // max(1, n_active))
+    base_env["OMP_NUM_THREADS"] = str(threads_per_w)
+    base_env["MKL_NUM_THREADS"] = str(threads_per_w)
+
+    def _build_allo_py(shard_file: Path, w_tag: str) -> str:
+        return f"""
 try:
 {textwrap.indent(allo_prelude, "    ")}
 except Exception as exc:
-    print(f"ALLO_INIT_FAIL: {{exc}}", file=sys.stderr, flush=True)
+    print(f"ALLO_INIT_FAIL: {w_tag} {{exc}}", file=sys.stderr, flush=True)
     sys.exit(1)
 
-with open('{tasks_file.as_posix()}', 'r', encoding='utf-8') as f:
+with open('{shard_file.as_posix()}', 'r', encoding='utf-8') as f:
     task_list = json.load(f)
 
 for i, t in enumerate(task_list, 1):
@@ -2319,7 +2437,7 @@ for i, t in enumerate(task_list, 1):
     if out_p.exists():
         shutil.rmtree(out_p, ignore_errors=True)
     out_p.mkdir(parents=True, exist_ok=True)
-    print(f"ALLO_START:{{i}}/{{len(task_list)}}:{{name}}", flush=True)
+    print(f"ALLO_START:{w_tag} {{i}}/{{len(task_list)}}:{{name}}", flush=True)
     for attempt in range(1, 4):
         try:
             t0 = time.time()
@@ -2329,6 +2447,7 @@ for i, t in enumerate(task_list, 1):
                 device=chai_device,
                 constraint_path=None,
                 num_trunk_recycles={recycles},
+                num_diffn_timesteps={diffn_steps},
                 num_diffn_samples={samples},
                 use_esm_embeddings={use_esm},
                 low_memory=not is_high_vram,
@@ -2338,7 +2457,7 @@ for i, t in enumerate(task_list, 1):
                 gc.collect()
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
-            print(f"ALLO_DONE:{{i}}/{{len(task_list)}}:{{name}}:{{time.time()-t0:.1f}}", flush=True)
+            print(f"ALLO_DONE:{w_tag} {{i}}/{{len(task_list)}}:{{name}}:{{time.time()-t0:.1f}}", flush=True)
             break
         except Exception as exc:
             is_net = any(k in str(exc).lower() for k in ("incompleteread", "connection", "timeout", "download", "http"))
@@ -2349,37 +2468,62 @@ for i, t in enumerate(task_list, 1):
             break
 """
 
-    env = _resolve_chai_env()
-
-    logger.info("  ⚡ [ALLOSTERY BATCH] Session Chai-1 VRAM unique pour %d états différentiels...", len(tasks))
-    proc = subprocess.Popen(
-        [sys.executable, "-u", "-c", batch_runner_py],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-        env=env,
+    logger.info(
+        "  ⚡ [ALLOSTERY BATCH] %d worker(s) Chai-1 VRAM persistant(s) pour %d états différentiels (diffn_steps=%d)...",
+        n_active, len(tasks), diffn_steps,
     )
+
+    procs: list[subprocess.Popen] = []
     tail_lines: list[str] = []
-    if proc.stdout:
-        for raw_line in iter(proc.stdout.readline, ""):
-            line_s = raw_line.strip()
-            if not line_s:
-                continue
-            tail_lines.append(line_s)
-            if len(tail_lines) > 15:
-                tail_lines.pop(0)
-            if line_s.startswith("ALLO_START:"):
-                parts = line_s.split(":", 2)
-                logger.info("     ▸ [Allostery %s] Repliement %s...", parts[1], parts[2] if len(parts) > 2 else "")
-            elif line_s.startswith("ALLO_DONE:"):
-                parts = line_s.split(":", 3)
-                dur = f" ({parts[3]}s)" if len(parts) > 3 else ""
-                logger.info("     ✓ [Allostery %s] %s terminé%s", parts[1], parts[2] if len(parts) > 2 else "", dur)
-            elif line_s.startswith(("ALLO_FAIL:", "ALLO_INIT_FAIL:")):
-                logger.warning("     ✗ %s", line_s)
-    proc.wait()
-    if proc.returncode != 0:
+    log_q: _queue.Queue = _queue.Queue()
+
+    def _allo_reader(w_i: int, p_obj: subprocess.Popen) -> None:
+        if p_obj.stdout:
+            for ln in iter(p_obj.stdout.readline, ""):
+                log_q.put((w_i, ln))
+            p_obj.stdout.close()
+        log_q.put((w_i, None))
+
+    for w_i, shard in enumerate(shards):
+        sf = fasta_dir / f"allostery_tasks_w{w_i}.json"
+        sf.write_text(_json.dumps(shard), encoding="utf-8")
+        w_tag = f"W{w_i + 1}/{n_active}" if n_active > 1 else "W1"
+        p = subprocess.Popen(
+            [sys.executable, "-u", "-c", _build_allo_py(sf, w_tag)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            env=base_env,
+        )
+        procs.append(p)
+        _threading.Thread(target=_allo_reader, args=(w_i, p), daemon=True).start()
+
+    done_allo = 0
+    alive = n_active
+    while alive > 0:
+        _, raw_line = log_q.get()
+        if raw_line is None:
+            alive -= 1
+            continue
+        line_s = raw_line.strip()
+        if not line_s:
+            continue
+        tail_lines.append(line_s)
+        if len(tail_lines) > 20:
+            tail_lines.pop(0)
+        if line_s.startswith("ALLO_START:"):
+            parts = line_s.split(":", 2)
+            logger.info("     ▸ [Allostery %s] Repliement %s...", parts[1], parts[2] if len(parts) > 2 else "")
+        elif line_s.startswith("ALLO_DONE:"):
+            done_allo += 1
+            parts = line_s.split(":", 3)
+            dur = f" ({parts[3]}s)" if len(parts) > 3 else ""
+            logger.info("     ✓ [Allostery %d/%d | %s] %s terminé%s", done_allo, len(tasks), parts[1], parts[2] if len(parts) > 2 else "", dur)
+        elif line_s.startswith(("ALLO_FAIL:", "ALLO_INIT_FAIL:")):
+            logger.warning("     ✗ %s", line_s)
+
+    if any(p.wait() != 0 for p in procs):
         logger.warning("  [ALLOSTERY] Session GPU partiellement échouée : %s", " | ".join(tail_lines[-3:])[:240])
 
     # ── Évaluation single-pass des états Apo & Off-Target ────────────────────
