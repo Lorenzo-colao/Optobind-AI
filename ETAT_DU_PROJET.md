@@ -3,7 +3,7 @@
 > **Audit complet basé sur le code source, l'historique Git et les sorties réelles sur disque.**  
 > **Date de mise à jour :** 14 Décembre 2026  
 > **Branche :** `main` *(synchronisée avec `origin/main` ; branche archive `backup/working-pipeline-v1.0 @ 0f662e7`)*  
-> **Suite de tests unitaires :** **`30 / 30` PASS** (`pytest tests/ -v` exécuté sous WSL2 `optobind-ai` en `3.93 s`)
+> **Suite de tests unitaires :** **`31 / 31` PASS** (`pytest tests/ -v` exécuté sous WSL2 `optobind-ai` en `4.11 s`)
 
 Pour l'architecture détaillée des modules, les diagrammes de flux inter-modèles (*Data Lineage*) et les API REST, consulter **[ARCHITECTURE.md](ARCHITECTURE.md)**. Pour les formules exactes et seuils des métriques, consulter **[GUIDE_METRIQUES_VALIDATION.md](GUIDE_METRIQUES_VALIDATION.md)**.
 
@@ -18,7 +18,7 @@ Pour l'architecture détaillée des modules, les diagrammes de flux inter-modèl
 | **Constructeur de cibles 3D** (`pdb_builder.py`) : RCSB, AlphaFold DB, PubChem, 3 modes, pharmacophores $\pi$–$\pi$, contigs $C\alpha$–$C\alpha$ | **Opérationnel** | Tests `test_automated_pdb_builder_on_zn_site`, `test_ligand_pocket_configurable_anchor_residues`, `test_pharmacophore_anchor_selection_preserves_pi_stacking` PASS + 13 PDB générés dans `inputs/targets/`. |
 | **Mode Biosenseur universel + bouton `Auto`** (`pdb_builder.py`, `sequencing.py`, `validation.py`, `app.js`) | **Opérationnel (local & tests)** | Test `test_universal_biosensor_mode_across_all_target_modes` PASS, vérifié navigateur sur `6JJU` (`11.0 Å` ligand / `9.0 Å` métal). **Non encore testé sur GPU Colab** *(non poussé sur `origin/main`)*. |
 | **Support universel 27 ions métalliques** (`METAL_ION_SPECS`, Kabsch SVD, Chai-1 FASTA & restraints) | **Opérationnel (local & tests)** | Test `test_universal_metal_ion_pipeline_support` PASS (`Ca²⁺`, `Zn²⁺`, etc.). **Non encore testé sur GPU Colab** *(non poussé sur `origin/main`)*. |
-| **Module 1 : RFdiffusion All-Atom** (`scaffolding.py` + `patcher.py`) | **Opérationnel (GPU prouvé)** | Exécuté sur Colab GPU sur 8 campagnes réelles (`run_1793324356` à `run_1795602518`), multi-workers GPU, normalisation `A1-1`, 7 patchs runtime idempotents. |
+| **Module 1 : Générateurs 3D (`RFdiffusion AA` + `BoltzGen` + `BindCraft`)** (`scaffolding.py` + `generators.py` + `patcher.py`) | **Opérationnel (Routeur Auto)** | RFdiffusion AA prouvé sur 8 campagnes GPU ; adaptateurs complets **BoltzGen 0.3+** (YAML multi-ligands/métaux, `BoltzIF`) et **BindCraft** (*Nature* 2025, `settings_target.json`, `Accepted/*.pdb`) avec repli transparent, script d'install isolé `scripts/install_nextgen_generators.sh`, cellule Colab Étape 3ter, sélecteur UI et test unitaire PASS. |
 | **Module 2 : LigandMPNN / ProteinMPNN** (`sequencing.py` + `runner.py`) | **Opérationnel (GPU prouvé)** | Auto-routage validé (`test_auto_model_selection`), session batch GPU `--pdb_path_multi`, verrouillage motif `.trb` + DFS 3D, `omit_aa: "C"`, ranking NLL corrigé (`fbd2c78`). |
 | **Smart Pre-Filter CPU** (`biophysics.py`) | **Opérationnel (GPU prouvé)** | 6 filtres actifs, économie mesurée de 67–94% d'inférences Chai-1 sur les runs Colab (`run_1795602518`: `27 → 6` séquences envoyées à Chai-1, soit 78% d'économie). |
 | **Module 3 : Validation Chai-1 Batch** (`validation.py`) | **Opérationnel (GPU prouvé)** | Session VRAM persistante, sélection meilleur `model_idx`, `pae.npy`, `gemmi` CIF→PDB, `cKDTree` clashes, SASA/$\Delta\text{SASA}$/burial, Ramachandran, Protein-Sol API. |

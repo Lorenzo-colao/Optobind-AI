@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/vendor/molstar/molstar.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261214a" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261214b" />
   <script src="/static/vendor/molstar/molstar.js"></script>
 </head>
 <body>
@@ -473,10 +473,19 @@
               </div>
 
               <div class="form-section">
-                <h2 class="section-label">Volume d'échantillonnage</h2>
+                <h2 class="section-label">Moteur génératif &amp; échantillonnage</h2>
+                <div class="field">
+                  <label for="cfg-generator-backend">Moteur génératif 3D</label>
+                  <select id="cfg-generator-backend" class="input">
+                    <option value="auto">Auto (BoltzGen / BindCraft / RFdiffusion)</option>
+                    <option value="boltzgen">BoltzGen (Diffusion tout-atome multi-ligands)</option>
+                    <option value="bindcraft">BindCraft (AF2-Multimer · Domaine Cible)</option>
+                    <option value="rfdiffusion">RFdiffusion All-Atom (Classique)</option>
+                  </select>
+                </div>
                 <div class="grid-2">
                   <div class="field">
-                    <label for="cfg-n-variants">Squelettes (RFdiffusion)</label>
+                    <label for="cfg-n-variants">Squelettes générés</label>
                     <input id="cfg-n-variants" class="input mono" type="number" min="1" max="50" value="4" />
                   </div>
                   <div class="field">
@@ -912,7 +921,7 @@
   </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="/static/mol_views.js?v=20261214a"></script>
-  <script src="/static/app.js?v=20261214a"></script>
+  <script src="/static/mol_views.js?v=20261214b"></script>
+  <script src="/static/app.js?v=20261214b"></script>
 </body>
 </html>

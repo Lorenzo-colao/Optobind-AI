@@ -25,6 +25,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "pH"          : 7.4,
     },
     "rfdiffusion": {
+        "backend"             : "auto",      # "auto" | "rfdiffusion" | "boltzgen" | "bindcraft"
+        "fallback_to_rfdiffusion": True,     # Repli transparent sur RFdiffusion si BoltzGen/BindCraft absent
+        "boltzgen_steps"      : ["design", "inverse_folding"],
         "model_weights"       : "weights/RFDiffusionAA_paper_weights.pt",
         "num_steps"           : 200,
         "noise_scale_ca"      : 1.0,

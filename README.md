@@ -1,6 +1,6 @@
 # OptoBind-AI — Plateforme de Design Protéique *De Novo* & Biosenseurs Optiques
 
-> **Statut :** v0.3.0 (Pipeline GPU bout-en-bout + **Module 3bis Allostérie ON/OFF & Sélectivité**, OptoBind Studio + Mol\* v5.13.1, Pont Colab GPU, `30/30` tests unitaires PASS)  
+> **Statut :** v0.4.0 (Générateurs **BoltzGen / BindCraft / RFdiffusion All-Atom** + **Module 3bis Allostérie ON/OFF & Sélectivité**, OptoBind Studio + Mol\* v5.13.1, Pont Colab GPU, `31/31` tests unitaires PASS)  
 > **Branche active :** `main`
 
 **OptoBind-AI** est une plateforme modulaire d'ingénierie protéique *de novo* conçue pour générer, séquencer, pré-filtrer, replier et valider *in silico* des mini-protéines liantes (**sites métalliques** sur 27 ions, **poches de petites molécules**, **binders protéine-protéine**) ainsi que des **biosenseurs optiques allostériques ON/OFF** couplés à un fluorophore (ex. **DFHBI-1T**).
@@ -25,7 +25,7 @@
 ```mermaid
 flowchart LR
     S0["0. Target Builder\npdb_builder.py\n(RCSB / AlphaFold / PubChem)"]
-    M1["1. Scaffolding 3D\nRFdiffusion All-Atom\nscaffolding.py"]
+    M1["1. Generateur 3D\nBoltzGen / BindCraft / RFdiffusion AA\nscaffolding.py + generators.py"]
     M2["2. Sequence Design\nLigandMPNN / ProteinMPNN\nsequencing.py"]
     PF["2.5. Smart Pre-Filter CPU\nLiabilities / Cys / pI / Top-K\nbiophysics.py"]
     M3["3. Structure Folding\nChai-1 Batch / ESMFold / AF3\nvalidation.py"]
@@ -146,7 +146,7 @@ python orchestrator.py \
 ```bash
 # Sous WSL2 / Linux (environnement optobind-ai)
 pytest tests/ -v
-# Résultat vérifié : 30 passed in ~3.9s
+# Résultat vérifié : 31 passed in ~4.1s
 ```
 
 ---

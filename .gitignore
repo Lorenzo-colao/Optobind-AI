@@ -15,6 +15,7 @@ weights/alphafold3/
 RFdiffusion/
 ProteinMPNN/
 LigandMPNN/
+BindCraft/
 
 # ── Sorties et logs de calculs ────────────────────────────────────────────────
 outputs/

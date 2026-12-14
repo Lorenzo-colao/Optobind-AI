@@ -334,10 +334,14 @@ def make_handler(state: WorkerState):
             if path in ("", "/api/worker/health"):
                 gpu = probe_gpu_hardware()
                 w_dir = PROJECT_ROOT / "weights"
+                from optobind_ai.modules.generators import find_bindcraft_script, find_boltzgen_bin
+                bc_script, _ = find_bindcraft_script()
                 weights = {
                     "rfdiffusion": (w_dir / "RFDiffusionAA_paper_weights.pt").is_file(),
                     "ligandmpnn": (w_dir / "ligandmpnn_v_32_010_25.pt").is_file(),
                     "proteinmpnn": (w_dir / "ProteinMPNN_v_48_020.pt").is_file() or (w_dir / "v_48_020.pt").is_file(),
+                    "boltzgen": find_boltzgen_bin() is not None,
+                    "bindcraft": bc_script is not None,
                 }
                 active = None
                 if state.active_job_id and state.active_job_id in state.jobs:

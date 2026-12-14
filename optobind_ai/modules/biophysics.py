@@ -325,8 +325,10 @@ def smart_pre_filter_sequences(
     }
 
     for seq in sequences:
-        # Exclure seq_00 si demandé (squelette brut non optimisé)
-        if filter_native and getattr(seq, "index", -1) == 0:
+        # Exclure seq_00 si demandé (squelette poly-Gly RFdiffusion non optimisé),
+        # MAIS conserver seq_00 si généré tout-atome par BoltzGen / BindCraft !
+        scaf_meta = getattr(getattr(seq, "scaffold", None), "metadata", {}) or {}
+        if filter_native and getattr(seq, "index", -1) == 0 and not scaf_meta.get("has_designed_sequence", False):
             rejected.append((seq, "Native seq_00 (non optimisée)"))
             stats["native"] += 1
             continue

@@ -18,9 +18,14 @@ design:
   pH          : 7.4       # pH cible (impact sur protonation des His)
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Module 1 — RFdiffusion All-Atom
+# Module 1 — Générateur 3D (RFdiffusion All-Atom / BoltzGen / BindCraft)
 # ─────────────────────────────────────────────────────────────────────────────
 rfdiffusion:
+  # backend : "auto" (BindCraft si protein_binder, BoltzGen si ligand/métal/biosenseur,
+  #           sinon repli RFdiffusion) | "rfdiffusion" | "boltzgen" | "bindcraft"
+  backend           : "auto"
+  fallback_to_rfdiffusion: true
+  boltzgen_steps    : ["design", "inverse_folding"]
   model_weights     : "weights/RFDiffusionAA_paper_weights.pt"
   num_steps         : 25           # Nombre de pas de diffusion (25 pour CPU rapide, 200 sur GPU)
   noise_scale_ca    : 1.0

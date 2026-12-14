@@ -984,6 +984,73 @@ class TestPdbBuilderAndOptimizations:
         assert rows[0]["allosteric_switch_score"] != "N/A"
         assert rows[0]["delta_burial_pct"] != "N/A"
 
+    def test_boltzgen_yaml_and_bindcraft_settings_generation(self, tmp_path):
+        """Vérifie la génération exacte des specs YAML BoltzGen (3 modes + Biosenseur) et JSON BindCraft."""
+        import json
+        import yaml
+        from optobind_ai.modules.generators import (
+            build_boltzgen_yaml,
+            build_bindcraft_settings,
+            detect_optimal_generator_backend,
+        )
+        from optobind_ai.modules.biophysics import smart_pre_filter_sequences
+        from optobind_ai.utils.config import DEFAULT_CONFIG
+        from optobind_ai.utils.io_helpers import Scaffold, DesignedSequence
+
+        # 1. BoltzGen sur site métallique + Biosenseur (zn2+_1a1l_auto.pdb)
+        zn_pdb = Path("inputs/targets/zn2+_1a1l_auto.pdb")
+        dfhbi = Path("inputs/ligands/DFHBI-1T.sdf")
+        bg_yaml, proto = build_boltzgen_yaml(zn_pdb, dfhbi, (70, 100), tmp_path / "bg_zn.yaml")
+        assert proto == "protein-small_molecule"
+        spec = yaml.safe_load(bg_yaml.read_text(encoding="utf-8"))
+        ents = spec["entities"]
+        assert ents[0]["protein"]["id"] == "A"
+        assert "C" in ents[0]["protein"]["sequence"] and "H" in ents[0]["protein"]["sequence"]
+        assert any("smiles" in e.get("ligand", {}) for e in ents)
+        assert any(e.get("ligand", {}).get("ccd") == "ZN" for e in ents)
+
+        # 2. BoltzGen + BindCraft sur cible protein_binder avec hotspots
+        pb_pdb = tmp_path / "target_pb.pdb"
+        pb_pdb.write_text(
+            "REMARK   OptoBind-AI Automated Target PDB Builder (mode=protein_binder, source=TEST)\n"
+            "REMARK   OPTOBIND BIOSENSOR: false\n"
+            "REMARK   OPTOBIND CONTIGS: A1-3/0 70-100\n"
+            "REMARK   OPTOBIND HOTSPOTS: A1,A3\n"
+            "ATOM      1  N   TYR A   1       0.000   0.000   0.000  1.00 20.00           N\n"
+            "ATOM      2  CA  TYR A   1       1.450   0.000   0.000  1.00 20.00           C\n"
+            "ATOM      3  CA  ALA A   2       5.200   0.000   0.000  1.00 20.00           C\n"
+            "ATOM      4  CA  TRP A   3       9.000   0.000   0.000  1.00 20.00           C\n"
+            "END\n",
+            encoding="utf-8",
+        )
+        bg_pb_yaml, proto_pb = build_boltzgen_yaml(pb_pdb, dfhbi, (70, 100), tmp_path / "bg_pb.yaml")
+        assert proto_pb == "protein-anything"
+        spec_pb = yaml.safe_load(bg_pb_yaml.read_text(encoding="utf-8"))
+        assert spec_pb["entities"][0]["protein"]["sequence"] == "70..100"
+        assert spec_pb["entities"][1]["file"]["binding_types"][0]["chain"]["binding"] == "1,3"
+
+        bc_json = build_bindcraft_settings(pb_pdb, tmp_path / "bc_out", "run_bc", 5, (70, 100))
+        bc_cfg = json.loads(bc_json.read_text(encoding="utf-8"))
+        assert bc_cfg["target_hotspot_residues"] == "1,3"
+        assert bc_cfg["lengths"] == [70, 100]
+        assert bc_cfg["number_of_final_designs"] == 5
+
+        # 3. Routeur explicite et automatique
+        assert detect_optimal_generator_backend(pb_pdb, "boltzgen")[0] == "boltzgen"
+        assert detect_optimal_generator_backend(pb_pdb, "bindcraft")[0] == "bindcraft"
+        assert detect_optimal_generator_backend(pb_pdb, "rfdiffusion")[0] == "rfdiffusion"
+
+        # 4. Pre-Filter préserve seq_00 si générée tout-atome par BoltzGen / BindCraft
+        scaf_bg = Scaffold(
+            index=0, pdb_path=pb_pdb, run_id="r_bg", n_residues=75,
+            metadata={"generator": "boltzgen", "has_designed_sequence": True},
+        )
+        good_seq = "MKEAEKLAKELKAEIEKLAEELKAEIKKLAEELKAEIEKLAEELKAEIKKLAEELKAEIEKLAEELKAEIKKLAE"
+        s0 = DesignedSequence(index=0, scaffold=scaf_bg, sequence=good_seq, fasta_path=tmp_path / "s0.fasta", mpnn_score=0.8)
+        kept, rej = smart_pre_filter_sequences([s0], pb_pdb, DEFAULT_CONFIG)
+        assert len(kept) == 1 and len(rej) == 0
+
+
 
 
 

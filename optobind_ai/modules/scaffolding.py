@@ -85,6 +85,19 @@ def run_rfdiffusion(
         Objets Scaffold avec les chemins PDB et métadonnées associées.
     """
     run_id = output_dir.parent.name
+    from optobind_ai.modules.generators import (
+        detect_optimal_generator_backend,
+        run_bindcraft,
+        run_boltzgen,
+    )
+    selected_backend, backend_reason = detect_optimal_generator_backend(
+        target_pdb=target_pdb,
+        configured_backend=str(cfg.get("backend", "auto")),
+        cfg=cfg,
+        logger=logger,
+    )
+
+    logger.info("  ▸ Générateur 3D  : %s (%s)", selected_backend.upper(), backend_reason)
     logger.info("  ▸ Cible          : %s", target_pdb.name)
     logger.info("  ▸ Fluorophore    : %s", ligand_file.name)
     logger.info("  ▸ Variants       : %d", n_variants)
@@ -131,24 +144,64 @@ def run_rfdiffusion(
     scaffolds: list[Scaffold] = []
 
     if dry_run:
-        logger.warning("  [DRY-RUN] Génération de squelettes fictifs.")
+        logger.warning("  [DRY-RUN] Génération de squelettes fictifs (%s).", selected_backend.upper())
         scaffolds = _dry_run_scaffolds(output_dir, run_id, n_variants, backbone_len)
+        for s in scaffolds:
+            s.metadata["generator"] = selected_backend
+            if selected_backend in ("boltzgen", "bindcraft"):
+                s.metadata["has_designed_sequence"] = True
     else:
-        scaffolds = _invoke_rfdiffusion(
-            target_pdb  = target_pdb,
-            ligand_file = ligand_file,
-            output_dir  = output_dir,
-            n_variants  = n_variants,
-            contigs     = contigs,
-            hotspots    = hotspots,
-            num_steps   = num_steps,
-            seed        = seed,
-            use_cuda    = use_cuda,
-            model_weights = cfg.get("model_weights", ""),
-            run_id      = run_id,
-            logger      = logger,
-            num_workers = effective_workers,
-        )
+        fallback_ok = bool(cfg.get("fallback_to_rfdiffusion", True))
+        if selected_backend == "boltzgen":
+            try:
+                scaffolds = run_boltzgen(
+                    target_pdb=target_pdb,
+                    ligand_file=ligand_file,
+                    output_dir=output_dir,
+                    n_variants=n_variants,
+                    backbone_len=backbone_len,
+                    run_id=run_id,
+                    cfg=cfg,
+                    logger=logger,
+                )
+            except Exception as exc:
+                if not fallback_ok:
+                    raise
+                logger.warning("  [BOLTZGEN FALLBACK] %s → Repli automatique sur RFdiffusion All-Atom.", exc)
+                selected_backend = "rfdiffusion"
+        elif selected_backend == "bindcraft":
+            try:
+                scaffolds = run_bindcraft(
+                    target_pdb=target_pdb,
+                    output_dir=output_dir,
+                    n_variants=n_variants,
+                    backbone_len=backbone_len,
+                    run_id=run_id,
+                    cfg=cfg,
+                    logger=logger,
+                )
+            except Exception as exc:
+                if not fallback_ok:
+                    raise
+                logger.warning("  [BINDCRAFT FALLBACK] %s → Repli automatique sur RFdiffusion All-Atom.", exc)
+                selected_backend = "rfdiffusion"
+
+        if selected_backend == "rfdiffusion":
+            scaffolds = _invoke_rfdiffusion(
+                target_pdb  = target_pdb,
+                ligand_file = ligand_file,
+                output_dir  = output_dir,
+                n_variants  = n_variants,
+                contigs     = contigs,
+                hotspots    = hotspots,
+                num_steps   = num_steps,
+                seed        = seed,
+                use_cuda    = use_cuda,
+                model_weights = cfg.get("model_weights", ""),
+                run_id      = run_id,
+                logger      = logger,
+                num_workers = effective_workers,
+            )
 
     for s in scaffolds:
         logger.info("  ✓  Scaffold [%03d] : %s  (%d résidus)",

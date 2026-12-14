@@ -172,6 +172,7 @@
     if (d.max_length !== undefined) $("cfg-max-len").value = d.max_length;
     if (d.pH !== undefined) $("cfg-ph").value = d.pH;
 
+    if (rf.backend !== undefined) $("cfg-generator-backend").value = rf.backend;
     if (rf.contigs !== undefined) $("cfg-contigs").value = rf.contigs;
     if (rf.num_steps !== undefined) $("cfg-diff-steps").value = rf.num_steps;
     if (rf.seed !== undefined) $("cfg-seed").value = rf.seed;
@@ -215,6 +216,7 @@
     };
     base.rfdiffusion = {
       ...(base.rfdiffusion || {}),
+      backend: $("cfg-generator-backend").value || "auto",
       contigs: $("cfg-contigs").value.trim() || "auto",
       num_steps: parseInt($("cfg-diff-steps").value, 10) || 50,
       seed: parseInt($("cfg-seed").value, 10) || 42,
