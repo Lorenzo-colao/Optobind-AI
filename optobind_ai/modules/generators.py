@@ -467,14 +467,13 @@ def build_boltzgen_yaml(
                 insertions, c_ter_seq = _parse_contigs_for_boltzgen_3d(
                     embedded_contigs, len(aa_map), backbone_len
                 )
-                include_list = [{"chain": {"id": "A"}}] + [{"chain": {"id": mc}} for mc in metal_chains]
-                sg_list = [{"group": {"visibility": 1, "id": "A"}}] + [
-                    {"group": {"visibility": 1, "id": mc}} for mc in metal_chains
-                ]
+                # Le PDB motif3d ne contient strictement que la chaîne A (motif) et le(s) ion(s)
+                # métallique(s) : include="all" + structure_groups="all" évite tout renommage
+                # interne label_asym_id de gemmi/parse_pdb tout en figeant A + métal ensemble en 3D.
                 file_block: dict[str, Any] = {
                     "path": motif_cif.name,
-                    "include": include_list,
-                    "structure_groups": sg_list,
+                    "include": "all",
+                    "structure_groups": "all",
                 }
                 if insertions:
                     file_block["design_insertions"] = insertions

@@ -1005,8 +1005,8 @@ class TestPdbBuilderAndOptimizations:
         spec = yaml.safe_load(bg_yaml.read_text(encoding="utf-8"))
         ents = spec["entities"]
         assert "file" in ents[0]
-        assert any(g["group"]["id"] == "A" and g["group"]["visibility"] == 1 for g in ents[0]["file"]["structure_groups"])
-        assert any(g["group"]["id"] == "M" and g["group"]["visibility"] == 1 for g in ents[0]["file"]["structure_groups"])
+        assert ents[0]["file"]["include"] == "all"
+        assert ents[0]["file"]["structure_groups"] == "all"
         assert len(ents[0]["file"].get("design_insertions", [])) >= 1
         assert any(e.get("protein", {}).get("fuse") == "A" for e in ents)
         assert any("smiles" in e.get("ligand", {}) for e in ents)
