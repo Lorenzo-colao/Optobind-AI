@@ -182,7 +182,10 @@ def compute_physicochemical_properties(sequence: str) -> dict[str, float]:
         }
 
 
-def analyze_sequence_liabilities(sequence: str) -> dict[str, Any]:
+def analyze_sequence_liabilities(
+    sequence: str,
+    exempt_positions: set[int] | list[int] | None = None,
+) -> dict[str, Any]:
     """
     Analyse les motifs de vulnérabilité chimique et d'instabilité de séquence (Sequence Liabilities) :
       - Déamidation spontanée : 'NG', 'NS'
@@ -191,46 +194,57 @@ def analyze_sequence_liabilities(sequence: str) -> dict[str, Any]:
       - Motifs de N-glycosylation non désirés : 'N[^P][ST]'
       - Répétitions de faible complexité : >= 4 résidus identiques consécutifs
 
+    Si ``exempt_positions`` (indices 1-based du motif fonctionnel verrouillé, ex. boucle
+    EF-hand Ca²⁺ ``D-K-D-G-D-G``) est fourni, tout motif chimique chevauchant une position
+    du motif conservé est exempté afin de ne pas rejeter un site actif naturel.
+
     Returns
     -------
-    dict avec 'n_liabilities', 'liabilities', 'details'.
+    dict avec 'n_liabilities', 'liabilities', 'details', 'exempted'.
     """
     clean_seq = "".join(aa for aa in sequence.upper() if aa in _STANDARD_AAS)
+    exempt_set: set[int] = {int(p) for p in exempt_positions} if exempt_positions else set()
     liabilities: list[str] = []
+    exempted: list[str] = []
+
+    def _record(label: str, start_1: int, span_len: int) -> None:
+        span_pos = set(range(start_1, start_1 + span_len))
+        if exempt_set and (span_pos & exempt_set):
+            exempted.append(label)
+        else:
+            liabilities.append(label)
 
     # 1. Déamidation spontanée
     for match in re.finditer(r"N[GS]", clean_seq):
         pos = match.start() + 1
-        motif = match.group()
-        liabilities.append(f"{motif}(pos:{pos}:deamidation)")
+        _record(f"{match.group()}(pos:{pos}:deamidation)", pos, 2)
 
     # 2. Isomérisation
     for match in re.finditer(r"D[GS]", clean_seq):
         pos = match.start() + 1
-        motif = match.group()
-        liabilities.append(f"{motif}(pos:{pos}:isomerization)")
+        _record(f"{match.group()}(pos:{pos}:isomerization)", pos, 2)
 
     # 3. Clivage acide
     for match in re.finditer(r"DP", clean_seq):
         pos = match.start() + 1
-        liabilities.append(f"DP(pos:{pos}:acid_cleavage)")
+        _record(f"DP(pos:{pos}:acid_cleavage)", pos, 2)
 
     # 4. N-glycosylation consensus N-X-S/T (où X != P)
     for match in re.finditer(r"N[^P][ST]", clean_seq):
         pos = match.start() + 1
-        motif = match.group()
-        liabilities.append(f"{motif}(pos:{pos}:n_glyco)")
+        _record(f"{match.group()}(pos:{pos}:n_glyco)", pos, 3)
 
     # 5. Homopolymères consécutifs (>= 4 du même acide aminé)
     for match in re.finditer(r"([A-Z])\1{3,}", clean_seq):
         pos = match.start() + 1
         motif = match.group()
-        liabilities.append(f"{motif}(pos:{pos}:poly_{motif[0]})")
+        _record(f"{motif}(pos:{pos}:poly_{motif[0]})", pos, len(motif))
 
     details = ", ".join(liabilities) if liabilities else "-"
     return {
         "n_liabilities": len(liabilities),
         "liabilities": liabilities,
+        "exempted": exempted,
         "details": details,
     }
 
@@ -324,6 +338,38 @@ def smart_pre_filter_sequences(
         "quota": 0,
     }
 
+    # Cache des positions du motif fonctionnel par squelette (exemption des liabilities natives,
+    # ex. motifs DG obligatoires dans une boucle EF-hand Ca²⁺ D-K-D-G-D-G).
+    motif_cache: dict[int, set[int]] = {}
+    contigs_hint = str(cfg.get("rfdiffusion", {}).get("contigs", "") or "")
+
+    def _get_motif_exempt_positions(seq_obj: Any) -> set[int]:
+        scaf = getattr(seq_obj, "scaffold", None)
+        if scaf is None:
+            return set()
+        sc_idx = getattr(scaf, "index", -1)
+        if sc_idx in motif_cache:
+            return motif_cache[sc_idx]
+        s_meta = getattr(scaf, "metadata", {}) or {}
+        if s_meta.get("motif_positions"):
+            pos_set = {int(p) for p in s_meta["motif_positions"]}
+            motif_cache[sc_idx] = pos_set
+            return pos_set
+        try:
+            from optobind_ai.modules.sequencing import motif_positions_from_contigs
+            pos_list = motif_positions_from_contigs(
+                contigs_hint or "auto",
+                len(getattr(seq_obj, "sequence", "")),
+                _log,
+                scaffold_pdb=getattr(scaf, "pdb_path", None),
+                target_pdb=tgt_p,
+            )
+            pos_set = {int(p) for p in pos_list}
+        except Exception:
+            pos_set = set()
+        motif_cache[sc_idx] = pos_set
+        return pos_set
+
     for seq in sequences:
         # Exclure seq_00 si demandé (squelette poly-Gly RFdiffusion non optimisé),
         # MAIS conserver seq_00 si généré tout-atome par BoltzGen / BindCraft !
@@ -336,8 +382,9 @@ def smart_pre_filter_sequences(
         raw_seq = getattr(seq, "sequence", "")
         mpnn_sc = getattr(seq, "mpnn_score", 0.0)
 
-        # 1. Pièges chimiques de séquence
-        liab_info = analyze_sequence_liabilities(raw_seq)
+        # 1. Pièges chimiques de séquence (avec exemption sur le motif cristallin verrouillé)
+        exempt_pos = _get_motif_exempt_positions(seq)
+        liab_info = analyze_sequence_liabilities(raw_seq, exempt_positions=exempt_pos)
         if liab_info["n_liabilities"] > max_liab:
             rejected.append((seq, f"Liabilities: {liab_info['details']}"))
             stats["liabilities"] += 1

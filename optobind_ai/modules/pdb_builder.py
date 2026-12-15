@@ -1210,8 +1210,40 @@ def build_target_pdb(
             [c["donor_coord"] for c in coord_matches],
         )
 
-        # Renumérotation propre A1..AK pour les résidus du motif
-        motif_res_list = [c["res"] for c in coord_matches]
+        # Fusion automatique des boucles métalliques courtes natives (gap <= 5 AA sur la même chaîne,
+        # ex: boucle EF-hand Ca²⁺ complète D20..E31 = DKDGDGTITTKE ou hairpin His94-Phe95-His96),
+        # uniquement lorsque les résidus intermédiaires existent réellement dans le PDB source !
+        coord_matches.sort(key=lambda c: (c["res"]["chain"], c["res"]["res_seq"]))
+        coord_by_key = {(c["res"]["chain"], c["res"]["res_seq"]): c for c in coord_matches}
+        prot_by_chain: dict[str, dict[int, dict[str, Any]]] = {}
+        for pr in prot_residues:
+            prot_by_chain.setdefault(pr["chain"], {})[pr["res_seq"]] = pr
+
+        expanded_entries: list[dict[str, Any]] = []
+        seen_motif_keys: set[tuple[str, int]] = set()
+        for idx_c, cm in enumerate(coord_matches):
+            ch_c = cm["res"]["chain"]
+            rseq_c = cm["res"]["res_seq"]
+            if (ch_c, rseq_c) not in seen_motif_keys:
+                expanded_entries.append({"res": cm["res"], "coord_match": cm})
+                seen_motif_keys.add((ch_c, rseq_c))
+            if idx_c + 1 < len(coord_matches):
+                nxt = coord_matches[idx_c + 1]
+                ch_n = nxt["res"]["chain"]
+                rseq_n = nxt["res"]["res_seq"]
+                gap_len = rseq_n - rseq_c - 1
+                if ch_n == ch_c and 1 <= gap_len <= 5:
+                    chain_map = prot_by_chain.get(ch_c, {})
+                    inter_res = [chain_map[k] for k in range(rseq_c + 1, rseq_n) if k in chain_map]
+                    if len(inter_res) == gap_len:
+                        for ir in inter_res:
+                            ik = (ir["chain"], ir["res_seq"])
+                            if ik not in seen_motif_keys:
+                                expanded_entries.append({"res": ir, "coord_match": coord_by_key.get(ik)})
+                                seen_motif_keys.add(ik)
+
+        # Renumérotation propre A1..AK pour tous les résidus du motif (coordinateurs + ponts de boucle natifs)
+        motif_res_list = [e["res"] for e in expanded_entries]
         contigs_str, gap_details = synthesize_optimal_contigs(
             motif_res_list, min_length=min_length, max_length=max_length, chain_id="A"
         )
@@ -1249,27 +1281,29 @@ def build_target_pdb(
         donor_serials: list[tuple[int, str, str, int, float]] = []
         motif_summary: list[dict[str, Any]] = []
 
-        for new_idx, c_match in enumerate(coord_matches, 1):
-            r = c_match["res"]
-            donor_name = c_match["donor_atom"]
-            motif_summary.append({
-                "new_id": f"A{new_idx}",
-                "original_id": f"{r['chain']}{r['res_seq']}",
-                "res_name": r["res_name"],
-                "donor_atom": donor_name,
-                "bond_distance_angstrom": c_match["distance"],
-            })
+        for new_idx, entry in enumerate(expanded_entries, 1):
+            r = entry["res"]
+            c_match = entry["coord_match"]
+            donor_name = c_match["donor_atom"] if c_match else ""
+            if c_match:
+                motif_summary.append({
+                    "new_id": f"A{new_idx}",
+                    "original_id": f"{r['chain']}{r['res_seq']}",
+                    "res_name": r["res_name"],
+                    "donor_atom": donor_name,
+                    "bond_distance_angstrom": c_match["distance"],
+                })
             for a in r["atoms"]:
                 body_lines.append(_format_pdb_atom_line(
                     serial=serial, record="ATOM", atom_name=a["atom_name"],
                     res_name=r["res_name"], chain="A", res_seq=new_idx,
                     coord=a["coord"], bfactor=a["bfactor"], element=a["element"],
                 ))
-                if a["atom_name"] == donor_name:
+                if donor_name and a["atom_name"] == donor_name:
                     donor_serials.append((serial, donor_name, r["res_name"], new_idx, c_match["distance"]))
                 serial += 1
 
-        body_lines.append(f"TER   {serial:>5}      {coord_matches[-1]['res']['res_name']:>3} A{len(coord_matches):>4}" if coord_matches else "TER")
+        body_lines.append(f"TER   {serial:>5}      {motif_res_list[-1]['res_name']:>3} A{len(motif_res_list):>4}" if motif_res_list else "TER")
         serial += 1
 
         # Ion métallique sur Chaîne A res 100

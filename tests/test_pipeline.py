@@ -997,17 +997,28 @@ class TestPdbBuilderAndOptimizations:
         from optobind_ai.utils.config import DEFAULT_CONFIG
         from optobind_ai.utils.io_helpers import Scaffold, DesignedSequence
 
-        # 1. BoltzGen sur site métallique + Biosenseur (zn2+_1a1l_auto.pdb)
+        # 1a. BoltzGen 3D Motif Scaffolding (défaut) sur site métallique + Biosenseur (zn2+_1a1l_auto.pdb)
         zn_pdb = Path("inputs/targets/zn2+_1a1l_auto.pdb")
         dfhbi = Path("inputs/ligands/DFHBI-1T.sdf")
         bg_yaml, proto = build_boltzgen_yaml(zn_pdb, dfhbi, (70, 100), tmp_path / "bg_zn.yaml")
         assert proto == "protein-small_molecule"
         spec = yaml.safe_load(bg_yaml.read_text(encoding="utf-8"))
         ents = spec["entities"]
-        assert ents[0]["protein"]["id"] == "A"
-        assert "C" in ents[0]["protein"]["sequence"] and "H" in ents[0]["protein"]["sequence"]
+        assert "file" in ents[0]
+        assert any(g["group"]["id"] == "A" and g["group"]["visibility"] == 1 for g in ents[0]["file"]["structure_groups"])
+        assert any(g["group"]["id"] == "M" and g["group"]["visibility"] == 1 for g in ents[0]["file"]["structure_groups"])
+        assert len(ents[0]["file"].get("design_insertions", [])) >= 1
+        assert any(e.get("protein", {}).get("fuse") == "A" for e in ents)
         assert any("smiles" in e.get("ligand", {}) for e in ents)
-        assert any(e.get("ligand", {}).get("ccd") == "ZN" for e in ents)
+
+        # 1b. BoltzGen mode séquence-seule (boltzgen_3d_motif=False)
+        bg_yaml_1d, _ = build_boltzgen_yaml(
+            zn_pdb, dfhbi, (70, 100), tmp_path / "bg_zn_1d.yaml", cfg={"boltzgen_3d_motif": False}
+        )
+        ents_1d = yaml.safe_load(bg_yaml_1d.read_text(encoding="utf-8"))["entities"]
+        assert ents_1d[0]["protein"]["id"] == "A"
+        assert "C" in ents_1d[0]["protein"]["sequence"] and "H" in ents_1d[0]["protein"]["sequence"]
+        assert any(e.get("ligand", {}).get("ccd") == "ZN" for e in ents_1d)
 
         # 2. BoltzGen + BindCraft sur cible protein_binder avec hotspots
         pb_pdb = tmp_path / "target_pb.pdb"
@@ -1528,6 +1539,15 @@ class TestPdbBuilderAndOptimizations:
             unpaired_details="C11(bur:4Å²), C18(bur:3Å²)",
         )
         assert {11, 18}.issubset(_parse_defect_residue_indices(vr_cys, 20))
+
+        # 5. Exemption liabilities sur motif verrouillé (ex. boucle EF-hand DKDGDGTITTKE)
+        from optobind_ai.modules.biophysics import analyze_sequence_liabilities
+        ef_seq = "MELAVRDKDGDGTITTKEKELDPA"
+        raw_liab = analyze_sequence_liabilities(ef_seq)
+        assert raw_liab["n_liabilities"] == 3  # 2x DG + 1x DP
+        exempt_liab = analyze_sequence_liabilities(ef_seq, exempt_positions=set(range(7, 19)))
+        assert exempt_liab["n_liabilities"] == 1  # Seul DP hors motif reste pénalisé
+        assert len(exempt_liab["exempted"]) == 2
 
 
 

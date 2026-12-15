@@ -241,7 +241,7 @@ def _score_and_build_validation_result(
     inter_info = analyze_interface_interactions(predicted_pdb, logger=logger, structure=struct)
     metal_info = analyze_metal_coordination(predicted_pdb, logger=logger)
     ss_info = analyze_secondary_structure_and_ramachandran(predicted_pdb, logger=logger, structure=struct)
-    liab_info = analyze_sequence_liabilities(seq.sequence)
+    liab_info = analyze_sequence_liabilities(seq.sequence, exempt_positions=set(motif_positions))
     hbond_density = round(100.0 * inter_info["n_hbonds"] / delta_sasa, 2) if delta_sasa > 0 else 0.0
 
     result = ValidationResult(

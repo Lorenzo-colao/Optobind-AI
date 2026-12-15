@@ -239,6 +239,117 @@ def _extract_hotspots_from_pdb(pdb_path: Path) -> list[int]:
     return _read_target_pdb_summary(pdb_path)["hotspots"]
 
 
+def _pdb_to_clean_motif_cif(target_pdb: Path, out_cif: Path) -> tuple[Path, list[str]]:
+    """
+    Exporte le motif protéique (chaîne ``A``) et les ions métalliques cristallins
+    (chaînes dédiées ``M``, ``N``, ...) de ``target_pdb`` vers un fichier mmCIF propre
+    pour le **3D Motif Scaffolding** natif de BoltzGen (sans le fluorophore rapporteur,
+    qui est fourni séparément en ``ligand: {smiles: ...}``).
+
+    Returns
+    -------
+    tuple[Path, list[str]]
+        ``(cif_path, metal_chain_ids)``
+    """
+    from optobind_ai.modules.biophysics import ALL_METAL_SYMBOLS
+
+    out_cif.parent.mkdir(parents=True, exist_ok=True)
+    metal_elems = {m.upper() for m in ALL_METAL_SYMBOLS} | {
+        "ZN", "MG", "CA", "FE", "MN", "CU", "CO", "NI", "NA", "K", "CD",
+    }
+    prot_lines: list[str] = []
+    metal_lines: list[str] = []
+    metal_chain_ids: list[str] = []
+    next_m_ord = ord("M")
+
+    with target_pdb.open("r", encoding="utf-8", errors="ignore") as fh:
+        for line in fh:
+            if line.startswith("ATOM  "):
+                # Conserver uniquement la chaîne protéique A du motif
+                if (line[21:22].strip() or "A") == "A":
+                    prot_lines.append(line)
+            elif line.startswith("HETATM"):
+                rn = line[17:20].strip().upper()
+                elem = line[76:78].strip().upper() if len(line) >= 78 else ""
+                if not elem:
+                    elem = re.sub(r"[^A-Z]", "", line[12:16].strip().upper())[:2]
+                if elem in metal_elems or rn in metal_elems:
+                    m_ch = chr(next_m_ord)
+                    next_m_ord += 1
+                    metal_chain_ids.append(m_ch)
+                    # Réassigner l'ion métallique sur sa chaîne dédiée (res_seq=1)
+                    patched = line[:21] + m_ch + f"{1:4d}" + line[26:]
+                    metal_lines.append(patched)
+
+    tmp_pdb = out_cif.with_suffix(".motif.pdb")
+    pdb_chunks = list(prot_lines)
+    if prot_lines:
+        pdb_chunks.append("TER\n")
+    for ml in metal_lines:
+        pdb_chunks.append(ml)
+        pdb_chunks.append("TER\n")
+    pdb_chunks.append("END\n")
+    tmp_pdb.write_text("".join(pdb_chunks), encoding="utf-8")
+
+    try:
+        import gemmi
+        st = gemmi.read_structure(str(tmp_pdb))
+        st.setup_entities()
+        st.make_mmcif_document().write_file(str(out_cif))
+        return out_cif, metal_chain_ids
+    except Exception:
+        return tmp_pdb, metal_chain_ids
+
+
+def _parse_contigs_for_boltzgen_3d(
+    contigs_str: str,
+    n_motif_res: int,
+    backbone_len: tuple[int, int],
+) -> tuple[list[dict[str, Any]], str | None]:
+    """
+    Convertit une chaîne de contigs (ex. ``33-41,A1-12,60-77`` ou ``34-39,A1-3,8-14,A4-4,55-68``)
+    en :
+      1. ``design_insertions`` BoltzGen (segment N-ter avant résidu 1 + boucles internes avant chaque bloc) ;
+      2. ``c_ter_seq`` (plage C-terminale ``lo..hi`` à fusionner via ``fuse: A`` après le motif).
+    """
+    lo_tot, hi_tot = backbone_len
+    tokens = [t for t in re.split(r"[,/\s]+", (contigs_str or "").strip("[]'\" ")) if t and t != "0"]
+    if not tokens or "/0" in (contigs_str or ""):
+        rem_lo = max(12, lo_tot - n_motif_res)
+        rem_hi = max(rem_lo + 6, hi_tot - n_motif_res)
+        n_lo = max(6, int(round(rem_lo * 0.35)))
+        n_hi = max(n_lo + 4, int(round(rem_hi * 0.35)))
+        c_lo = max(10, rem_lo - n_lo)
+        c_hi = max(c_lo + 6, rem_hi - n_hi)
+        return (
+            [{"insertion": {"id": "A", "res_index": 1, "num_residues": f"{n_lo}..{n_hi}"}}],
+            f"{c_lo}..{c_hi}",
+        )
+
+    insertions: list[dict[str, Any]] = []
+    pending_range: str | None = None
+    seen_motif = False
+
+    for tok in tokens:
+        m_motif = re.fullmatch(r"[A-Za-z](\d+)(?:-(\d+))?", tok)
+        if m_motif:
+            blk_start = int(m_motif.group(1))
+            if pending_range is not None:
+                insertions.append(
+                    {"insertion": {"id": "A", "res_index": blk_start, "num_residues": pending_range}}
+                )
+                pending_range = None
+            seen_motif = True
+            continue
+        m_range = re.fullmatch(r"(\d+)(?:-(\d+))?", tok)
+        if m_range:
+            r_lo, r_hi = m_range.group(1), m_range.group(2)
+            pending_range = f"{r_lo}..{r_hi}" if (r_hi and r_hi != r_lo) else r_lo
+
+    c_ter_seq = pending_range if seen_motif else None
+    return insertions, c_ter_seq
+
+
 def _pdb_to_clean_cif(pdb_path: Path, out_cif: Path) -> Path:
     """Convertit un PDB en mmCIF propre via gemmi (requis pour les cibles file: de BoltzGen)."""
     try:
@@ -339,22 +450,71 @@ def build_boltzgen_yaml(
         protocol = "protein-small_molecule"
 
     else:
-        # Mode metal_site (avec ou sans fluorophore rapporteur)
-        seq_spec = _contigs_to_boltzgen_sequence(
-            embedded_contigs, target_pdb, backbone_len, aa_map=pdb_summary["aa_map"]
-        )
-        entities.append({"protein": {"id": _next_chain(), "sequence": seq_spec}})
+        # Mode metal_site (avec ou sans fluorophore rapporteur) :
+        # Utiliser le 3D Motif Scaffolding natif BoltzGen (file: + structure_groups visibility=1
+        # + design_insertions + fuse: A) afin de VERROUILLER les coordonnées 3D cristallines
+        # exactes du motif + de l'ion métallique !
+        use_3d_motif = bool((cfg or {}).get("boltzgen_3d_motif", True))
+        aa_map = pdb_summary["aa_map"]
+        if use_3d_motif and aa_map and metals and target_pdb.is_file():
+            motif_cif, metal_chains = _pdb_to_clean_motif_cif(
+                target_pdb, output_yaml.parent / f"{target_pdb.stem}_motif3d.cif"
+            )
+            if metal_chains:
+                insertions, c_ter_seq = _parse_contigs_for_boltzgen_3d(
+                    embedded_contigs, len(aa_map), backbone_len
+                )
+                include_list = [{"chain": {"id": "A"}}] + [{"chain": {"id": mc}} for mc in metal_chains]
+                sg_list = [{"group": {"visibility": 1, "id": "A"}}] + [
+                    {"group": {"visibility": 1, "id": mc}} for mc in metal_chains
+                ]
+                file_block: dict[str, Any] = {
+                    "path": motif_cif.name,
+                    "include": include_list,
+                    "structure_groups": sg_list,
+                }
+                if insertions:
+                    file_block["design_insertions"] = insertions
+                file_block["reset_res_index"] = [{"chain": {"id": "A"}}]
+                entities.append({"file": file_block})
 
-        include_reporter = (is_biosensor is True) or (is_biosensor is not False and ligand_file.is_file())
-        if include_reporter:
-            rep_src = reporter_sdf if (reporter_sdf and reporter_sdf.is_file()) else ligand_file
-            rep_smi = _sdf_to_smiles(rep_src, _log)
-            if rep_smi:
-                entities.append({"ligand": {"id": _next_chain(), "smiles": rep_smi}})
+                if c_ter_seq:
+                    entities.append({
+                        "protein": {
+                            "id": "C_TER",
+                            "fuse": "A",
+                            "sequence": c_ter_seq,
+                        }
+                    })
 
-        for m in metals:
-            entities.append({"ligand": {"id": _next_chain(), "ccd": m["element"][:3]}})
-        protocol = "protein-small_molecule"
+                include_reporter = (is_biosensor is True) or (is_biosensor is not False and ligand_file.is_file())
+                if include_reporter:
+                    rep_src = reporter_sdf if (reporter_sdf and reporter_sdf.is_file()) else ligand_file
+                    rep_smi = _sdf_to_smiles(rep_src, _log)
+                    if rep_smi:
+                        entities.append({"ligand": {"id": "L", "smiles": rep_smi}})
+                protocol = "protein-small_molecule"
+            else:
+                use_3d_motif = False
+        else:
+            use_3d_motif = False
+
+        if not use_3d_motif:
+            seq_spec = _contigs_to_boltzgen_sequence(
+                embedded_contigs, target_pdb, backbone_len, aa_map=aa_map
+            )
+            entities.append({"protein": {"id": _next_chain(), "sequence": seq_spec}})
+
+            include_reporter = (is_biosensor is True) or (is_biosensor is not False and ligand_file.is_file())
+            if include_reporter:
+                rep_src = reporter_sdf if (reporter_sdf and reporter_sdf.is_file()) else ligand_file
+                rep_smi = _sdf_to_smiles(rep_src, _log)
+                if rep_smi:
+                    entities.append({"ligand": {"id": _next_chain(), "smiles": rep_smi}})
+
+            for m in metals:
+                entities.append({"ligand": {"id": _next_chain(), "ccd": m["element"][:3]}})
+            protocol = "protein-small_molecule"
 
     explicit_proto = str((cfg or {}).get("boltzgen_protocol", "") or "").strip()
     if explicit_proto:
