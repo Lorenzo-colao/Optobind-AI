@@ -972,12 +972,14 @@ def _place_allosteric_reporter(
     reporter_atoms: list[dict[str, Any]],
     anchor_coord: np.ndarray,
     obstacle_coords: np.ndarray,
-    target_distance: float = 8.5,
+    target_distance: float = 6.8,
+    min_clearance: float = 3.4,
 ) -> list[dict[str, Any]]:
     """
-    Positionne un ligand rapporteur (ex: DFHBI-1T) à ``target_distance`` Å du site
-    de liaison métallique/cible le long du vecteur hémisphérique le plus dégagé,
-    avec optimisation rotationnelle garantissant 0 clash stérique (> 3.2 Å).
+    Positionne un ligand rapporteur (ex: DFHO, DFHBI-1T ou tout fluorophore SDF)
+    à ``target_distance`` Å du site de liaison métallique/cible le long du vecteur
+    hémisphérique le plus dégagé, avec optimisation rotationnelle 3D (roulis + tangage)
+    garantissant 0 clash stérique (``>= min_clearance`` Å, idéal paroi partagée 3,4–4,2 Å).
     """
     if not reporter_atoms:
         return []
@@ -1017,29 +1019,39 @@ def _place_allosteric_reporter(
     best_coords = None
     best_min_clearance = -1.0
 
-    # Balayer distances [target_distance .. target_distance + 4.0] et angles de roulis
-    # pour viser un dégagement bord-à-bord idéal (~4.0–4.8 Å = 1 couche de chaîne latérale)
-    for dist_shift in (0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0):
+    # Balayer distances [target_distance .. target_distance + 3.5] et orientations (roulis + tangage)
+    # pour placer le fluorophore au contact allostérique direct (paroi partagée ~3,4–4,2 Å sans clash)
+    for dist_shift in (0.0, 0.4, 0.8, 1.2, 1.6, 2.0, 2.5, 3.0, 3.5):
         center_pos = anchor_coord + (target_distance + dist_shift) * open_dir
-        for angle_deg in range(0, 360, 30):
-            rad = math.radians(angle_deg)
-            c, s = math.cos(rad), math.sin(rad)
-            rot_z = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-            cand = (lig_aligned @ rot_z.T) @ basis.T + center_pos
+        found_good = False
+        for tilt_deg in (0, 35, 70):
+            t_rad = math.radians(tilt_deg)
+            ct, st_t = math.cos(t_rad), math.sin(t_rad)
+            rot_x = np.array([[1.0, 0.0, 0.0], [0.0, ct, -st_t], [0.0, st_t, ct]], dtype=np.float64)
+            tilted = lig_aligned @ rot_x.T
+            for angle_deg in range(0, 360, 20):
+                rad = math.radians(angle_deg)
+                c, s = math.cos(rad), math.sin(rad)
+                rot_z = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+                cand = (tilted @ rot_z.T) @ basis.T + center_pos
 
-            if len(obstacle_coords) == 0:
-                best_coords = cand
-                best_min_clearance = 99.0
-                break
+                if len(obstacle_coords) == 0:
+                    best_coords = cand
+                    best_min_clearance = 99.0
+                    found_good = True
+                    break
 
-            diffs = cand[:, None, :] - obstacle_coords[None, :, :]
-            min_d = float(np.min(np.linalg.norm(diffs, axis=-1)))
-            if min_d > best_min_clearance:
-                best_min_clearance = min_d
-                best_coords = cand
-            if min_d >= 4.0:
+                diffs = cand[:, None, :] - obstacle_coords[None, :, :]
+                min_d = float(np.min(np.linalg.norm(diffs, axis=-1)))
+                if min_d > best_min_clearance:
+                    best_min_clearance = min_d
+                    best_coords = cand
+                if min_d >= min_clearance:
+                    found_good = True
+                    break
+            if found_good:
                 break
-        if best_min_clearance >= 4.0:
+        if found_good:
             break
 
     placed: list[dict[str, Any]] = []

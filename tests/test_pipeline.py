@@ -1005,11 +1005,12 @@ class TestPdbBuilderAndOptimizations:
         spec = yaml.safe_load(bg_yaml.read_text(encoding="utf-8"))
         ents = spec["entities"]
         assert "file" in ents[0]
-        assert ents[0]["file"]["include"] == "all"
+        inc_map = {c["chain"]["id"]: c["chain"] for c in ents[0]["file"]["include"]}
+        assert "A" in inc_map and "M" in inc_map and "L" in inc_map
+        assert "smiles" in inc_map["L"]
         assert ents[0]["file"]["structure_groups"] == "all"
         assert len(ents[0]["file"].get("design_insertions", [])) >= 1
         assert any(e.get("protein", {}).get("fuse") == "A" for e in ents)
-        assert any("smiles" in e.get("ligand", {}) for e in ents)
 
         # 1b. BoltzGen mode séquence-seule (boltzgen_3d_motif=False)
         bg_yaml_1d, _ = build_boltzgen_yaml(
@@ -1548,6 +1549,113 @@ class TestPdbBuilderAndOptimizations:
         exempt_liab = analyze_sequence_liabilities(ef_seq, exempt_positions=set(range(7, 19)))
         assert exempt_liab["n_liabilities"] == 1  # Seul DP hors motif reste pénalisé
         assert len(exempt_liab["exempted"]) == 2
+
+    def test_boltzgen_adaptive_3d_fluorophore_locking(self, tmp_path: Path):
+        """Vérifie le verrouillage 3D conjoint motif+cible+fluorophore adaptatif (tous modes + tout fluo)."""
+        import gemmi
+        import yaml
+        from rdkit import Chem
+        from optobind_ai.modules.boltz2 import compute_boltz2_consensus_score
+        from optobind_ai.modules.generators import build_boltzgen_yaml
+
+        # 0. Vérifier DFHO_fluorogen.sdf (si présent localement) et DFHBI-1T.sdf (suivi Git)
+        dfho_sdf = Path("inputs/ligands/DFHO_fluorogen.sdf")
+        dfhbi_sdf = Path("inputs/ligands/DFHBI-1T.sdf")
+        if dfho_sdf.is_file():
+            m_dfho = Chem.RemoveHs(Chem.SDMolSupplier(str(dfho_sdf), removeHs=False)[0])
+            assert m_dfho.GetNumAtoms() == 20
+            assert len(Chem.FindMolChiralCenters(m_dfho)) == 0
+            alt_fluo_sdf = dfho_sdf
+            alt_heavy = 20
+        else:
+            alt_fluo_sdf = dfhbi_sdf
+            alt_heavy = 22
+
+        # 1. Mode metal_site avec swap de fluorophore à la volée (target Zn2+ 1A1L -> DFHO / DFHBI-1T)
+        tgt_metal = Path("inputs/targets/zn2+_1a1l_auto.pdb")
+        yml_m, proto_m = build_boltzgen_yaml(
+            target_pdb=tgt_metal,
+            ligand_file=alt_fluo_sdf,
+            backbone_len=(105, 130),
+            output_yaml=tmp_path / "metal_dfho.yaml",
+            cfg={"boltzgen_3d_motif": True, "boltzgen_lock_fluorophore": True, "boltzgen_allosteric_distance": 6.8},
+        )
+        assert proto_m == "protein-small_molecule"
+        spec_m = yaml.safe_load(yml_m.read_text(encoding="utf-8"))
+        fblk = spec_m["entities"][0]["file"]
+        assert fblk["structure_groups"] == "all"
+        inc_ids = {c["chain"]["id"]: c["chain"] for c in fblk["include"]}
+        assert "A" in inc_ids and "M" in inc_ids and "L" in inc_ids
+        assert "smiles" in inc_ids["L"]
+        # Vérifier le mmCIF généré (_entity_poly_seq + LIG1 avec les atomes lourds exacts)
+        cif_m = tmp_path / fblk["path"]
+        blk_m = gemmi.cif.read_file(str(cif_m)).sole_block()
+        assert len(list(blk_m.find(["_entity_poly_seq.entity_id", "_entity_poly_seq.num", "_entity_poly_seq.mon_id"]))) >= 4
+        st_m = gemmi.make_structure_from_block(blk_m)
+        sub_m = {sc.subchain_id(): [r for r in sc] for sc in st_m[0].subchains()}
+        assert sub_m["L"][0].name == "LIG1"
+        assert len(sub_m["L"][0]) == alt_heavy
+
+        # 2. Mode ligand_pocket + biosenseur (2 ligands verrouillés 3D : T=LIG1 cible + L=LIG2 fluo)
+        lp_pdb = tmp_path / "pocket_bio.pdb"
+        lp_pdb.write_text(
+            "REMARK   1 OPTOBIND TARGET BUILDER | mode=ligand_pocket\n"
+            "REMARK   2 OPTOBIND BIOSENSOR: true\n"
+            "REMARK   3 OPTOBIND TARGET_LIGAND_SMILES: c1ccc(O)cc1\n"
+            "REMARK   4 OPTOBIND CONTIGS: 20-30,A1-2,60-80\n"
+            "ATOM      1  CA  PHE A   1       0.000   0.000   0.000  1.00 20.00           C\n"
+            "ATOM      2  CA  TYR A   2       3.800   0.000   0.000  1.00 20.00           C\n"
+            "TER\n"
+            "END\n",
+            encoding="utf-8",
+        )
+        yml_lp, proto_lp = build_boltzgen_yaml(
+            target_pdb=lp_pdb,
+            ligand_file=dfhbi_sdf,
+            backbone_len=(105, 130),
+            output_yaml=tmp_path / "lp_bio.yaml",
+            cfg={"boltzgen_3d_motif": True, "boltzgen_lock_fluorophore": True},
+        )
+        assert proto_lp == "protein-small_molecule"
+        spec_lp = yaml.safe_load(yml_lp.read_text(encoding="utf-8"))
+        fblk_lp = spec_lp["entities"][0]["file"]
+        inc_lp = {c["chain"]["id"]: c["chain"] for c in fblk_lp["include"]}
+        assert "T" in inc_lp and "L" in inc_lp
+        st_lp = gemmi.make_structure_from_block(gemmi.cif.read_file(str(tmp_path / fblk_lp["path"])).sole_block())
+        sub_lp = {sc.subchain_id(): [r for r in sc] for sc in st_lp[0].subchains()}
+        assert sub_lp["T"][0].name == "LIG1" and sub_lp["L"][0].name == "LIG2"
+
+        # 3. Mode protein_binder + biosenseur (cible A + hotspots + L=LIG1 verrouillé à l'interface)
+        pb_pdb = tmp_path / "pb_bio.pdb"
+        pb_pdb.write_text(
+            "REMARK   1 OPTOBIND TARGET BUILDER | mode=protein_binder\n"
+            "REMARK   2 OPTOBIND BIOSENSOR: true\n"
+            "REMARK   3 OPTOBIND HOTSPOTS: A10,A11\n"
+            "ATOM      1  CA  ALA A  10       0.000   0.000   0.000  1.00 20.00           C\n"
+            "ATOM      2  CA  VAL A  11       3.800   0.000   0.000  1.00 20.00           C\n"
+            "ATOM      3  CA  LEU A  12       7.600   0.000   0.000  1.00 20.00           C\n"
+            "TER\n"
+            "END\n",
+            encoding="utf-8",
+        )
+        yml_pb, proto_pb = build_boltzgen_yaml(
+            target_pdb=pb_pdb,
+            ligand_file=alt_fluo_sdf,
+            backbone_len=(90, 110),
+            output_yaml=tmp_path / "pb_bio.yaml",
+            cfg={"boltzgen_3d_motif": True, "boltzgen_lock_fluorophore": True},
+        )
+        assert proto_pb == "protein-small_molecule"
+        spec_pb = yaml.safe_load(yml_pb.read_text(encoding="utf-8"))
+        fblk_pb = spec_pb["entities"][1]["file"]
+        assert fblk_pb["structure_groups"] == "all"
+        btypes = {b["chain"]["id"]: b["chain"]["binding"] for b in fblk_pb["binding_types"]}
+        assert btypes["A"] == "1,2" and btypes["L"] == "all"
+
+        # 4. Garde-fou anti-illusion Boltz-2 : P(bind) < 0.50 pénalise le score consensus
+        s_strong = compute_boltz2_consensus_score(chai_rmsd=0.6, boltz2_plddt=94.0, boltz2_iptm=0.92, bind_prob=0.85, delta_g_kcal=-9.0, ligand_shift_a=1.0, metal_shift_a=0.8)
+        s_weak = compute_boltz2_consensus_score(chai_rmsd=0.6, boltz2_plddt=94.0, boltz2_iptm=0.92, bind_prob=0.25, delta_g_kcal=-6.9, ligand_shift_a=1.0, metal_shift_a=0.8)
+        assert s_weak < s_strong - 15.0
 
 
 

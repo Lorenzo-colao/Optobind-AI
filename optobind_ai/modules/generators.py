@@ -239,60 +239,531 @@ def _extract_hotspots_from_pdb(pdb_path: Path) -> list[int]:
     return _read_target_pdb_summary(pdb_path)["hotspots"]
 
 
-def _pdb_to_clean_motif_cif(target_pdb: Path, out_cif: Path) -> tuple[Path, list[str]]:
+def _boltzgen_heavy_atom_names(smiles: str) -> tuple[Any, list[tuple[str, str]]]:
     """
-    Exporte le motif protéique (chaîne ``A``) et les ions métalliques cristallins
-    (chaînes dédiées ``M``, ``N``, ...) de ``target_pdb`` vers un fichier mmCIF propre
-    pour le **3D Motif Scaffolding** natif de BoltzGen (sans le fluorophore rapporteur,
-    qui est fourni séparément en ``ligand: {smiles: ...}``).
+    Calcule les noms d'atomes lourds **exacts** générés par ``boltzgen.data.parse.schema.parse_file``
+    pour un SMILES donné (``C1, C2, ..., N1, O1, F1, ...`` dans l'ordre RDKit de ``MolFromSmiles``).
+    """
+    from rdkit import Chem
 
-    Returns
-    -------
-    tuple[Path, list[str]]
-        ``(cif_path, metal_chain_ids)``
+    ref_mol = Chem.MolFromSmiles(smiles)
+    if ref_mol is None:
+        raise ValueError(f"SMILES invalide pour BoltzGen : {smiles!r}")
+    counts: dict[str, int] = {}
+    names: list[tuple[str, str]] = []
+    for atom in ref_mol.GetAtoms():
+        sym = atom.GetSymbol().upper()
+        counts[sym] = counts.get(sym, 0) + 1
+        names.append((f"{sym}{counts[sym]}", sym))
+    return ref_mol, names
+
+
+def _match_coords_to_smiles_mol(
+    ref_mol: Any,
+    atom_names: list[tuple[str, str]],
+    *,
+    sdf_path: Path | None = None,
+    pdb_het_lines: list[str] | None = None,
+) -> list[dict[str, Any]] | None:
     """
+    Aligne des coordonnées 3D (issues d'un bloc ``HETATM`` PDB ou d'un fichier SDF)
+    atome par atome sur ``ref_mol`` (issus de ``MolFromSmiles``) afin que chaque
+    ``C1, C2, N1, O1, F1...`` porte exactement la bonne coordonnée 3D.
+    """
+    import numpy as np
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+
+    n_heavy = ref_mol.GetNumAtoms()
+
+    def _extract_from_rdkit_mol(src_mol: Any) -> list[dict[str, Any]] | None:
+        if src_mol is None:
+            return None
+        try:
+            src_noh = Chem.RemoveHs(src_mol)
+        except Exception:
+            src_noh = src_mol
+        if src_noh.GetNumAtoms() != n_heavy or src_noh.GetNumConformers() == 0:
+            return None
+        match = src_noh.GetSubstructMatch(ref_mol)
+        if not match or len(match) != n_heavy:
+            # Fallback : réassignation des ordres de liaisons depuis le gabarit SMILES
+            try:
+                assigned = AllChem.AssignBondOrdersFromTemplate(ref_mol, src_noh)
+                match = assigned.GetSubstructMatch(ref_mol)
+                src_noh = assigned
+            except Exception:
+                match = ()
+        if not match or len(match) != n_heavy:
+            return None
+        conf = src_noh.GetConformer()
+        out: list[dict[str, Any]] = []
+        for ref_idx, src_idx in enumerate(match):
+            pos = conf.GetAtomPosition(int(src_idx))
+            aname, elem = atom_names[ref_idx]
+            out.append({
+                "atom_name": aname,
+                "element": elem,
+                "coord": np.array([float(pos.x), float(pos.y), float(pos.z)], dtype=np.float64),
+            })
+        return out
+
+    # 1. Essayer les coordonnées 3D déjà présentes dans le PDB (ex. ligand cristallin / rapporteur)
+    if pdb_het_lines:
+        try:
+            pdb_mol = Chem.MolFromPDBBlock("".join(pdb_het_lines), sanitize=False, removeHs=True)
+            if pdb_mol is not None and pdb_mol.GetNumAtoms() == n_heavy:
+                res = _extract_from_rdkit_mol(pdb_mol)
+                if res is not None:
+                    return res
+        except Exception:
+            pass
+
+    # 2. Essayer le fichier SDF (coordonnées 3D intrinsèques du fluorophore / ligand)
+    if sdf_path is not None and Path(sdf_path).is_file():
+        try:
+            sup = Chem.SDMolSupplier(str(sdf_path), removeHs=False)
+            sdf_mol = sup[0] if len(sup) > 0 else None
+            res = _extract_from_rdkit_mol(sdf_mol)
+            if res is not None:
+                return res
+        except Exception:
+            pass
+
+    # 3. Fallback universel : conformère 3D ETKDGv3 + MMFF94 directement depuis le SMILES
+    try:
+        mol_h = Chem.AddHs(Chem.Mol(ref_mol))
+        params = AllChem.ETKDGv3()
+        params.randomSeed = 42
+        if AllChem.EmbedMolecule(mol_h, params) == 0:
+            try:
+                AllChem.MMFFOptimizeMolecule(mol_h, maxIters=200)
+            except Exception:
+                pass
+            mol_noh = Chem.RemoveHs(mol_h)
+            if mol_noh.GetNumAtoms() == n_heavy and mol_noh.GetNumConformers() > 0:
+                conf = mol_noh.GetConformer()
+                out = []
+                for idx in range(n_heavy):
+                    pos = conf.GetAtomPosition(idx)
+                    aname, elem = atom_names[idx]
+                    out.append({
+                        "atom_name": aname,
+                        "element": elem,
+                        "coord": np.array([float(pos.x), float(pos.y), float(pos.z)], dtype=np.float64),
+                    })
+                return out
+    except Exception:
+        pass
+    return None
+
+
+def _split_target_pdb_entities(target_pdb: Path) -> dict[str, Any]:
+    """
+    Sépare proprement un PDB cible OptoBind en :
+      - ``protein_residues`` : résidus de la chaîne A (avec coordonnées et mapping auth→label)
+      - ``metal_atoms`` : liste des ions métalliques ``[{element, coord, res_name, chain}]``
+      - ``organic_groups`` : groupes ``HETATM`` organiques (hors eau/métaux) indexés par ``(chain, res_name, res_seq)``
+    """
+    import numpy as np
     from optobind_ai.modules.biophysics import ALL_METAL_SYMBOLS
 
-    out_cif.parent.mkdir(parents=True, exist_ok=True)
     metal_elems = {m.upper() for m in ALL_METAL_SYMBOLS} | {
         "ZN", "MG", "CA", "FE", "MN", "CU", "CO", "NI", "NA", "K", "CD",
     }
-    prot_lines: list[str] = []
-    metal_lines: list[str] = []
-    metal_chain_ids: list[str] = []
-    next_m_ord = ord("M")
+    water_names = {"HOH", "WAT", "DOD", "H2O"}
+
+    prot_res_order: list[tuple[int, str]] = []
+    prot_res_atoms: dict[tuple[int, str], list[dict[str, Any]]] = {}
+    metals: list[dict[str, Any]] = []
+    organic_order: list[tuple[str, str, int]] = []
+    organic_lines: dict[tuple[str, str, int], list[str]] = {}
+    organic_coords: dict[tuple[str, str, int], list[np.ndarray]] = {}
 
     with target_pdb.open("r", encoding="utf-8", errors="ignore") as fh:
         for line in fh:
             if line.startswith("ATOM  "):
-                # Conserver uniquement la chaîne protéique A du motif
-                if (line[21:22].strip() or "A") == "A":
-                    prot_lines.append(line)
-            elif line.startswith("HETATM"):
-                rn = line[17:20].strip().upper()
+                ch = line[21:22].strip() or "A"
+                if ch != "A":
+                    continue
+                try:
+                    rseq = int(line[22:26].strip())
+                    x = float(line[30:38])
+                    y = float(line[38:46])
+                    z = float(line[46:54])
+                except ValueError:
+                    continue
+                rname = line[17:20].strip().upper()
+                aname = line[12:16].strip()
                 elem = line[76:78].strip().upper() if len(line) >= 78 else ""
                 if not elem:
-                    elem = re.sub(r"[^A-Z]", "", line[12:16].strip().upper())[:2]
-                if elem in metal_elems or rn in metal_elems:
-                    m_ch = chr(next_m_ord)
-                    next_m_ord += 1
-                    metal_chain_ids.append(m_ch)
-                    # Réassigner l'ion métallique sur sa chaîne dédiée (res_seq=1)
-                    patched = line[:21] + m_ch + f"{1:4d}" + line[26:]
-                    metal_lines.append(patched)
+                    elem = re.sub(r"[^A-Za-z]", "", aname)[:1].upper() or "C"
+                if elem == "H":
+                    continue
+                key = (rseq, rname)
+                if key not in prot_res_atoms:
+                    prot_res_order.append(key)
+                    prot_res_atoms[key] = []
+                prot_res_atoms[key].append({
+                    "atom_name": aname,
+                    "element": elem,
+                    "coord": np.array([x, y, z], dtype=np.float64),
+                })
+            elif line.startswith("HETATM"):
+                rname = line[17:20].strip().upper()
+                if rname in water_names:
+                    continue
+                ch = line[21:22].strip() or "B"
+                try:
+                    rseq = int(line[22:26].strip())
+                    x = float(line[30:38])
+                    y = float(line[38:46])
+                    z = float(line[46:54])
+                except ValueError:
+                    continue
+                aname = line[12:16].strip()
+                elem = line[76:78].strip().upper() if len(line) >= 78 else ""
+                if not elem:
+                    elem = re.sub(r"[^A-Za-z]", "", aname).upper()[:2] or rname[:2]
+                if elem == "H":
+                    continue
+                if elem in metal_elems or rname in metal_elems:
+                    m_elem = elem if elem in metal_elems else rname
+                    metals.append({
+                        "element": m_elem,
+                        "res_name": m_elem,
+                        "coord": np.array([x, y, z], dtype=np.float64),
+                        "orig_chain": ch,
+                    })
+                else:
+                    okey = (ch, rname, rseq)
+                    if okey not in organic_lines:
+                        organic_order.append(okey)
+                        organic_lines[okey] = []
+                        organic_coords[okey] = []
+                    organic_lines[okey].append(line)
+                    organic_coords[okey].append(np.array([x, y, z], dtype=np.float64))
 
-    # BoltzGen parse nativement les fichiers .pdb via parse_pdb() (sans exiger
-    # la table mmCIF _entity_poly_seq qui manque après un simple gemmi.setup_entities()).
-    out_pdb = out_cif.with_suffix(".pdb")
-    pdb_chunks = list(prot_lines)
-    if prot_lines:
-        pdb_chunks.append("TER\n")
-    for ml in metal_lines:
-        pdb_chunks.append(ml)
-        pdb_chunks.append("TER\n")
-    pdb_chunks.append("END\n")
-    out_pdb.write_text("".join(pdb_chunks), encoding="utf-8")
-    return out_pdb, metal_chain_ids
+    protein_residues = [
+        {"auth_seq": rseq, "res_name": rname, "atoms": prot_res_atoms[(rseq, rname)]}
+        for (rseq, rname) in prot_res_order
+    ]
+    organic_groups = [
+        {
+            "chain": ch,
+            "res_name": rname,
+            "res_seq": rseq,
+            "lines": organic_lines[(ch, rname, rseq)],
+            "coords": np.array(organic_coords[(ch, rname, rseq)], dtype=np.float64),
+        }
+        for (ch, rname, rseq) in organic_order
+    ]
+    return {
+        "protein_residues": protein_residues,
+        "metals": metals,
+        "organic_groups": organic_groups,
+    }
+
+
+def _gemmi_element(sym: str) -> Any:
+    """Convertit un symbole chimique ('CA', 'ZN', 'C', 'F') en ``gemmi.Element`` exact."""
+    import gemmi
+
+    s = re.sub(r"[^A-Za-z]", "", str(sym or "C"))
+    if not s:
+        s = "C"
+    norm = s[0].upper() + s[1:].lower()
+    return gemmi.Element(norm)
+
+
+def _write_boltzgen_locked_cif(
+    target_pdb: Path,
+    out_cif: Path,
+    *,
+    mode: str = "metal_site",
+    target_ligand_smiles: str | None = None,
+    target_ligand_sdf: Path | None = None,
+    reporter_smiles: str | None = None,
+    reporter_sdf: Path | None = None,
+    hotspots: list[int] | None = None,
+    allosteric_distance: float = 6.8,
+    min_clearance: float = 3.4,
+    logger: logging.Logger | None = None,
+) -> dict[str, Any]:
+    """
+    Construit un fichier **mmCIF BoltzGen 0.3+ verrouillé en 3D** (avec ``_entity_poly_seq``
+    complet) regroupant dans un même repère 3D (``structure_groups: "all"``) :
+      - Chaîne ``A`` : motif protéique ou protéine cible ;
+      - Chaînes ``M``, ``N``, ... : ions métalliques cristallins (code CCD natif) ;
+      - Chaîne ``T`` (optionnelle, mode ``ligand_pocket``) : ligand cible organique en 3D
+        cristallin nommé ``LIG1`` avec noms d'atomes alignés sur son SMILES ;
+      - Chaîne ``L`` (optionnelle, tout mode biosenseur) : fluorophore rapporteur en 3D
+        nommé ``LIG1`` (ou ``LIG2`` si ``T`` existe), conservé s'il est déjà couplé (≤ 8,8 Å)
+        ou **repositionné adaptativement** à ``allosteric_distance`` Å (défaut 6,8 Å, 0 clash)
+        contre le site cible (métal, ligand cible ou hotspots protéiques) !
+
+    Adaptatif à **n'importe quelle cible** (ion, petite molécule ou protéine) et
+    **n'importe quel fluorophore** (DFHO, DFHBI-1T, HBC, SDF personnalisé).
+    """
+    import gemmi
+    import numpy as np
+    from optobind_ai.modules.pdb_builder import _place_allosteric_reporter
+
+    _log = logger or logging.getLogger("optobind")
+    parsed = _split_target_pdb_entities(target_pdb)
+    prot_res = parsed["protein_residues"]
+    metals = parsed["metals"]
+    org_groups = parsed["organic_groups"]
+
+    st = gemmi.Structure()
+    st.name = out_cif.stem[:32]
+    model = gemmi.Model("1")
+    next_entity_id = 1
+
+    # 1. Chaîne protéique A (motif ou cible)
+    auth_to_label_seq: dict[int, int] = {}
+    prot_all_coords: list[np.ndarray] = []
+    hotspot_coords: list[np.ndarray] = []
+    hotspot_set = set(hotspots or [])
+    if prot_res:
+        ch_a = gemmi.Chain("A")
+        full_seq: list[str] = []
+        for l_idx, r in enumerate(prot_res, start=1):
+            auth_to_label_seq[r["auth_seq"]] = l_idx
+            res = gemmi.Residue()
+            res.name = r["res_name"]
+            res.seqid = gemmi.SeqId(str(l_idx))
+            res.subchain = "A"
+            res.label_seq = l_idx
+            res.entity_type = gemmi.EntityType.Polymer
+            full_seq.append(r["res_name"])
+            for a in r["atoms"]:
+                ga = gemmi.Atom()
+                ga.name = a["atom_name"]
+                ga.element = _gemmi_element(a["element"])
+                ga.pos = gemmi.Position(float(a["coord"][0]), float(a["coord"][1]), float(a["coord"][2]))
+                ga.occ = 1.0
+                ga.b_iso = 20.0
+                res.add_atom(ga)
+                prot_all_coords.append(a["coord"])
+                if r["auth_seq"] in hotspot_set and a["atom_name"] == "CA":
+                    hotspot_coords.append(a["coord"])
+            ch_a.add_residue(res)
+        model.add_chain(ch_a)
+        ent_a = gemmi.Entity(str(next_entity_id))
+        next_entity_id += 1
+        ent_a.entity_type = gemmi.EntityType.Polymer
+        ent_a.polymer_type = gemmi.PolymerType.PeptideL
+        ent_a.subchains = ["A"]
+        ent_a.full_sequence = full_seq
+        st.entities.append(ent_a)
+
+    # 2. Chaînes métalliques M, N, ...
+    metal_chain_ids: list[str] = []
+    metal_coords: list[np.ndarray] = []
+    next_m_ord = ord("M")
+    for m_item in metals:
+        m_ch = chr(next_m_ord)
+        next_m_ord += 1
+        metal_chain_ids.append(m_ch)
+        metal_coords.append(m_item["coord"])
+
+        ch_m = gemmi.Chain(m_ch)
+        res_m = gemmi.Residue()
+        res_m.name = m_item["res_name"]
+        res_m.seqid = gemmi.SeqId("1")
+        res_m.subchain = m_ch
+        res_m.entity_type = gemmi.EntityType.NonPolymer
+        ga = gemmi.Atom()
+        ga.name = m_item["element"].upper()
+        ga.element = _gemmi_element(m_item["element"])
+        ga.pos = gemmi.Position(
+            float(m_item["coord"][0]), float(m_item["coord"][1]), float(m_item["coord"][2])
+        )
+        ga.occ = 1.0
+        ga.b_iso = 20.0
+        res_m.add_atom(ga)
+        ch_m.add_residue(res_m)
+        model.add_chain(ch_m)
+
+        ent_m = gemmi.Entity(str(next_entity_id))
+        next_entity_id += 1
+        ent_m.entity_type = gemmi.EntityType.NonPolymer
+        ent_m.subchains = [m_ch]
+        st.entities.append(ent_m)
+
+    # Suivi du compteur LIG1 / LIG2 (doit correspondre exactement à l'ordre des `smiles:` dans `include:`)
+    next_lig_num = 1
+    used_org_indices: set[int] = set()
+    target_lig_coords: list[np.ndarray] = []
+    target_ligand_chain: str | None = None
+
+    # 3. Chaîne T : ligand cible organique en mode ligand_pocket (coordonnées cristallines exactes)
+    if mode == "ligand_pocket" and target_ligand_smiles:
+        try:
+            t_ref_mol, t_names = _boltzgen_heavy_atom_names(target_ligand_smiles)
+            t_atoms = None
+            for idx_g, grp in enumerate(org_groups):
+                matched = _match_coords_to_smiles_mol(t_ref_mol, t_names, pdb_het_lines=grp["lines"])
+                if matched is not None:
+                    t_atoms = matched
+                    used_org_indices.add(idx_g)
+                    break
+            if t_atoms is None and target_ligand_sdf is not None:
+                t_atoms = _match_coords_to_smiles_mol(t_ref_mol, t_names, sdf_path=target_ligand_sdf)
+            if t_atoms is not None:
+                lig_code = f"LIG{next_lig_num}"
+                next_lig_num += 1
+                target_ligand_chain = "T"
+                ch_t = gemmi.Chain("T")
+                res_t = gemmi.Residue()
+                res_t.name = lig_code
+                res_t.seqid = gemmi.SeqId("1")
+                res_t.subchain = "T"
+                res_t.entity_type = gemmi.EntityType.NonPolymer
+                for a in t_atoms:
+                    ga = gemmi.Atom()
+                    ga.name = a["atom_name"]
+                    ga.element = _gemmi_element(a["element"])
+                    ga.pos = gemmi.Position(float(a["coord"][0]), float(a["coord"][1]), float(a["coord"][2]))
+                    ga.occ = 1.0
+                    ga.b_iso = 20.0
+                    res_t.add_atom(ga)
+                    target_lig_coords.append(a["coord"])
+                ch_t.add_residue(res_t)
+                model.add_chain(ch_t)
+
+                ent_t = gemmi.Entity(str(next_entity_id))
+                next_entity_id += 1
+                ent_t.entity_type = gemmi.EntityType.NonPolymer
+                ent_t.subchains = ["T"]
+                st.entities.append(ent_t)
+        except Exception as exc:
+            _log.warning("  ⚠ [BOLTZGEN 3D] Impossible d'aligner le ligand cible 3D (%s) → mode SMILES libre.", exc)
+
+    # 4. Chaîne L : fluorophore rapporteur verrouillé en 3D au contact allostérique de la cible
+    reporter_chain: str | None = None
+    reporter_anchor_dist: float | None = None
+    reporter_min_clearance: float | None = None
+    if reporter_smiles:
+        try:
+            r_ref_mol, r_names = _boltzgen_heavy_atom_names(reporter_smiles)
+
+            # Ancre cible adaptative : métal > ligand cible > hotspots protéiques > barycentre protéine
+            if metal_coords:
+                anchor_coord = np.mean(np.array(metal_coords, dtype=np.float64), axis=0)
+            elif target_lig_coords:
+                anchor_coord = np.mean(np.array(target_lig_coords, dtype=np.float64), axis=0)
+            elif hotspot_coords:
+                anchor_coord = np.mean(np.array(hotspot_coords, dtype=np.float64), axis=0)
+            elif prot_all_coords:
+                anchor_coord = np.mean(np.array(prot_all_coords, dtype=np.float64), axis=0)
+            else:
+                anchor_coord = np.zeros(3, dtype=np.float64)
+
+            obs_list = list(prot_all_coords) + list(metal_coords) + list(target_lig_coords)
+            obstacle_coords = np.array(obs_list, dtype=np.float64) if obs_list else np.zeros((0, 3), dtype=np.float64)
+
+            # Vérifier si un fluorophore identique et déjà bien couplé (≤ 8,8 Å, 0 clash) existe dans target_pdb
+            chosen_rep_atoms: list[dict[str, Any]] | None = None
+            max_keep_dist = max(8.8, float(allosteric_distance) + 1.8)
+            for idx_g, grp in enumerate(org_groups):
+                if idx_g in used_org_indices:
+                    continue
+                cand = _match_coords_to_smiles_mol(r_ref_mol, r_names, pdb_het_lines=grp["lines"])
+                if cand is None:
+                    continue
+                cand_xyz = np.array([a["coord"] for a in cand], dtype=np.float64)
+                c_dist = float(np.linalg.norm(np.mean(cand_xyz, axis=0) - anchor_coord))
+                if len(obstacle_coords) > 0:
+                    c_clear = float(np.min(np.linalg.norm(cand_xyz[:, None, :] - obstacle_coords[None, :, :], axis=-1)))
+                else:
+                    c_clear = 99.0
+                if c_clear >= 3.0 and c_dist <= max_keep_dist:
+                    chosen_rep_atoms = cand
+                    reporter_anchor_dist = round(c_dist, 2)
+                    reporter_min_clearance = round(c_clear, 2)
+                    break
+
+            # Sinon : placement allostérique adaptatif (paroi partagée ~6,8 Å, 0 clash)
+            if chosen_rep_atoms is None:
+                base_rep = _match_coords_to_smiles_mol(r_ref_mol, r_names, sdf_path=reporter_sdf)
+                if base_rep is not None:
+                    placed = _place_allosteric_reporter(
+                        base_rep,
+                        anchor_coord=anchor_coord,
+                        obstacle_coords=obstacle_coords,
+                        target_distance=float(allosteric_distance),
+                        min_clearance=float(min_clearance),
+                    )
+                    if placed:
+                        chosen_rep_atoms = placed
+                        p_xyz = np.array([a["coord"] for a in placed], dtype=np.float64)
+                        reporter_anchor_dist = round(float(np.linalg.norm(np.mean(p_xyz, axis=0) - anchor_coord)), 2)
+                        if len(obstacle_coords) > 0:
+                            reporter_min_clearance = round(
+                                float(np.min(np.linalg.norm(p_xyz[:, None, :] - obstacle_coords[None, :, :], axis=-1))),
+                                2,
+                            )
+
+            if chosen_rep_atoms is not None:
+                lig_code = f"LIG{next_lig_num}"
+                next_lig_num += 1
+                reporter_chain = "L"
+                ch_l = gemmi.Chain("L")
+                res_l = gemmi.Residue()
+                res_l.name = lig_code
+                res_l.seqid = gemmi.SeqId("1")
+                res_l.subchain = "L"
+                res_l.entity_type = gemmi.EntityType.NonPolymer
+                for a in chosen_rep_atoms:
+                    ga = gemmi.Atom()
+                    ga.name = a["atom_name"]
+                    ga.element = _gemmi_element(a["element"])
+                    ga.pos = gemmi.Position(float(a["coord"][0]), float(a["coord"][1]), float(a["coord"][2]))
+                    ga.occ = 1.0
+                    ga.b_iso = 20.0
+                    res_l.add_atom(ga)
+                ch_l.add_residue(res_l)
+                model.add_chain(ch_l)
+
+                ent_l = gemmi.Entity(str(next_entity_id))
+                next_entity_id += 1
+                ent_l.entity_type = gemmi.EntityType.NonPolymer
+                ent_l.subchains = ["L"]
+                st.entities.append(ent_l)
+                _log.info(
+                    "  🔒 [BOLTZGEN 3D LOCK] Fluorophore %s verrouillé avec le site cible | centroïde=%.2f Å | dégagement=%.2f Å",
+                    lig_code,
+                    reporter_anchor_dist or 0.0,
+                    reporter_min_clearance or 0.0,
+                )
+        except Exception as exc:
+            _log.warning("  ⚠ [BOLTZGEN 3D] Verrouillage 3D du fluorophore impossible (%s) → repli SMILES libre.", exc)
+
+    st.add_model(model)
+    out_cif.parent.mkdir(parents=True, exist_ok=True)
+    st.make_mmcif_document().write_file(str(out_cif))
+
+    return {
+        "cif_path": out_cif,
+        "has_protein": bool(prot_res),
+        "metal_chains": metal_chain_ids,
+        "target_ligand_chain": target_ligand_chain,
+        "reporter_chain": reporter_chain,
+        "auth_to_label_seq": auth_to_label_seq,
+        "reporter_anchor_dist": reporter_anchor_dist,
+        "reporter_min_clearance": reporter_min_clearance,
+    }
+
+
+def _pdb_to_clean_motif_cif(target_pdb: Path, out_cif: Path) -> tuple[Path, list[str]]:
+    """
+    Wrapper rétrocompatible exportant le motif protéique (chaîne ``A``) et les ions
+    métalliques (chaînes ``M``, ``N``, ...) vers un mmCIF propre pour BoltzGen.
+    """
+    info = _write_boltzgen_locked_cif(target_pdb, out_cif, mode="metal_site")
+    return info["cif_path"], info["metal_chains"]
 
 
 def _parse_contigs_for_boltzgen_3d(
@@ -399,6 +870,10 @@ def build_boltzgen_yaml(
     lo, hi = backbone_len
     entities: list[dict[str, Any]] = []
     next_id_ord = ord("A")
+    use_3d_motif = bool((cfg or {}).get("boltzgen_3d_motif", True))
+    lock_fluorophore = bool((cfg or {}).get("boltzgen_lock_fluorophore", True))
+    allosteric_dist = float((cfg or {}).get("boltzgen_allosteric_distance", 6.8))
+    aa_map = pdb_summary["aa_map"]
 
     def _next_chain() -> str:
         nonlocal next_id_ord
@@ -407,73 +882,101 @@ def build_boltzgen_yaml(
         return ch
 
     if mode == "protein_binder":
-        # Chaîne cible issue du fichier mmCIF + chaîne binder de novo
-        cif_target = _pdb_to_clean_cif(target_pdb, output_yaml.parent / f"{target_pdb.stem}_target.cif")
         hotspots = pdb_summary["hotspots"]
-        # Réserver A pour la cible file: et B pour le binder conçu
         next_id_ord = ord("B")
         binder_id = _next_chain()
         entities.append({"protein": {"id": binder_id, "sequence": f"{lo}..{hi}"}})
-        file_entry: dict[str, Any] = {
-            "path": str(cif_target.resolve()),
-            "include": [{"chain": {"id": "A"}}],
-        }
-        if hotspots:
-            file_entry["binding_types"] = [
-                {"chain": {"id": "A", "binding": ",".join(str(h) for h in hotspots)}}
-            ]
-        entities.append({"file": file_entry})
 
-        if is_biosensor is True:
-            rep_src = reporter_sdf if (reporter_sdf and reporter_sdf.is_file()) else ligand_file
-            rep_smi = _sdf_to_smiles(rep_src, _log)
-            if rep_smi:
+        rep_src = ligand_file if (ligand_file and ligand_file.is_file()) else reporter_sdf
+        rep_smi = _sdf_to_smiles(rep_src, _log) if (is_biosensor is True and rep_src and rep_src.is_file()) else ""
+
+        if is_biosensor is True and lock_fluorophore and rep_smi and target_pdb.is_file():
+            locked = _write_boltzgen_locked_cif(
+                target_pdb,
+                output_yaml.parent / f"{target_pdb.stem}_motif3d.cif",
+                mode="protein_binder",
+                reporter_smiles=rep_smi,
+                reporter_sdf=rep_src,
+                hotspots=hotspots,
+                allosteric_distance=allosteric_dist,
+                logger=_log,
+            )
+            inc_list: list[dict[str, Any]] = [{"chain": {"id": "A"}}]
+            bind_list: list[dict[str, Any]] = []
+            if hotspots:
+                mapped_hs = [locked["auth_to_label_seq"].get(h, h) for h in hotspots]
+                bind_list.append({"chain": {"id": "A", "binding": ",".join(str(h) for h in mapped_hs)}})
+            if locked["reporter_chain"]:
+                inc_list.append({"chain": {"id": locked["reporter_chain"], "smiles": rep_smi}})
+                bind_list.append({"chain": {"id": locked["reporter_chain"], "binding": "all"}})
+            file_entry: dict[str, Any] = {
+                "path": locked["cif_path"].name,
+                "include": inc_list,
+                "structure_groups": "all",
+            }
+            if bind_list:
+                file_entry["binding_types"] = bind_list
+            entities.append({"file": file_entry})
+            if not locked["reporter_chain"]:
+                entities.append({"ligand": {"id": _next_chain(), "smiles": rep_smi}})
+        else:
+            cif_target = _pdb_to_clean_cif(target_pdb, output_yaml.parent / f"{target_pdb.stem}_target.cif")
+            file_entry = {
+                "path": str(cif_target.resolve()),
+                "include": [{"chain": {"id": "A"}}],
+            }
+            if hotspots:
+                file_entry["binding_types"] = [
+                    {"chain": {"id": "A", "binding": ",".join(str(h) for h in hotspots)}}
+                ]
+            entities.append({"file": file_entry})
+            if is_biosensor is True and rep_smi:
                 entities.append({"ligand": {"id": _next_chain(), "smiles": rep_smi}})
         protocol = "protein-small_molecule" if is_biosensor is True else "protein-anything"
 
     elif mode == "ligand_pocket":
-        seq_spec = _contigs_to_boltzgen_sequence(
-            embedded_contigs, target_pdb, backbone_len, aa_map=pdb_summary["aa_map"]
-        )
-        entities.append({"protein": {"id": _next_chain(), "sequence": seq_spec}})
-
         tgt_src = target_lig_sdf if (target_lig_sdf and target_lig_sdf.is_file()) else ligand_file
-        tgt_smi = meta.get("target_ligand_smiles") or _sdf_to_smiles(tgt_src, _log)
-        if tgt_smi:
-            entities.append({"ligand": {"id": _next_chain(), "smiles": tgt_smi}})
+        tgt_smi = meta.get("target_ligand_smiles") or (_sdf_to_smiles(tgt_src, _log) if (tgt_src and tgt_src.is_file()) else "")
+        rep_src = (
+            ligand_file
+            if (is_biosensor is True and ligand_file and ligand_file.is_file() and (not target_lig_sdf or ligand_file.resolve() != target_lig_sdf.resolve()))
+            else reporter_sdf
+        )
+        rep_smi = _sdf_to_smiles(rep_src, _log) if (is_biosensor is True and rep_src and rep_src.is_file()) else ""
 
-        if is_biosensor is True:
-            rep_src = reporter_sdf if (reporter_sdf and reporter_sdf.is_file()) else ligand_file
-            rep_smi = _sdf_to_smiles(rep_src, _log)
-            if rep_smi:
-                entities.append({"ligand": {"id": _next_chain(), "smiles": rep_smi}})
-
-        for m in metals:
-            entities.append({"ligand": {"id": _next_chain(), "ccd": m["element"][:3]}})
-        protocol = "protein-small_molecule"
-
-    else:
-        # Mode metal_site (avec ou sans fluorophore rapporteur) :
-        # Utiliser le 3D Motif Scaffolding natif BoltzGen (file: + structure_groups visibility=1
-        # + design_insertions + fuse: A) afin de VERROUILLER les coordonnées 3D cristallines
-        # exactes du motif + de l'ion métallique !
-        use_3d_motif = bool((cfg or {}).get("boltzgen_3d_motif", True))
-        aa_map = pdb_summary["aa_map"]
-        if use_3d_motif and aa_map and metals and target_pdb.is_file():
-            motif_cif, metal_chains = _pdb_to_clean_motif_cif(
-                target_pdb, output_yaml.parent / f"{target_pdb.stem}_motif3d.cif"
+        used_3d_pocket = False
+        if use_3d_motif and aa_map and tgt_smi and target_pdb.is_file():
+            locked = _write_boltzgen_locked_cif(
+                target_pdb,
+                output_yaml.parent / f"{target_pdb.stem}_motif3d.cif",
+                mode="ligand_pocket",
+                target_ligand_smiles=tgt_smi,
+                target_ligand_sdf=tgt_src,
+                reporter_smiles=rep_smi if lock_fluorophore else None,
+                reporter_sdf=rep_src if lock_fluorophore else None,
+                allosteric_distance=allosteric_dist,
+                logger=_log,
             )
-            if metal_chains:
+            if locked["has_protein"] and locked["target_ligand_chain"]:
                 insertions, c_ter_seq = _parse_contigs_for_boltzgen_3d(
                     embedded_contigs, len(aa_map), backbone_len
                 )
-                # Le PDB motif3d ne contient strictement que la chaîne A (motif) et le(s) ion(s)
-                # métallique(s) : include="all" + structure_groups="all" évite tout renommage
-                # interne label_asym_id de gemmi/parse_pdb tout en figeant A + métal ensemble en 3D.
+                inc_list = [{"chain": {"id": "A"}}]
+                bind_list = []
+                for m_ch in locked["metal_chains"]:
+                    inc_list.append({"chain": {"id": m_ch}})
+                    bind_list.append({"chain": {"id": m_ch, "binding": "all"}})
+                inc_list.append({"chain": {"id": locked["target_ligand_chain"], "smiles": tgt_smi}})
+                bind_list.append({"chain": {"id": locked["target_ligand_chain"], "binding": "all"}})
+                if locked["reporter_chain"] and rep_smi:
+                    inc_list.append({"chain": {"id": locked["reporter_chain"], "smiles": rep_smi}})
+                    bind_list.append({"chain": {"id": locked["reporter_chain"], "binding": "all"}})
+
                 file_block: dict[str, Any] = {
-                    "path": motif_cif.name,
-                    "include": "all",
+                    "path": locked["cif_path"].name,
+                    "include": inc_list,
                     "structure_groups": "all",
+                    "binding_types": bind_list,
                 }
                 if insertions:
                     file_block["design_insertions"] = insertions
@@ -488,35 +991,91 @@ def build_boltzgen_yaml(
                             "sequence": c_ter_seq,
                         }
                     })
+                if is_biosensor is True and rep_smi and not locked["reporter_chain"]:
+                    entities.append({"ligand": {"id": "L", "smiles": rep_smi}})
+                used_3d_pocket = True
 
-                include_reporter = (is_biosensor is True) or (is_biosensor is not False and ligand_file.is_file())
-                if include_reporter:
-                    rep_src = reporter_sdf if (reporter_sdf and reporter_sdf.is_file()) else ligand_file
-                    rep_smi = _sdf_to_smiles(rep_src, _log)
-                    if rep_smi:
-                        entities.append({"ligand": {"id": "L", "smiles": rep_smi}})
-                protocol = "protein-small_molecule"
-            else:
-                use_3d_motif = False
-        else:
-            use_3d_motif = False
-
-        if not use_3d_motif:
+        if not used_3d_pocket:
             seq_spec = _contigs_to_boltzgen_sequence(
                 embedded_contigs, target_pdb, backbone_len, aa_map=aa_map
             )
             entities.append({"protein": {"id": _next_chain(), "sequence": seq_spec}})
-
-            include_reporter = (is_biosensor is True) or (is_biosensor is not False and ligand_file.is_file())
-            if include_reporter:
-                rep_src = reporter_sdf if (reporter_sdf and reporter_sdf.is_file()) else ligand_file
-                rep_smi = _sdf_to_smiles(rep_src, _log)
-                if rep_smi:
-                    entities.append({"ligand": {"id": _next_chain(), "smiles": rep_smi}})
-
+            if tgt_smi:
+                entities.append({"ligand": {"id": _next_chain(), "smiles": tgt_smi}})
+            if is_biosensor is True and rep_smi:
+                entities.append({"ligand": {"id": _next_chain(), "smiles": rep_smi}})
             for m in metals:
                 entities.append({"ligand": {"id": _next_chain(), "ccd": m["element"][:3]}})
-            protocol = "protein-small_molecule"
+        protocol = "protein-small_molecule"
+
+    else:
+        # Mode metal_site (avec ou sans fluorophore rapporteur) :
+        # Verrouillage 3D conjoint natif BoltzGen (file: .cif + structure_groups: "all"
+        # + binding_types + design_insertions + fuse: A) figeant ensemble le motif, l'ion
+        # métallique ET le fluorophore rapporteur à distance allostérique (paroi partagée) !
+        include_reporter = (is_biosensor is True) or (is_biosensor is not False and ligand_file.is_file())
+        rep_src = ligand_file if (ligand_file and ligand_file.is_file()) else reporter_sdf
+        rep_smi = _sdf_to_smiles(rep_src, _log) if (include_reporter and rep_src and rep_src.is_file()) else ""
+
+        used_3d_metal = False
+        if use_3d_motif and aa_map and metals and target_pdb.is_file():
+            locked = _write_boltzgen_locked_cif(
+                target_pdb,
+                output_yaml.parent / f"{target_pdb.stem}_motif3d.cif",
+                mode="metal_site",
+                reporter_smiles=rep_smi if (include_reporter and lock_fluorophore) else None,
+                reporter_sdf=rep_src if (include_reporter and lock_fluorophore) else None,
+                allosteric_distance=allosteric_dist,
+                logger=_log,
+            )
+            if locked["has_protein"] and locked["metal_chains"]:
+                insertions, c_ter_seq = _parse_contigs_for_boltzgen_3d(
+                    embedded_contigs, len(aa_map), backbone_len
+                )
+                inc_list = [{"chain": {"id": "A"}}]
+                bind_list = []
+                for m_ch in locked["metal_chains"]:
+                    inc_list.append({"chain": {"id": m_ch}})
+                    bind_list.append({"chain": {"id": m_ch, "binding": "all"}})
+                if locked["reporter_chain"] and rep_smi:
+                    inc_list.append({"chain": {"id": locked["reporter_chain"], "smiles": rep_smi}})
+                    bind_list.append({"chain": {"id": locked["reporter_chain"], "binding": "all"}})
+
+                file_block = {
+                    "path": locked["cif_path"].name,
+                    "include": inc_list,
+                    "structure_groups": "all",
+                }
+                if bind_list:
+                    file_block["binding_types"] = bind_list
+                if insertions:
+                    file_block["design_insertions"] = insertions
+                file_block["reset_res_index"] = [{"chain": {"id": "A"}}]
+                entities.append({"file": file_block})
+
+                if c_ter_seq:
+                    entities.append({
+                        "protein": {
+                            "id": "C_TER",
+                            "fuse": "A",
+                            "sequence": c_ter_seq,
+                        }
+                    })
+
+                if include_reporter and rep_smi and not locked["reporter_chain"]:
+                    entities.append({"ligand": {"id": "L", "smiles": rep_smi}})
+                used_3d_metal = True
+
+        if not used_3d_metal:
+            seq_spec = _contigs_to_boltzgen_sequence(
+                embedded_contigs, target_pdb, backbone_len, aa_map=aa_map
+            )
+            entities.append({"protein": {"id": _next_chain(), "sequence": seq_spec}})
+            if include_reporter and rep_smi:
+                entities.append({"ligand": {"id": _next_chain(), "smiles": rep_smi}})
+            for m in metals:
+                entities.append({"ligand": {"id": _next_chain(), "ccd": m["element"][:3]}})
+        protocol = "protein-small_molecule"
 
     explicit_proto = str((cfg or {}).get("boltzgen_protocol", "") or "").strip()
     if explicit_proto:
@@ -672,7 +1231,7 @@ def run_boltzgen(
     if not struct_files:
         struct_files = sorted(
             p for p in (list(work_dir.rglob("*.cif")) + list(work_dir.rglob("*.pdb")))
-            if "_target.cif" not in p.name
+            if "_target.cif" not in p.name and "_motif3d." not in p.name
         )
 
     selected_files = struct_files[:n_variants]

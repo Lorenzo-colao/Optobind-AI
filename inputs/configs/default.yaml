@@ -26,6 +26,9 @@ rfdiffusion:
   backend           : "boltzgen"
   fallback_to_rfdiffusion: true
   boltzgen_steps    : ["design", "inverse_folding"]
+  boltzgen_3d_motif : true         # Verrouillage 3D natif du motif + cible (métal / ligand / domaine)
+  boltzgen_lock_fluorophore: true  # Verrouille le fluorophore en 3D avec le site cible (paroi partagée)
+  boltzgen_allosteric_distance: 6.8 # Distance cible centroïde cible↔fluorophore (Å, couplage allostérique)
   model_weights     : "weights/RFDiffusionAA_paper_weights.pt"
   num_steps         : 25           # Nombre de pas de diffusion (25 pour CPU rapide, 200 sur GPU)
   noise_scale_ca    : 1.0

@@ -252,11 +252,14 @@ def compute_boltz2_consensus_score(
     if total_w <= 0.0:
         return 0.0
     score = 100.0 * acc / total_w
-    # Garde-fou anti-faux-positif : si le ligand ou le métal diverge fortement entre Chai-1 et Boltz-2
+    # Garde-fou anti-faux-positif : si le ligand/métal diverge entre Chai-1 et Boltz-2
+    # OU si la tête dédiée d'affinité Boltz-2 juge la liaison faible (P(bind) < 0.50)
     if ligand_shift_a is not None and math.isfinite(ligand_shift_a) and ligand_shift_a > 4.0:
         score *= _cl(1.0 - 0.08 * (ligand_shift_a - 4.0), 0.45, 1.0)
     if metal_shift_a is not None and math.isfinite(metal_shift_a) and metal_shift_a > 3.0:
         score *= _cl(1.0 - 0.08 * (metal_shift_a - 3.0), 0.50, 1.0)
+    if bind_prob is not None and math.isfinite(bind_prob) and bind_prob < 0.50:
+        score *= _cl(0.55 + 0.90 * bind_prob, 0.55, 1.0)
     return round(_cl(score, 0.0, 100.0), 1)
 
 
