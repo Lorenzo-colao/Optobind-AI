@@ -344,7 +344,13 @@ def build_multistate_switch_fixed_positions(
         return sorted(motif_set), []
 
     priority_set = apo_contacts | bridge | defects
-    if result.photophysics_score is None or float(result.photophysics_score) < 65.0:
+    # Ouvrir la poche Holo universellement si la photophysique est insuffisante (< 65)
+    # OU si la poche manque de liaisons H spécifiques (< 2 H-bonds -> risque poche trop apolaire / faible P(bind))
+    if (
+        result.photophysics_score is None
+        or float(result.photophysics_score) < 65.0
+        or int(result.n_interface_hbonds or 0) < 2
+    ):
         priority_set |= holo_shell
 
     # Adapter la fraction ouverte à la robustesse du parent pour ne jamais effondrer un fold fragile
@@ -725,15 +731,27 @@ def run_multistate_switch_refinement(
         return scaffolds, sequences, validation_results
 
     target_min_switch = float(ref_cfg.get("target_min_switch", 35.0))
+    switch_skip_min_plddt = float(ref_cfg.get("switch_skip_min_plddt", 88.0))
     tested_allo = [v for v in validation_results if v.allosteric_switch_score is not None]
     if not tested_allo:
         return scaffolds, sequences, validation_results
 
+    # Ne sauter le cycle ON/OFF que si un candidat DÉJÀ bien replié (pLDDT >= 88, fidèle au motif)
+    # et de bon signe photophysique (ΔPhoto >= 0, jamais inversé !) dépasse target_min_switch.
+    # Évite qu'un candidat mou ou à photophysique inversée ne court-circuite l'optimisation des champions.
+    qualified_switch = [
+        v for v in tested_allo
+        if float(v.allosteric_switch_score or 0.0) >= target_min_switch
+        and float(v.plddt_mean or 0.0) >= switch_skip_min_plddt
+        and (v.motif_rmsd <= 1.5 or v.rmsd <= 2.0)
+        and (v.delta_photophysics_on_off is None or float(v.delta_photophysics_on_off) >= 0.0)
+    ]
     best_switch = max(float(v.allosteric_switch_score or 0.0) for v in tested_allo)
-    if best_switch >= target_min_switch and not bool(ref_cfg.get("always_run_switch", False)):
+    if qualified_switch and not bool(ref_cfg.get("always_run_switch", False)):
+        best_q = max(qualified_switch, key=lambda v: float(v.allosteric_switch_score or 0.0))
         logger.info(
-            "  ✓ [MULTI-STATE SWITCH] Score allostérique déjà satisfaisant (%.1f/100 >= %.1f) — cycle ON/OFF non requis.",
-            best_switch, target_min_switch,
+            "  ✓ [MULTI-STATE SWITCH] Candidat robuste déjà commutant (%s : Switch=%.1f/100 >= %.1f, pLDDT=%.1f) — cycle ON/OFF non requis.",
+            best_q.sequence.name, float(best_q.allosteric_switch_score or 0.0), target_min_switch, best_q.plddt_mean,
         )
         return scaffolds, sequences, validation_results
 
@@ -850,9 +868,19 @@ def run_multistate_switch_refinement(
             )
         )
 
+    # Si tous les parents retenus ont déjà un cœur ultra-rigide (pLDDT >= 90) et un Switch faible (< 25),
+    # relever légèrement la température (0.12) pour explorer des mutations polaires/allostériques sans stagnation.
+    eff_switch_temp = switch_temp
+    if (
+        parents
+        and all(float(p.plddt_mean or 0.0) >= 90.0 for p in parents)
+        and all(float(p.allosteric_switch_score or 0.0) < 25.0 for p in parents)
+    ):
+        eff_switch_temp = max(switch_temp, 0.12)
+
     mpnn_sw_cfg = {
         **cfg.get("proteinmpnn", {}),
-        "sampling_temp": switch_temp,
+        "sampling_temp": eff_switch_temp,
         "num_seq_per_target": switch_num_seq,
         "contigs": resolved_contigs,
         "target_pdb": target_pdb,

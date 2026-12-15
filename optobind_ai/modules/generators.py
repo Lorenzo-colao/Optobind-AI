@@ -507,7 +507,10 @@ def _write_boltzgen_locked_cif(
     """
     import gemmi
     import numpy as np
-    from optobind_ai.modules.pdb_builder import _place_allosteric_reporter
+    from optobind_ai.modules.pdb_builder import (
+        _estimate_motif_core_direction,
+        _place_allosteric_reporter,
+    )
 
     _log = logger or logging.getLogger("optobind")
     parsed = _split_target_pdb_entities(target_pdb)
@@ -660,7 +663,16 @@ def _write_boltzgen_locked_cif(
             obs_list = list(prot_all_coords) + list(metal_coords) + list(target_lig_coords)
             obstacle_coords = np.array(obs_list, dtype=np.float64) if obs_list else np.zeros((0, 3), dtype=np.float64)
 
-            # Vérifier si un fluorophore identique et déjà bien couplé (≤ 8,8 Å, 0 clash) existe dans target_pdb
+            # Direction du futur cœur protéique (N/C-ter du motif pour metal_site / ligand_pocket;
+            # None -> côté ouvert vers le binder en mode protein_binder)
+            core_dir = (
+                _estimate_motif_core_direction(prot_res, anchor_coord)
+                if (mode != "protein_binder" and prot_res)
+                else None
+            )
+
+            # Vérifier si un fluorophore identique et déjà bien couplé (≤ 8,8 Å, 0 clash,
+            # paroi partagée et non expulsé à l'opposé du cœur) existe dans target_pdb
             chosen_rep_atoms: list[dict[str, Any]] | None = None
             max_keep_dist = max(8.8, float(allosteric_distance) + 1.8)
             for idx_g, grp in enumerate(org_groups):
@@ -670,18 +682,22 @@ def _write_boltzgen_locked_cif(
                 if cand is None:
                     continue
                 cand_xyz = np.array([a["coord"] for a in cand], dtype=np.float64)
-                c_dist = float(np.linalg.norm(np.mean(cand_xyz, axis=0) - anchor_coord))
+                c_vec = np.mean(cand_xyz, axis=0) - anchor_coord
+                c_dist = float(np.linalg.norm(c_vec))
                 if len(obstacle_coords) > 0:
                     c_clear = float(np.min(np.linalg.norm(cand_xyz[:, None, :] - obstacle_coords[None, :, :], axis=-1)))
                 else:
                     c_clear = 99.0
-                if c_clear >= 3.0 and c_dist <= max_keep_dist:
+                core_ok = True
+                if core_dir is not None and c_dist > 1e-6:
+                    core_ok = (float(np.dot(c_vec / c_dist, core_dir)) >= -0.15) and (c_clear <= 5.5)
+                if c_clear >= 3.0 and c_dist <= max_keep_dist and core_ok:
                     chosen_rep_atoms = cand
                     reporter_anchor_dist = round(c_dist, 2)
                     reporter_min_clearance = round(c_clear, 2)
                     break
 
-            # Sinon : placement allostérique adaptatif (paroi partagée ~6,8 Å, 0 clash)
+            # Sinon : placement allostérique adaptatif orienté cœur + paroi partagée (~6,8 Å, 0 clash)
             if chosen_rep_atoms is None:
                 base_rep = _match_coords_to_smiles_mol(r_ref_mol, r_names, sdf_path=reporter_sdf)
                 if base_rep is not None:
@@ -691,6 +707,7 @@ def _write_boltzgen_locked_cif(
                         obstacle_coords=obstacle_coords,
                         target_distance=float(allosteric_distance),
                         min_clearance=float(min_clearance),
+                        core_dir=core_dir,
                     )
                     if placed:
                         chosen_rep_atoms = placed

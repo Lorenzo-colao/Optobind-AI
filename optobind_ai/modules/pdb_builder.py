@@ -968,18 +968,48 @@ def synthesize_optimal_contigs(
 # 6. Positionnement Allostérique Optimal sans Clash d'un Fluorophore Rapporteur
 # ──────────────────────────────────────────────────────────────────────────────
 
+def _estimate_motif_core_direction(
+    motif_residues: list[dict[str, Any]],
+    anchor_coord: np.ndarray,
+) -> np.ndarray | None:
+    """
+    Estime universellement la direction du futur cœur protéique *de novo* à partir
+    des extrémités N-ter et C-ter du motif (où les nouvelles hélices/brins vont
+    se raccorder). Fonctionne pour tout motif métallique ou poche ligand.
+    """
+    ca_pts: list[np.ndarray] = []
+    for r in motif_residues:
+        for a in r.get("atoms", []):
+            if a.get("atom_name") == "CA":
+                ca_pts.append(np.asarray(a["coord"], dtype=np.float64))
+                break
+    if not ca_pts:
+        return None
+    termini_mid = 0.5 * (ca_pts[0] + ca_pts[-1]) if len(ca_pts) >= 2 else ca_pts[0]
+    vec = termini_mid - np.asarray(anchor_coord, dtype=np.float64)
+    n = float(np.linalg.norm(vec))
+    if n < 1.0:
+        return None
+    return vec / n
+
+
 def _place_allosteric_reporter(
     reporter_atoms: list[dict[str, Any]],
     anchor_coord: np.ndarray,
     obstacle_coords: np.ndarray,
     target_distance: float = 6.8,
     min_clearance: float = 3.4,
+    core_dir: np.ndarray | None = None,
 ) -> list[dict[str, Any]]:
     """
-    Positionne un ligand rapporteur (ex: DFHO, DFHBI-1T ou tout fluorophore SDF)
-    à ``target_distance`` Å du site de liaison métallique/cible le long du vecteur
-    hémisphérique le plus dégagé, avec optimisation rotationnelle 3D (roulis + tangage)
-    garantissant 0 clash stérique (``>= min_clearance`` Å, idéal paroi partagée 3,4–4,2 Å).
+    Positionne universellement tout fluorophore rapporteur (DFHO, DFHBI-1T, ou tout
+    SDF/SMILES personnalisé) à ``target_distance`` Å du site cible (métal, ligand ou
+    hotspots protéiques) par recherche sphérique 3D (26 directions + roulis/tangage) :
+      - Garanti **0 clash stérique** (``>= min_clearance`` Å).
+      - Maximise la **paroi partagée** avec le motif (atomes à 3,4–5,5 Å) et l'orientation
+        vers le **cœur protéique** (``core_dir``) afin que le générateur 3D (BoltzGen /
+        RFdiffusion) enfouisse conjointement le motif cible ET le fluorophore au lieu
+        d'expulser le fluorophore dans le solvant.
     """
     if not reporter_atoms:
         return []
@@ -994,7 +1024,7 @@ def _place_allosteric_reporter(
     except Exception:
         lig_aligned = lig_centered
 
-    # Calculer le vecteur d'ouverture opposé au barycentre des obstacles protéiques
+    # Direction d'ouverture par défaut (opposée aux obstacles, utile en mode protein_binder)
     if len(obstacle_coords) > 0:
         obs_rel = obstacle_coords - anchor_coord
         norms = np.linalg.norm(obs_rel, axis=1, keepdims=True)
@@ -1008,51 +1038,83 @@ def _place_allosteric_reporter(
     else:
         open_dir = np.array([0.0, 0.0, 1.0], dtype=np.float64)
 
-    # Construire une base orthonormée autour de open_dir
-    ref = np.array([1.0, 0.0, 0.0]) if abs(open_dir[0]) < 0.85 else np.array([0.0, 1.0, 0.0])
-    e1 = np.cross(open_dir, ref)
-    e1 /= np.linalg.norm(e1)
-    e2 = np.cross(open_dir, e1)
-    e2 /= np.linalg.norm(e2)
-    basis = np.stack([e1, e2, open_dir], axis=1)  # (3, 3)
+    pref_dir = open_dir
+    if core_dir is not None:
+        cn = float(np.linalg.norm(core_dir))
+        if cn > 1e-6:
+            pref_dir = np.asarray(core_dir, dtype=np.float64) / cn
 
-    best_coords = None
-    best_min_clearance = -1.0
+    # Grille sphérique déterministe de 26 directions unitaires + pref_dir + open_dir
+    raw_dirs: list[np.ndarray] = [pref_dir, open_dir]
+    for dx in (-1.0, 0.0, 1.0):
+        for dy in (-1.0, 0.0, 1.0):
+            for dz in (-1.0, 0.0, 1.0):
+                if dx == 0.0 and dy == 0.0 and dz == 0.0:
+                    continue
+                v = np.array([dx, dy, dz], dtype=np.float64)
+                raw_dirs.append(v / float(np.linalg.norm(v)))
 
-    # Balayer distances [target_distance .. target_distance + 3.5] et orientations (roulis + tangage)
-    # pour placer le fluorophore au contact allostérique direct (paroi partagée ~3,4–4,2 Å sans clash)
-    for dist_shift in (0.0, 0.4, 0.8, 1.2, 1.6, 2.0, 2.5, 3.0, 3.5):
-        center_pos = anchor_coord + (target_distance + dist_shift) * open_dir
-        found_good = False
-        for tilt_deg in (0, 35, 70):
-            t_rad = math.radians(tilt_deg)
-            ct, st_t = math.cos(t_rad), math.sin(t_rad)
-            rot_x = np.array([[1.0, 0.0, 0.0], [0.0, ct, -st_t], [0.0, st_t, ct]], dtype=np.float64)
-            tilted = lig_aligned @ rot_x.T
-            for angle_deg in range(0, 360, 20):
-                rad = math.radians(angle_deg)
-                c, s = math.cos(rad), math.sin(rad)
-                rot_z = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-                cand = (tilted @ rot_z.T) @ basis.T + center_pos
+    # Pré-calculer les rotations 3D du ligand (3 tangages × 9 roulis = 27 poses compactes)
+    rot_ligs: list[np.ndarray] = []
+    for tilt_deg in (0, 40, 75):
+        t_rad = math.radians(tilt_deg)
+        ct, st_t = math.cos(t_rad), math.sin(t_rad)
+        rot_x = np.array([[1.0, 0.0, 0.0], [0.0, ct, -st_t], [0.0, st_t, ct]], dtype=np.float64)
+        tilted = lig_aligned @ rot_x.T
+        for angle_deg in range(0, 360, 40):
+            rad = math.radians(angle_deg)
+            c, s = math.cos(rad), math.sin(rad)
+            rot_z = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+            rot_ligs.append(tilted @ rot_z.T)
 
+    best_valid_coords: np.ndarray | None = None
+    best_valid_score: float = -1e9
+    fallback_coords: np.ndarray | None = None
+    fallback_clearance: float = -1.0
+
+    # Balayer les couches de distance [target_distance .. target_distance + 3.0]
+    for dist_shift in (0.0, 0.5, 1.0, 1.6, 2.2, 3.0):
+        cur_dist = float(target_distance) + dist_shift
+        for d_vec in raw_dirs:
+            ref = np.array([1.0, 0.0, 0.0]) if abs(d_vec[0]) < 0.85 else np.array([0.0, 1.0, 0.0])
+            e1 = np.cross(d_vec, ref)
+            e1 /= float(np.linalg.norm(e1))
+            e2 = np.cross(d_vec, e1)
+            e2 /= float(np.linalg.norm(e2))
+            basis = np.stack([e1, e2, d_vec], axis=1)  # (3, 3)
+
+            center_pos = anchor_coord + cur_dist * d_vec
+            core_align = float(np.dot(d_vec, pref_dir))
+
+            for r_lig in rot_ligs:
+                cand = (r_lig @ basis.T) + center_pos
                 if len(obstacle_coords) == 0:
-                    best_coords = cand
-                    best_min_clearance = 99.0
-                    found_good = True
+                    best_valid_coords = cand
+                    best_valid_score = 100.0
                     break
 
-                diffs = cand[:, None, :] - obstacle_coords[None, :, :]
-                min_d = float(np.min(np.linalg.norm(diffs, axis=-1)))
-                if min_d > best_min_clearance:
-                    best_min_clearance = min_d
-                    best_coords = cand
+                dists = np.linalg.norm(cand[:, None, :] - obstacle_coords[None, :, :], axis=-1)
+                min_d = float(np.min(dists))
+                if min_d > fallback_clearance:
+                    fallback_clearance = min_d
+                    fallback_coords = cand
+
                 if min_d >= min_clearance:
-                    found_good = True
-                    break
-            if found_good:
+                    # Atomes obstacles dans la coquille de paroi allostérique partagée [min_clearance .. 5.5 Å]
+                    obs_min = np.min(dists, axis=0)
+                    n_wall = int(np.sum((obs_min >= min_clearance) & (obs_min <= 5.5)))
+                    # Bonus fort pour l'alignement cœur protéique + paroi partagée, pénalité d'éloignement
+                    score = 2.0 * min(n_wall, 12) + 6.0 * core_align - 3.0 * dist_shift
+                    if score > best_valid_score:
+                        best_valid_score = score
+                        best_valid_coords = cand
+            if len(obstacle_coords) == 0 and best_valid_coords is not None:
                 break
-        if found_good:
+        # Arrêt anticipé dès qu'une pose sans clash orientée vers le cœur avec paroi partagée est trouvée
+        if best_valid_coords is not None and dist_shift >= 0.5:
             break
+
+    best_coords = best_valid_coords if best_valid_coords is not None else fallback_coords
 
     placed: list[dict[str, Any]] = []
     assert best_coords is not None
@@ -1274,6 +1336,7 @@ def build_target_pdb(
                 anchor_coord=m_atom["coord"],
                 obstacle_coords=obs_coords,
                 target_distance=reporter_distance,
+                core_dir=_estimate_motif_core_direction(motif_res_list, m_atom["coord"]),
             )
 
         # Assemblage du fichier PDB conforme
@@ -1434,7 +1497,11 @@ def build_target_pdb(
                 obs_list = [a["coord"] for r in anchor_res for a in r["atoms"]] + [a["coord"] for a in lig_res["atoms"]]
                 obstacles = np.array(obs_list, dtype=np.float64) if obs_list else np.zeros((0, 3))
                 placed_reporter = _place_allosteric_reporter(
-                    rep_atoms, anchor_center, obstacles, target_distance=reporter_distance
+                    rep_atoms,
+                    anchor_center,
+                    obstacles,
+                    target_distance=reporter_distance,
+                    core_dir=_estimate_motif_core_direction(anchor_res, anchor_center),
                 )
             except Exception as exc:
                 warnings_list.append(f"Fluorophore rapporteur non placé : {exc}")

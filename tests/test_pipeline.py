@@ -1749,6 +1749,91 @@ class TestPdbBuilderAndOptimizations:
         assert len(open_p) <= 15
         assert len(fixed_p) + len(open_p) == 100
 
+    def test_universal_switch_trigger_and_core_facing_reporter_placement(self, tmp_path):
+        """
+        Vérifie les améliorations universelles (tout biosenseur, toute cible, tout fluorophore) :
+          1. Module 3bis-Switch ne se saute PAS sur un candidat mou (pLDDT < 88) ou à ΔPhoto inversé (< 0),
+             mais se saute bien quand un champion robuste (pLDDT >= 88, ΔPhoto >= 0, Switch >= 35) existe.
+          2. _place_allosteric_reporter avec core_dir place tout fluorophore côté cœur protéique
+             (paroi partagée sans clash) au lieu de l'expulser dans le solvant opposé.
+        """
+        import logging
+        import numpy as np
+        from optobind_ai.modules.pdb_builder import _place_allosteric_reporter
+        from optobind_ai.modules.refinement import run_multistate_switch_refinement
+        from optobind_ai.utils.io_helpers import Scaffold, DesignedSequence, ValidationResult
+
+        # 1. Placement sphérique orienté cœur (core_dir = +X) vs obstacle à l'origine
+        rep_atoms = [
+            {"atom_name": f"C{i}", "element": "C", "coord": np.array([float(i) * 1.2, 0.0, 0.0])}
+            for i in range(5)
+        ]
+        anchor = np.array([0.0, 0.0, 0.0])
+        # Motif en forme d'arc dont les terminaisons pointent vers +X (cœur futur)
+        obstacles = np.array([
+            [0.0, 0.0, 0.0],
+            [2.0, 2.2, 0.0],
+            [2.0, -2.2, 0.0],
+            [3.2, 3.0, 0.0],
+            [3.2, -3.0, 0.0],
+        ], dtype=np.float64)
+        placed = _place_allosteric_reporter(
+            rep_atoms,
+            anchor_coord=anchor,
+            obstacle_coords=obstacles,
+            target_distance=6.8,
+            min_clearance=3.4,
+            core_dir=np.array([1.0, 0.0, 0.0]),
+        )
+        assert len(placed) == 5
+        p_xyz = np.array([a["coord"] for a in placed])
+        min_clear = float(np.min(np.linalg.norm(p_xyz[:, None, :] - obstacles[None, :, :], axis=-1)))
+        com = np.mean(p_xyz, axis=0)
+        assert min_clear >= 3.35
+        assert com[0] > 0.0  # placé côté cœur (+X) plutôt que projeté en -X dans le solvant
+
+        # 2. Switch skip gate : un candidat mou (pLDDT=84, ΔPhoto=-26, Switch=42) ne doit PAS sauter le cycle Switch
+        pdb_stub = tmp_path / "stub.pdb"
+        pdb_stub.write_text(
+            "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 92.00           C\n"
+            "END\n",
+            encoding="utf-8",
+        )
+        sc_a = Scaffold(index=1, pdb_path=pdb_stub, run_id="u", n_residues=20)
+        sq_a = DesignedSequence(index=1, scaffold=sc_a, sequence="MKEAEKLAKELKAEIEKLAE", fasta_path=tmp_path / "a.fa", mpnn_score=0.5)
+        sq_b = DesignedSequence(index=2, scaffold=sc_a, sequence="MKEAEKLAKELKAEVEKLAE", fasta_path=tmp_path / "b.fa", mpnn_score=0.5)
+        vr_floppy = ValidationResult(
+            sequence=sq_a, pdb_path=pdb_stub, plddt_mean=84.0, rmsd=2.9, motif_rmsd=0.3,
+            allosteric_switch_score=42.0, delta_photophysics_on_off=-26.0, composite_score=60.0,
+        )
+        vr_solid_good_switch = ValidationResult(
+            sequence=sq_b, pdb_path=pdb_stub, plddt_mean=93.0, rmsd=1.0, motif_rmsd=0.2,
+            allosteric_switch_score=41.0, delta_photophysics_on_off=+18.0, composite_score=85.0,
+        )
+        cfg_sw = {
+            "refinement": {"enabled": True, "multistate_switch": True, "target_min_switch": 35.0, "switch_skip_min_plddt": 88.0},
+            "allostery": {"enabled": True},
+        }
+        # Avec un champion robuste + ΔPhoto >= 0 → skip immédiat (aucun nouveau scaffold créé)
+        sc_out, _, _ = run_multistate_switch_refinement(
+            validation_results=[vr_floppy, vr_solid_good_switch],
+            scaffolds=[sc_a], sequences=[sq_a, sq_b],
+            target_pdb=pdb_stub, ligand_file=Path("inputs/ligands/DFHO_fluorogen.sdf"),
+            pdbs_dir=tmp_path / "pdbs", fasta_dir=tmp_path / "fasta",
+            resolved_contigs="1-20", run_id="u", dry_run=True, cfg=cfg_sw, logger=logging.getLogger("t"),
+        )
+        assert len(sc_out) == 1
+        # Avec UNIQUEMENT le candidat mou/inversé → NE saute PAS le Switch (crée scaffold_201 en dry_run)
+        sc_out2, _, _ = run_multistate_switch_refinement(
+            validation_results=[vr_floppy],
+            scaffolds=[sc_a], sequences=[sq_a],
+            target_pdb=pdb_stub, ligand_file=Path("inputs/ligands/DFHO_fluorogen.sdf"),
+            pdbs_dir=tmp_path / "pdbs2", fasta_dir=tmp_path / "fasta2",
+            resolved_contigs="1-20", run_id="u", dry_run=True, cfg=cfg_sw, logger=logging.getLogger("t"),
+        )
+        assert len(sc_out2) == 2 and sc_out2[-1].index == 201
+
+
 
 
 
