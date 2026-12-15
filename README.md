@@ -1,9 +1,9 @@
 # OptoBind-AI — Plateforme de Design Protéique *De Novo* & Biosenseurs Optiques
 
-> **Statut :** v0.4.0 (Générateurs **BoltzGen / BindCraft / RFdiffusion All-Atom** + **Module 3bis Allostérie ON/OFF & Sélectivité**, OptoBind Studio + Mol\* v5.13.1, Pont Colab GPU, `31/31` tests unitaires PASS)  
+> **Statut :** **v0.6.0** (Générateurs **RFdiffusion All-Atom 6 workers / BoltzGen / BindCraft** + **Chai-1 multi-workers VRAM** + **Module 3-Refine Auto-Refine** + **Module 3bis Allostérie ON/OFF & ΔPhoto TICT** + **Module 3bis-Switch Multi-États** + **Module 3ter Boltz-2 ΔG/Kd & LigΔ/MetΔ**, OptoBind Studio + Mol\* v5.13.1, Pont Colab GPU A100 prouvé, **`38/38` tests unitaires PASS**, **73 colonnes**)  
 > **Branche active :** `main`
 
-**OptoBind-AI** est une plateforme modulaire d'ingénierie protéique *de novo* conçue pour générer, séquencer, pré-filtrer, replier et valider *in silico* des mini-protéines liantes (**sites métalliques** sur 27 ions, **poches de petites molécules**, **binders protéine-protéine**) ainsi que des **biosenseurs optiques allostériques ON/OFF** couplés à un fluorophore (ex. **DFHBI-1T**).
+**OptoBind-AI** est une plateforme modulaire d'ingénierie protéique *de novo* conçue pour générer, séquencer, pré-filtrer, replier, affiner itérativement et valider de façon orthogonale des mini-protéines liantes (**sites métalliques** sur 27 ions, **poches de petites molécules**, **binders protéine-protéine**) ainsi que des **biosenseurs optiques allostériques ON/OFF** couplés à tout fluorogène organique (`DFHBI-1T`, `DFHO`, `HBC`, etc.).
 
 ---
 
@@ -12,10 +12,10 @@
 | Document | Rôle & contenu |
 | :--- | :--- |
 | **[README.md](README.md)** *(ce fichier)* | Vue d'ensemble, démarrage rapide, commandes exactes, guide de reproductibilité |
+| **[GUIDE_METRIQUES_VALIDATION.md](GUIDE_METRIQUES_VALIDATION.md)** | **Guide complet des 73 métriques** : checklist « Feu Vert Paillasse », sens biologique, seuils `PASS`, valeurs cibles Or & exemple A100 réel |
+| **[ETAT_DU_PROJET.md](ETAT_DU_PROJET.md)** | Audit technique exhaustif, état d'avancement réel, benchmarks A100-80Go (dont premiers `PASS`) & roadmap |
 | **[ARCHITECTURE.md](ARCHITECTURE.md)** | Carte complète du dépôt, flux inter-modèles (*Data Lineage*), contrats Entrées/Sorties, API REST & patchs runtime |
-| **[ETAT_DU_PROJET.md](ETAT_DU_PROJET.md)** | Audit technique exhaustif, état d'avancement réel, bilan des 42 runs, dettes techniques & roadmap priorisée |
-| **[GUIDE_METRIQUES_VALIDATION.md](GUIDE_METRIQUES_VALIDATION.md)** | Référence scientifique des métriques biophysiques, Smart Pre-Filter CPU, formule `composite_score` (0–100) et seuils exacts |
-| **[validation_metrics.md](validation_metrics.md)** | Spécification concise et structurée (orientée agents & CI) des filtres de validation et de leur ordre d'exécution |
+| **[validation_metrics.md](validation_metrics.md)** | Spécification concise (orientée agents & CI) des filtres, seuils et contrôles anti-hallucination |
 | **[DESIGN.md](DESIGN.md)** | Système de design UI d'**OptoBind Studio** (architecture instrument scientifique, palette OKLCH, Mol\* WebGL2) |
 
 ---
@@ -25,29 +25,37 @@
 ```mermaid
 flowchart LR
     S0["0. Target Builder\npdb_builder.py\n(RCSB / AlphaFold / PubChem)"]
-    M1["1. Generateur 3D\nBoltzGen / BindCraft / RFdiffusion AA\nscaffolding.py + generators.py"]
+    M1["1. Generateur 3D\nRFdiffusion AA (6W) / BoltzGen / BindCraft\nscaffolding.py + generators.py"]
     M2["2. Sequence Design\nLigandMPNN / ProteinMPNN\nsequencing.py"]
     PF["2.5. Smart Pre-Filter CPU\nLiabilities / Cys / pI / Top-K\nbiophysics.py"]
-    M3["3. Structure Folding\nChai-1 Batch / ESMFold / AF3\nvalidation.py"]
-    BP["3.5. Scoring & Solubilite\ncKDTree / SASA / Rama / Protein-Sol\nbiophysics.py + validation.py"]
-    M4["4. Reporting & DNA\nreport.csv + report.xlsx + CAI DNA\nreporting.py + OptoBind Studio"]
+    M3["3. Chai-1 Multi-Workers\n3W VRAM persistants + BUNS + Photo\nvalidation.py"]
+    MR["3-Refine Auto-Refine\nSmart Lock + Pocket-Closing\nrefinement.py"]
+    M3B["3bis. Allosterie ON/OFF\nApo + Off-Target + DeltaPhoto\n+ 3bis-Switch Multi-Etats"]
+    M3T["3ter. Boltz-2 Orthogonal\nRMSD + LigDelta + MetDelta\n+ DeltaG / Kd (boltz2.py)"]
+    M4["4. Reporting & DNA\n73 colonnes CSV/XLSX\nProtein-Sol + CAI DNA"]
 
     S0 -->|"PDB cible + REMARK OPTOBIND\n+ SDF ligand"| M1
     M1 -->|"Scaffolds PDB + .trb"| M2
     M2 -->|"FASTA + ProtParam"| PF
-    PF -->|"Top-K sequences qualifiees"| M3
-    M3 -->|"pred.pdb / .cif + scores.npz + pae.npy"| BP
-    BP -->|"ValidationResult (45 colonnes)"| M4
+    PF -->|"Top-K qualifiees"| M3
+    M3 -->|"Top-3 champions"| MR
+    MR -->|"Cycle 1 ancre cristal"| M3B
+    M3B -->|"Top-5 (+ Switch Cycle 2)"| M3T
+    M3T -->|"ValidationResult (73 cols)"| M4
 ```
 
 ### Capacités clés vérifiées dans le code
 
-- **Constructeur 3D automatisé ([pdb_builder.py](optobind_ai/modules/pdb_builder.py))** : téléchargement direct depuis **RCSB PDB**, **AlphaFold DB** (UniProt) et **PubChem 3D** ; 3 modes d'extraction (`metal_site`, `ligand_pocket` avec sélection pharmacophorique préservant le $\pi$–$\pi$ stacking, `protein_binder`), **Mode Biosenseur** universel avec placement sans clash (`≥ 4.0 Å` bord-à-bord) et bouton **Auto** de distance allostérique, synthèse mathématique des `contigs` multi-boucles à partir des distances $C\alpha$–$C\alpha$.
-- **Support universel de 27 ions métalliques ([biophysics.py](optobind_ai/modules/biophysics.py))** : `Zn²⁺`, `Ca²⁺`, `Mg²⁺`, `Fe²⁺/³⁺`, `Cu⁺/²⁺`, `Mn²⁺`, `Ni²⁺`, `Co²⁺`, `Cd²⁺`, `Na⁺`, `K⁺`, `Hg²⁺`, `Pt²⁺`, `Au⁺`, `Mo⁶⁺`, `Sr²⁺`, `Ba²⁺`, `La³⁺`, `Gd³⁺`, `Eu³⁺`, `Tb³⁺`, `Pb²⁺`, `V³⁺`, `W⁶⁺` (donneurs chaînes latérales + oxygènes carbonyles `O`, projection Kabsch SVD pour LigandMPNN, SMILES & contraintes CSV dynamiques pour Chai-1).
-- **Séquençage intelligent ([sequencing.py](optobind_ai/modules/sequencing.py))** : routage automatique `detect_optimal_mpnn_model()` entre **LigandMPNN** (session batch GPU `--pdb_path_multi`) et **ProteinMPNN Vanilla**, verrouillage exact du motif (`.trb` → arithmétique → alignement 3D), exclusion des cystéines hors motif (`omit_aa: "C"`).
-- **Moteurs génératifs 3D multi-backends ([generators.py](optobind_ai/modules/generators.py), [scaffolding.py](optobind_ai/modules/scaffolding.py))** : routage intelligent (`auto`, `rfdiffusion`, `boltzgen`, `bindcraft`) entre **RFdiffusion All-Atom**, **BoltzGen** (diffusion tout-atome conjointe multi-ligands/métaux, conversion CIF→PDB parallélisée) et **BindCraft** (AF2-Multimer + MPNNsol avec garde VRAM JAX `XLA_PYTHON_CLIENT_PREALLOCATE=false`).
-- **Validation haute performance ([validation.py](optobind_ai/modules/validation.py), [boltz2.py](optobind_ai/modules/boltz2.py))** : session batch VRAM persistante **Chai-1** (avec `low_memory=False` sur GPU $\ge 20\text{ Go}$ et TF32), **Module 3bis Allostérie ON/OFF & Sélectivité** en streaming temps réel (Apo vs Holo & compétiteur), **Module 3ter Boltz-2** (validation orthogonale Top-5 `RMSD Chai-1 ↔ Boltz-2` + affinité quantitative $\Delta G / K_d / P_{\text{bind}}$ en 1 session batch GPU avec `msa: empty`), SASA **passe unique atome + résidu** (`ensure_atom_and_residue_sasa`), détecteur vectorisé **BUNS** (`cKDTree`, `0.38 ms`), scoreur **Photophysique Fluorophore** SVD (`0.64 ms`), clashes $O(N \log N)$, solubilité **Protein-Sol** (Top 3), rapport **69 colonnes** CSV/XLSX.
-- **Interface Web **OptoBind Studio** ([web/server.py](optobind_ai/web/server.py))** : serveur ASGI Starlette/Uvicorn local (`http://127.0.0.1:8080`), visualiseur 3D **Mol\* v5.13.1** WebGL2 local (sans CDN), pont HTTPS temps réel vers **Google Colab GPU** ([colab_worker.py](optobind_ai/colab_worker.py) + Cloudflare Tunnel), et générateur d'ADN optimisé CAI (*E. coli* BL21 / *Homo sapiens*) sans sites de restriction Golden Gate.
+- **Constructeur 3D automatisé ([pdb_builder.py](optobind_ai/modules/pdb_builder.py))** : téléchargement direct depuis **RCSB PDB**, **AlphaFold DB** (UniProt) et **PubChem 3D** ; 3 modes d'extraction (`metal_site`, `ligand_pocket` avec sélection pharmacophorique $\pi$–$\pi$ et SMILES canonique embarqué `REMARK OPTOBIND TARGET_LIGAND_SMILES:`, `protein_binder`), **Mode Biosenseur** universel avec placement sans clash (`≥ 4.0 Å`) et bouton **Auto** de distance allostérique, synthèse mathématique des `contigs` multi-boucles (défaut calibré **`105–130 AA`**).
+- **Support universel de 27 ions métalliques ([biophysics.py](optobind_ai/modules/biophysics.py))** : `Zn²⁺`, `Ca²⁺`, `Mg²⁺`, `Fe²⁺/³⁺`, `Cu⁺/²⁺`, `Mn²⁺`, `Ni²⁺`, `Co²⁺`, `Cd²⁺`, `Na⁺`, `K⁺`, `Hg²⁺`, `Pt²⁺`, `Au⁺`, `Mo⁶⁺`, `Sr²⁺`, `Ba²⁺`, `La³⁺`, `Gd³⁺`, `Eu³⁺`, `Tb³⁺`, `Pb²⁺`, `V³⁺`, `W⁶⁺` (projection Kabsch SVD anti-doublon élémentaire, SMILES & contraintes CSV dynamiques pour Chai-1).
+- **Moteurs génératifs 3D multi-backends ([generators.py](optobind_ai/modules/generators.py), [scaffolding.py](optobind_ai/modules/scaffolding.py))** : routage intelligent (`auto`, `rfdiffusion`, `boltzgen`, `bindcraft`) entre **RFdiffusion All-Atom** (jusqu'à **6 workers GPU parallèles** sur A100-80Go avec partitionnement `OMP/MKL/OPENBLAS`), **BoltzGen** (diffusion tout-atome conjointe multi-ligands/métaux, `Kd = 756 nM` & `Photo = 85/100` validés sur A100) et **BindCraft** (`XLA_PYTHON_CLIENT_PREALLOCATE=false`).
+- **Validation multi-workers Chai-1 + Affinement itératif & Multi-États ([validation.py](optobind_ai/modules/validation.py), [refinement.py](optobind_ai/modules/refinement.py), [boltz2.py](optobind_ai/modules/boltz2.py))** :
+  - **Chai-1 VRAM persistant** : jusqu'à **3 workers GPU parallèles** (`26,4 Go` sur A100-80Go, cache VRAM TorchScript + mémoïsation ESM-2 → `~35 s/complexe`).
+  - **Module 3-Refine (Auto-Refine)** : Smart Lock Mask (verrouille le motif cristallin ancré Cycle 0 + résidus `pLDDT ≥ 85`, ré-échantillonne défauts `BUNS/Rama/Liab` + coquille fluorophore ouverte si `Photo < 65` ou `Burial < 75%`), prouvé en production A100 (`+23 à +32 pts` de score en `185 s`).
+  - **Module 3bis (Allostérie ON/OFF & Sélectivité)** + **Module 3bis-Switch (Design Multi-États Holo/Apo)** : repliement différentiel Apo + compétiteur (`Mg²⁺`, etc.), contraste photophysique TICT **`ΔPhoto = Photo(Holo) − Photo(Apo)`**, et cycle ciblé ON/OFF automatique si `Switch < 35`.
+  - **Module 3ter (Boltz-2 Orthogonal & Affinité)** : session batch GPU unique (`msa: empty`, `TRITON_DEFAULT_FP_FUSION=1`) sur le Top-5 avec filtre anti-hallucination **`RMSD Cα`**, **`LigΔ`** (décalage ligand), **`MetΔ`** (décalage métal), probabilité de liaison `P(bind)` et thermodynamique $\Delta G / K_d$.
+  - **Biophysique `< 1 ms`** : SASA passe unique, **BUNS** (`0.38 ms`), **Photophysique universelle tout fluorophore** (`0.64 ms`), clashes `cKDTree`, solubilité **Protein-Sol** (Top 3), rapport **73 colonnes** CSV/XLSX.
+- **Interface Web OptoBind Studio ([web/server.py](optobind_ai/web/server.py))** : serveur ASGI Starlette/Uvicorn local (`http://127.0.0.1:8080`), visualiseur 3D **Mol\* v5.13.1** WebGL2 local, pont HTTPS temps réel vers **Google Colab GPU** ([colab_worker.py](optobind_ai/colab_worker.py) + Cloudflare Tunnel), et générateur d'ADN optimisé CAI sans sites Golden Gate.
 
 ---
 
@@ -147,7 +155,7 @@ python orchestrator.py \
 ```bash
 # Sous WSL2 / Linux (environnement optobind-ai)
 pytest tests/ -v
-# Résultat vérifié : 31 passed in ~4.1s
+# Résultat vérifié : 38 passed in ~4.5s
 ```
 
 ---
@@ -159,23 +167,24 @@ Projet protéine/
 ├── orchestrator.py                 # Point d'entrée CLI du pipeline complet (redirection auto Windows → WSL2)
 ├── build_pdb.py                    # CLI de préparation de cibles PDB (RCSB / AlphaFold / PubChem)
 ├── web_server.py                   # Lanceur Uvicorn de l'interface Web OptoBind Studio (port 8080)
-├── OptoBind_AI_Colab.ipynb         # Notebook Google Colab GPU (17 cellules : setup, bridge 4A, run 4, export 5)
+├── OptoBind_AI_Colab.ipynb         # Notebook Google Colab GPU (setup, install BoltzGen/Boltz-2, bridge 4A, run, export)
 ├── setup_env.sh                    # Installation Conda + clonage RFdiffusion/ProteinMPNN/LigandMPNN + poids
+├── scripts/install_nextgen_generators.sh  # Installation isolée uv/venv de Boltz-2, BoltzGen et BindCraft
 ├── envs/environment.yaml           # Définition Conda de base (optobind-ai)
 ├── requirements_rfdiffusion.txt    # Dépendances Python exactes de rf_diffusion_all_atom
 ├── inputs/
-│   ├── configs/default.yaml        # Hyperparamètres RFdiffusion, MPNN, Pre-Filter, Chai-1 et seuils de validation
+│   ├── configs/default.yaml        # Hyperparamètres (105–130 AA, Auto-Refine, Switch ON/OFF, Boltz-2, seuils)
 │   ├── ligands/                    # DFHBI-1T.sdf (suivi) + ligands PubChem téléchargés
 │   └── targets/                    # zn2+_site.pdb, zn2+_1a1l_auto.pdb (suivis) + cibles générées + _cache/
 ├── optobind_ai/
 │   ├── colab_worker.py             # Démon HTTP stdlib distant + tunnel Cloudflare (port 8000 sur Colab)
-│   ├── modules/                    # Cœur scientifique (pdb_builder, scaffolding, sequencing, biophysics, validation, reporting)
+│   ├── modules/                    # pdb_builder, scaffolding, generators, sequencing, biophysics, validation, refinement, boltz2, reporting
 │   ├── utils/                      # config, io_helpers, logger, compat, runner, patcher
 │   └── web/                        # Serveur Starlette (server.py) + frontend (index.html, app.js, mol_views.js, styles.css, Mol* v5.13.1)
-├── tests/test_pipeline.py          # 28 tests unitaires couvrant config, I/O, dry-run, 27 métaux, biosenseur, MSE, contigs, Chai-1
-├── weights/                        # Poids locaux (.gitignored) : RFDiffusionAA (1.34 Go), LigandMPNN (10.5 Mo), ProteinMPNN (6.7 Mo)
+├── tests/test_pipeline.py          # 38 tests unitaires (config, 27 métaux, biosenseur, BoltzGen, Boltz-2 LigΔ/MetΔ, Auto-Refine, Multi-State Switch)
+├── weights/                        # Poids locaux (.gitignored) : RFDiffusionAA, LigandMPNN, ProteinMPNN
 ├── RFdiffusion/ ProteinMPNN/ LigandMPNN/  # Dépôts tiers clonés (.gitignored)
-└── outputs/ & Output google colab/ # Archives des campagnes (.gitignored — 42 runs indexés)
+└── outputs/ & Output google colab/ # Archives des campagnes (.gitignored — dont prod_2cba_autorefine_12 avec 3 PASS)
 ```
 
 Pour la cartographie exhaustive de chaque fichier, fonction, format intermédiaire et endpoint REST, consulter **[ARCHITECTURE.md](ARCHITECTURE.md)**.

@@ -1,191 +1,242 @@
-# Guide Complet des Métriques de Validation — OptoBind-AI
+# Guide Complet des 73 Métriques d'un Candidat — OptoBind-AI
 
-Ce document est la **référence technique et scientifique** pour le pré-filtrage, le scoring et la validation *in silico* des protéines *de novo* et biosenseurs optiques conçus par **OptoBind-AI** (**RFdiffusion All-Atom $\to$ LigandMPNN / ProteinMPNN $\to$ Smart Pre-Filter CPU $\to$ Chai-1 / ESMFold / AF3**).
-
-Chaque formule, colonne et seuil ci-dessous correspond exactement à l'implémentation vérifiée dans [io_helpers.py](optobind_ai/utils/io_helpers.py), [biophysics.py](optobind_ai/modules/biophysics.py), [validation.py](optobind_ai/modules/validation.py), [reporting.py](optobind_ai/modules/reporting.py) et [default.yaml](inputs/configs/default.yaml).
-
----
-
-## 1. Tableau récapitulatif des métriques et seuils (`default.yaml`)
-
-### 1.1 Les 9 critères éliminatoires de `ValidationResult.validate()`
-
-Un candidat obtient `passed = True` dans [io_helpers.py](optobind_ai/utils/io_helpers.py#L124-L162) si et seulement si les **9 conditions** suivantes sont satisfaites simultanément :
-
-| # | Domaine | Métrique | Clé YAML (`validation.*`) | Colonne CSV/XLSX | Seuil actif (`default.yaml`) | Condition exacte dans le code |
-| :-: | :--- | :--- | :--- | :--- | :---: | :--- |
-| 1 | **Confiance IA** | **pLDDT Moyen** | `plddt_threshold` | `plddt_mean` | **`> 90.0`** | `plddt_mean > p_thresh` |
-| 2 | **Géométrie** | **RMSD Global $C\alpha$** | `rmsd_threshold` | `rmsd_angstrom` | **`< 2.0 Å`** | `rmsd < r_thresh` |
-| 3 | **Site Actif** | **Motif RMSD ($m\text{RMSD}$)** | `motif_rmsd_threshold` | `motif_rmsd_angstrom` | **`< 1.5 Å`** | `motif_rmsd < m_thresh` *(si fini)* |
-| 4 | **Chimie Cys** | **Cystéines Orphelines** | `max_unpaired_cys` | `n_unpaired_cys` | **`≤ 0`** | `n_unpaired_cys <= max_unpaired_cys` |
-| 5 | **Solubilité** | **% Surface Hydrophobe** | `max_hydrophobic_sasa_pct` | `hydrophobic_sasa_pct` | **`≤ 35.0 %`** | `hydrophobic_sasa_pct <= max_hydro` |
-| 6 | **Architecture** | **% Boucle (Coil)** | `max_coil_pct` | `coil_pct` | **`≤ 45.0 %`** | `coil_pct <= max_coil_pct` |
-| 7 | **Stéréochimie** | **Ramachandran Outliers** | `max_ramachandran_outliers_pct` | `ramachandran_outliers_pct` | **`≤ 2.0 %`** | `ramachandran_outliers_pct <= max_rama` |
-| 8 | **Spécificité** | **Densité Liaisons H (HBD)** | `min_hbond_density` | `hbond_density` | **`≥ 0.15`** *(si $\Delta\text{SASA}>0$)* | `hbond_density >= min_hbd` |
-| 9 | **Stabilité** | **Sequence Liabilities** | `max_liabilities` | `n_liabilities` | **`≤ 1`** *(0 en strict)* | `n_liabilities <= max_liabilities` |
-
-> [!NOTE]
-> Les **clashes stériques** (`n_steric_clashes`) ne sont pas un booléen éliminatoire dans `ValidationResult.validate()`, mais pénalisent fortement le `composite_score` (**`-5.0` points par clash**). Le seuil recommandé avant synthèse reste `n_steric_clashes <= 2` (idéalement `0`).
-
-### 1.2 Métriques informatives & classement (également calculées et exportées)
-
-| Domaine | Métrique | Colonne CSV/XLSX | Repère recommandé | Rôle |
-| :--- | :--- | :--- | :---: | :--- |
-| **Confiance IA** | pLDDT Poche 3D (`6.0 Å` + motif) | `plddt_pocket` | `> 85.0` | Poids 15 pts dans `composite_score` |
-| | pTM (topologie globale) | `ptm` | `> 0.70` | Fallback de `iptm` si monomère |
-| | ipTM (interface complexe) | `iptm` | `> 0.70` (`> 0.80` idéal) | Poids 10 pts dans `composite_score` |
-| | PAE Interface | `pae_inter` | `< 7.0 Å` (`< 5.0 Å` idéal) | Qualité d'orientation protéine–ligand/cible |
-| **Interface** | SASA totale / $\Delta\text{SASA}$ enfouie | `sasa`, `delta_sasa` | $\Delta\text{SASA} \ge 500\text{ Å}^2$ | Taille physique de l'interface |
-| | Enfouissement Ligand / Fluorophore | `ligand_burial_pct` | `≥ 75–80 %` (biosenseur) | Verrouillage conformationnel DFHBI-1T |
-| | Liaisons H & Ponts salins | `n_interface_hbonds`, `n_interface_salt_bridges` | `≥ 2` H-bonds | Directionnalité et cinétique *on-rate* |
-| **Coordination** | Liaisons métal–protéine | `n_metal_coord`, `metal_coord_details` | 4 ($T_d$) ou 6 ($O_h$) | Couvre les **27 ions** de `METAL_ION_SPECS` |
-| **Stérique** | Clashes Van der Waals (`0.6 × R_vdw`) | `n_steric_clashes` | `0` (max `2`) | `-5 pts / clash` dans `composite_score` |
-| **Physico-chimie** | `mpnn_score`, `pi`, `charge_ph7`, `gravy`, `mw_kda` | Idem | `pI ∉ [7.0, 7.8]`, `GRAVY < 0` | Calculés dès l'Étape 2 (ProtParam) |
-| **Expression** | Solubilité *E. coli* (API Protein-Sol) | `solubility_score`, `solubility_percent` | `> 0.45` (`> 50%`) | Annoté automatiquement sur le Top 3 |
-| **Classement** | Score composite multi-critères | `composite_score` | `0.0 – 100.0` | Critère de tri principal des rapports |
+> **Référence pratique & scientifique (v0.6.0)** pour lire un rapport `report.csv` / `report.xlsx`, comprendre le **sens biologique** de chaque colonne et décider si un candidat est **crédible pour la paillasse** (synthèse ADN Twist / IDT & expression *E. coli*).  
+> Toutes les colonnes, formules et seuils ci-dessous sont vérifiés directement dans [reporting.py](optobind_ai/modules/reporting.py), [io_helpers.py](optobind_ai/utils/io_helpers.py), [biophysics.py](optobind_ai/modules/biophysics.py), [validation.py](optobind_ai/modules/validation.py), [boltz2.py](optobind_ai/modules/boltz2.py) et [default.yaml](inputs/configs/default.yaml).
 
 ---
 
-## 2. Smart Pre-Filter Universel (CPU, < 1 ms avant Chai-1)
+## 0. Checklist Express « Feu Vert Paillasse » (30 secondes)
 
-Implémenté dans `smart_pre_filter_sequences()` ([biophysics.py](optobind_ai/modules/biophysics.py#L261-L419)), ce filtre analytique s'exécute immédiatement après **LigandMPNN / ProteinMPNN** pour éviter d'envoyer des séquences condamnées sur le GPU :
+Avant de commander le gène d'un candidat, vérifie ces **8 feux verts** dans cet ordre :
 
-```mermaid
-flowchart LR
-    IN["Sequences LigandMPNN / ProteinMPNN\n(ex: N scaffolds x 8 seqs)"] --> F1["1. Native seq_00\n(filter_native=true)"]
-    F1 --> F2["2. Liabilities\n(n <= max_liabilities=1)"]
-    F2 --> F3["3. Parite Cys adaptative\n(cible 27 metaux ou apo)"]
-    F3 --> F4["4. Precipitation\n(pI 7.1-7.7 et |q|<0.8)"]
-    F4 --> F5["5. Score MPNN normalise NLL\n(NLL <= 1.40)"]
-    F5 --> F6["6. Quota Top-K / scaffold\n(top_k_per_scaffold=3)"]
-    F6 --> GPU["Inférence 3D Chai-1 (GPU)\n(~75-88% d'economie)"]
-```
-
-### Détails clés vérifiés dans le code
-- **Normalisation unifiée du score MPNN (`_effective_nll_score`)** :
-  - **LigandMPNN** exporte `overall_confidence` $\in (0, 1]$ (plus grand = meilleur) $\Rightarrow$ converti en $\text{NLL} = -\ln(\max(c, 10^{-6}))$.
-  - **ProteinMPNN** exporte `global_score` (déjà une NLL, plus petit = meilleur).
-- **Règle adaptative universelle des Cystéines** (compatible avec les 27 métaux de `METAL_ION_SPECS`) :
-  - Compte `target_cys_count` dans `target_pdb` (ex. `2` pour un doigt de zinc `1A1L` $C_2H_2$, `0` pour un site `Ca²⁺` EF-hand `6JJU` ou un site `Zn²⁺` $His_3$ `2CBA`).
-  - Si `target_cys_count > 0` : exige `c_count >= target_cys_count` ET `(c_count - target_cys_count)` pair.
-  - Si `target_cys_count == 0` (avec ou sans métal) : exige `c_count` pair (toute Cys *de novo* doit pouvoir former un pont disulfure).
-  - *Note :* par défaut `proteinmpnn.omit_aa: "C"` empêche déjà la génération de cystéines hors résidus verrouillés du motif.
-- **Traçabilité totale** : les séquences rejetées restent dans `report.csv` / `report.xlsx` avec `passed = "False (Pre-Filter)"` et `predicted_pdb = "EXCLUDED: <raison>"`.
+| Priorité | Critère | Colonne CSV | Seuil `PASS` auto | Cible « Or / Paillasse » | Pourquoi c'est décisif |
+| :-: | :--- | :--- | :---: | :---: | :--- |
+| **1** | **Verdict dur (9 filtres)** | `passed` | `True` | `True` | Aucun défaut fatal (repliement, Cys, Rama, SASA…) |
+| **2** | **Repliement fiable** | `plddt_mean` / `plddt_pocket` | `> 90` *(ou `> 85`)* | **`≥ 88`** (poche **`≥ 88`**) | La protéine adopte un fold unique et stable |
+| **3** | **Fidélité géométrique** | `rmsd_angstrom` / `motif_rmsd_angstrom` | `< 2.0` / `< 1.5 Å` | **`< 1.5 Å`** / **`< 1.0 Å`** | Le squelette et le site actif cristallin ne dérivent pas |
+| **4** | **Consensus orthogonal Boltz-2** | `boltz2_chai_rmsd` / `boltz2_ligand_shift_a` / `boltz2_metal_shift_a` | — | **`< 1.5 Å`** / **`< 2.0 Å`** / **`< 1.5 Å`** | **Tueur de faux positifs** : 2 IA indépendantes placent protéine, ligand et métal au même endroit |
+| **5** | **Affinité quantitative** | `boltz2_delta_g_kcal` / `boltz2_kd_um` / `boltz2_bind_prob` | — | **`≤ -8.2 kcal/mol`** (**`< 1 µM`**), `P > 0.70` | Liaison thermodynamique forte et mesurable |
+| **6** | **Fluorescence (biosenseur)** | `photophysics_score` / `ligand_burial_pct` | — | **`≥ 65 / 100`** (`twist < 20°`) & **`≥ 75%`** | Fluorophore verrouillé à plat → fort rendement quantique ($\Phi_F$) |
+| **7** | **Interrupteur ON/OFF** | `allosteric_switch_score` / `delta_photophysics_on_off` / `selectivity_margin` | — | **`≥ 40 / 100`**, **`ΔPhoto ≥ +25`**, **`Sel > +0.15`** | Brille uniquement avec la cible, éteint sans cible ou avec compétiteur ($\text{Mg}^{2+}$) |
+| **8** | **Exprimabilité *E. coli*** | `solubility_score` / `n_steric_clashes` / `n_buns` | `cys = 0`, `liab ≤ 1` | **`> 0.55`**, **`0` clash**, **`≤ 1` BUNS** | Protéine soluble, monomérique, facile à purifier |
 
 ---
 
-## 3. Score Composite Biophysique (`composite_score`, 0–100)
+## 1. Les 9 critères éliminatoires automatiques (`passed = True`)
 
-Calculé par `ValidationResult.compute_composite_score()` ([io_helpers.py](optobind_ai/utils/io_helpers.py#L101-L122)) pour classer objectivement tous les candidats validés :
+Dans `ValidationResult.validate()` ([io_helpers.py](optobind_ai/utils/io_helpers.py#L153-L200)), un candidat obtient `passed = True` **uniquement** si ces 9 conditions sont satisfaites simultanément :
 
-$$\text{Score} = \text{clamp}_{[0,100]}\!\left(S_{\text{pLDDT}} + S_{\text{poche}} + S_{\text{RMSD}} + S_{\text{inter}} + S_{\text{hydro}} + S_{\text{Rama}} + S_{\text{coil}} - P_{\text{pénalités}}\right)$$
-
-| Composante | Poids max | Formule exacte (avec $\text{cl}(x) = \min(1, \max(0, x))$) |
-| :--- | :---: | :--- |
-| $S_{\text{pLDDT}}$ | **25 pts** | $25 \cdot \text{cl}\!\left(\frac{\text{pLDDT}_{\text{mean}} - 50}{45}\right)$ |
-| $S_{\text{poche}}$ | **25 pts** | $15 \cdot \text{cl}\!\left(\frac{\text{pLDDT}_{\text{pocket}} - 50}{45}\right) + 10 \cdot \text{cl}(\text{ipTM si } > 0 \text{ sinon pTM})$ |
-| $S_{\text{RMSD}}$ | **20 pts** | $12 \cdot \text{cl}\!\left(1 - \frac{m\text{RMSD}}{2.5}\right) + 8 \cdot \text{cl}\!\left(1 - \frac{\text{RMSD}}{3.5}\right)$ |
-| $S_{\text{inter}}$ | **15 pts** | $8 \cdot \text{cl}\!\left(\frac{\text{HBD}}{0.40}\right) + 7 \cdot \text{cl}\!\left(\frac{\text{ligand\_burial\_pct}}{80}\text{ ou }\frac{\Delta\text{SASA}}{600}\right)$ |
-| $S_{\text{hydro}}$ | **5 pts** | $5 \cdot \text{cl}\!\left(1 - \frac{\max(0,\; \%\text{Hydro} - 20)}{25}\right)$ |
-| $S_{\text{Rama}}$ | **5 pts** | $5 \cdot \text{cl}\!\left(1 - \frac{\%\text{Rama}}{4.0}\right)$ |
-| $S_{\text{coil}}$ | **5 pts** | $5 \cdot \text{cl}\!\left(1 - \frac{\max(0,\; \%\text{Coil} - 25)}{35}\right)$ |
-| $P_{\text{pénalités}}$ | **Malus** | $-5 \cdot N_{\text{clashes}} - 10 \cdot N_{\text{unpaired\_cys}} - 5 \cdot N_{\text{liabilities}} - 2 \cdot \max(0, N_{\text{BUNS}} - 2)$ |
-
----
-
-## 4. Algorithmes de calcul détaillés
-
-### 4.1 Confiance IA (`pLDDT`, `pLDDT_pocket`, `pTM`, `ipTM`, `PAE`)
-- **Sélection du modèle Chai-1 (`_select_best_chai_model_idx`)** : parcourt `scores.model_idx_*.npz` et sélectionne le modèle maximisant `aggregate_score` (ou `0.8 * iptm + 0.2 * ptm`).
-- **`plddt_mean`** : extrait en priorité depuis `scores.model_idx_<best>.json` ou `.npz` (`per_residue_plddt`/`plddt`/`lddt`, remis sur `[0, 100]` si $\le 1$), sinon depuis les B-factors de `pred.pdb`.
-- **`plddt_pocket`** : moyenne sur les résidus identifiés par `_find_3d_pocket_residue_indices()` = union des positions du motif (`motif_positions`) et de tout résidu protéique ayant au moins un atome à **$\le 6.0\text{ Å}$** d'un atome `HETATM` (ligand/métal, via `cKDTree`).
-- **`pae_inter`** : moyenne des blocs hors-diagonale protéine $\leftrightarrow$ ligand/partenaire de `pae.npy` (ou moitié N-ter $\leftrightarrow$ C-ter si monomère pur).
-
-### 4.2 Géométrie (`RMSD`, `mRMSD`, Clashes `cKDTree`)
-- **`rmsd_angstrom` & `motif_rmsd_angstrom`** : superposition SVD de Kabsch sur les $C\alpha$ entre le squelette RFdiffusion et `pred.pdb` (tous les résidus pour `RMSD`, uniquement `motif_positions` résolus via `.trb` / DFS 3D pour `mRMSD`).
-- **`n_steric_clashes`** : `scipy.spatial.cKDTree.query_pairs()` en $O(N \log N)$ sur tous les atomes non adjacents ($|\Delta\text{res}| > 1$ sur une même chaîne) avec $d < 0.6 \times (R_{\text{vdw}}^i + R_{\text{vdw}}^j)$ (rayons VdW des **27 métaux** inclus). **Exemptions physiques :**
-  - Ponts disulfures légitimes : `CYS SG` – `CYS SG` avec $1.8 \le d \le 2.5\text{ Å}$.
-  - Liaisons de coordination métallique : tout métal $\in$ `ALL_METAL_SYMBOLS` – atome `{S, N, O}` avec $1.7 \le d \le \text{cutoff}(\text{métal})$.
-
-### 4.3 Architecture 2D & Ramachandran (pur Python/Biopython, sans `mkdssp`)
-Implémenté dans `analyze_secondary_structure_and_ramachandran()` :
-- **Hélice $\alpha$ (`helix_pct`)** : runs de $\ge 4$ résidus consécutifs dans $-140^\circ \le \phi \le -30^\circ,\; -90^\circ \le \psi \le -10^\circ$.
-- **Brin $\beta$ (`beta_pct`)** : runs de $\ge 2$ résidus consécutifs dans $-180^\circ \le \phi \le -50^\circ,\; \psi \ge 90^\circ \text{ ou } \psi \le -160^\circ$.
-- **Ramachandran Outliers** : zones dédiées pour `GLY` (exclusion cœur $|\phi|<20^\circ, |\psi|<20^\circ$), `PRO` ($-110^\circ \le \phi \le -30^\circ, -80^\circ \le \psi \le 190^\circ$) et résidus généraux (bassins $\alpha$, $\beta$ et $\alpha_L$).
-
-### 4.4 Surface, Enfouissement Ligand & Solubilité
-- **SASA & $\Delta\text{SASA}$ (`_compute_sasa_and_burial`)** : `Bio.PDB.SASA.ShrakeRupley` en passe unique sur l'objet `Structure` partagé en RAM :
-  - `hydrophobic_sasa_pct` = part de la surface protéique portée par `{VAL, LEU, ILE, PHE, TRP, MET}` (seuil éliminatoire `≤ 35.0%`).
-  - `ligand_burial_pct` = $(1 - \text{SASA}_{\text{ligand lié}} / \text{SASA}_{\text{ligand isolé}}) \times 100$ (crucial pour verrouiller la rotation non-radiative du DFHBI-1T : viser `≥ 75–80%`).
-  - `delta_sasa` = $\sum \text{SASA}_{\text{partenaires isolés}} - \text{SASA}_{\text{complexe}}$ (supporte aussi les monomères liés à un `HETATM` sur une seule chaîne).
-- **Protein-Sol (`query_protein_sol`)** : requête HTTP asynchrone (timeout `8 s`, non bloquante) sur le Top 3 final ; `scaled_sol > 0.45` indique une bonne probabilité d'expression soluble dans *E. coli* BL21.
-
-### 4.5 Interface & Coordination Métallique Universelle (27 ions)
-- **Liaisons H (`n_interface_hbonds`)** : paires `{N, O, S}` à $\le 3.5\text{ Å}$ entre chaîne protéique et partenaires (`cKDTree`), normalisées par $\text{HBD} = 100 \times N_{\text{hbonds}} / \Delta\text{SASA}$ (seuil `≥ 0.15`).
-- **Ponts salins (`n_interface_salt_bridges`)** : `ASP/GLU (OD/OE)` $\leftrightarrow$ `LYS/ARG/HIS (NZ/NH/NE/ND)` à $\le 4.0\text{ Å}$.
-- **Coordination métallique (`METAL_ION_SPECS`, 27 ions)** : reconnaît les donneurs chaînes latérales (`CYS SG`, `HIS ND1/NE2`, `ASP OD1/OD2`, `GLU OE1/OE2`, `ASN OD1`, `GLN OE1`, `SER OG`, `THR OG1`, `TYR OH`, `MET SD`) **et** les oxygènes carbonyles du squelette (`O`, essentiels pour `Ca²⁺`/`Mg²⁺`) jusqu'au rayon physiologique du métal (`2.65 Å` Mg²⁺, `2.75 Å` Zn²⁺/Fe²⁺/Cu²⁺, `2.95 Å` Ca²⁺/lanthanides, jusqu'à `3.20 Å` K⁺). Réinjecte automatiquement `LINK` et `CONECT` dans `pred.pdb` via `ensure_metal_coordination_conect()`.
-
-### 4.6 Vulnérabilités chimiques de séquence (`analyze_sequence_liabilities`)
-
-| Motif regex | Risque biochimique | Conséquence *wet-lab* |
-| :---: | :--- | :--- |
-| `N[GS]` | Déamidation spontanée | Hydrolyse en Asp / iso-Asp, perte d'affinité |
-| `D[GS]` | Isomérisation | Distorsion locale du squelette |
-| `DP` | Clivage acide | Rupture spontanée de la chaîne à pH $\le 5.5$ |
-| `N[^P][ST]` | N-glycosylation | Sucres aberrants en expression eucaryote |
-| `([A-Z])\1{3,}` | Homopolymère $\ge 4$ AA | Agrégation / blocage ribosomal |
-
-### 4.7 Polaires enfouis non satisfaits (`BUNS`) & Photophysique Fluorophore (CPU `< 1 ms`)
-- **`analyze_buns()` (`0.38 ms`, `cKDTree`)** : réutilise directement la SASA atomique calculée en passe unique par `ensure_atom_and_residue_sasa()`. Détecte tout atome polaire lourd (`N`/`O` de chaîne latérale protéique ou de ligand) enfoui (`SASA < 2.0 Å²`) sans partenaire H-bond (`≤ 3.5 Å`, hors géminaux intra-résidu `< 2.60 Å`) ni ion métallique (`≤ 3.2 Å`). Un excès de BUNS (`> 2`) applique une pénalité de `-2 pts / BUNS` au `composite_score`.
-- **`analyze_fluorophore_photophysics()` (`0.64 ms`, SVD NumPy + `cKDTree`)** : quantifie le verrouillage photophysique d'un chromophore conjugué (`FLR`, `HBC`, `HBI`, `DFHBI`, `LIG`, etc.) via :
-  - **Planarité globale (`fluorophore_planarity_rmsd`, Å)** : $\sigma_{\min} / \sqrt{N}$ sur le cœur conjugué (cible `< 0.12 Å`).
-  - **Torsion inter-cycles (`fluorophore_twist_deg`, 0–90°)** : angle dièdre entre les plans normaux SVD des deux demi-cycles le long de l'axe principal (plan `< 12°`, état sombre TICT `> 35°`).
-  - **Stabilisation phénolate (`fluorophore_phenolate_hbonds`)** : donneurs protéiques à `≤ 3.4 Å` des atomes `O` / `N` terminaux.
-  - **Score photophysique (`photophysics_score`, 0–100)** : pondération `35% planarité + 30% torsion + 20% confinement stérique (≤ 4.5 Å) + 15% H-bonds phénolate`.
-
-### 4.8 Validation Orthogonale & Affinité Quantitative **Boltz-2** (`optobind_ai/modules/boltz2.py`)
-Exécuté en **une seule session batch GPU** sur le **Top-5** (`boltz2.top_k: 5`, `msa: empty` pour les séquences *de novo*) :
-- **Consensus structural orthogonal (`boltz2_chai_rmsd`, Å)** : RMSD $C\alpha$ entre la prédiction Chai-1 et la prédiction Boltz-2 (cible `≤ 1.5 Å` + `boltz2_iptm ≥ 0.70` pour éliminer toute hallucination d'un modèle unique).
-- **Affinité thermodynamique (298.15 K, $2.303\,RT = 1.364\text{ kcal/mol}$)** à partir de `affinity_pred_value` ($y \approx \log_{10}(\text{IC}_{50}\text{ en }\mu\text{M})$) et `affinity_probability_binary` :
-  - $\text{pIC}_{50} = 6 - y$
-  - $\Delta G_{\text{bind}} \approx -1.364 \times (6 - y)\text{ kcal/mol}$ (`boltz2_delta_g_kcal`)
-  - $K_d \approx 10^y\;\mu\text{M}$ (`boltz2_kd_um`, affiché en `nM` dans OptoBind Studio si $< 1\,\mu\text{M}$)
-- **Score synthétique (`boltz2_consensus_score`, 0–100)** : `35% accord RMSD Chai↔B2 + 25% confiance B2 (ipTM/pLDDT) + 20% P(bind) + 20% puissance ΔG` (renormalisé automatiquement s'il n'y a pas de petite molécule organique).
+| # | Métrique | Clé YAML (`validation.*`) | Colonne CSV | Seuil `default.yaml` | Sens biologique du rejet |
+| :-: | :--- | :--- | :--- | :---: | :--- |
+| 1 | **pLDDT moyen** | `plddt_threshold` | `plddt_mean` | **`> 90.0`** *(85 en prod large)* | Repliement incertain ou régions désordonnées |
+| 2 | **RMSD global $C\alpha$** | `rmsd_threshold` | `rmsd_angstrom` | **`< 2.0 Å`** | La séquence ne se replie pas sur le squelette conçu (*self-consistency*) |
+| 3 | **Motif RMSD ($m\text{RMSD}$)** | `motif_rmsd_threshold` | `motif_rmsd_angstrom` | **`< 1.5 Å`** | Le site actif / métal a dérivé par rapport au motif cristallin Cycle 0 |
+| 4 | **Cystéines orphelines** | `max_unpaired_cys` | `n_unpaired_cys` | **`≤ 0`** | Thiol libre `-SH` → ponts disulfures intermoléculaires, dimères et agrégation |
+| 5 | **% Surface hydrophobe** | `max_hydrophobic_sasa_pct` | `hydrophobic_sasa_pct` | **`≤ 35.0 %`** | Patchs gras exposés à l'eau → corps d'inclusion insolubles dans *E. coli* |
+| 6 | **% Boucles (Coil)** | `max_coil_pct` | `coil_pct` | **`≤ 45.0 %`** | Protéine trop molle (*molten globule*), dégradation protéolytique |
+| 7 | **Outliers Ramachandran** | `max_ramachandran_outliers_pct` | `ramachandran_outliers_pct` | **`≤ 2.0 %`** | Angles dièdres $(\phi, \psi)$ physiquement interdits / contrainte stérique |
+| 8 | **Densité liaisons H** | `min_hbond_density` | `hbond_density` | **`≥ 0.15`** *(si $\Delta\text{SASA}>0$)* | Interface purement hydrophobe « collante » et non spécifique |
+| 9 | **Vulnérabilités séquence** | `max_liabilities` | `n_liabilities` | **`≤ 1`** *(0 en strict)* | Motifs chimiques instables (déamidation `NG`, clivage acide `DP`, homopolymères) |
 
 ---
 
-## 5. Schéma exact des rapports (`report.csv` & `report.xlsx` — 69 colonnes)
+## 2. Dictionnaire exhaustif des 73 colonnes (`report.csv` & `report.xlsx`)
 
-Triés par `(passed == True, composite_score ↓, _rank_nll ↑)` dans [reporting.py](optobind_ai/modules/reporting.py#L30-L100) :
+### 2.1 Identité, Séquençage MPNN & Physico-chimie primaire (10 colonnes)
 
-| Groupe | Colonnes exactes |
+Calculés dès le **Module 2** (LigandMPNN / ProteinMPNN + `Bio.SeqUtils.ProtParam`) avant même le GPU Chai-1 :
+
+| Colonne CSV | Sens biologique | Valeur cible |
+| :--- | :--- | :---: |
+| `run_id` | Identifiant unique de la campagne | — |
+| `variant_name` | Nom du candidat (`scaffold_000..099` = Cycle 0 ; `scaffold_101+` = **Auto-Refine** ; `scaffold_201+` = **Switch ON/OFF**) | — |
+| `scaffold_index` | Numéro du squelette 3D (`0–99` initial, `101+` affiné Cycle 1, `201+` multi-états ON/OFF) | — |
+| `sequence_index` | Numéro de la séquence sur ce squelette (`0` = native filtrée, `1..N` = générées par MPNN) | `≥ 1` |
+| `sequence_length` | Nombre d'acides aminés. Trop court (`< 95 AA`) = manque de volume pour 2 poches ; trop long (`> 180 AA`) = expression plus lourde | **`105–135 AA`** (biosenseur) |
+| `mpnn_score` | Compatibilité séquence ↔ squelette 3D (LigandMPNN : `overall_confidence` ∈ `[0, 1]`, plus grand = mieux ; ProteinMPNN : `NLL`, plus petit = mieux ; normalisé en NLL `≤ 1.40` par le pré-filtre) | **LigandMPNN `≥ 0.35`** / **NLL `≤ 1.15`** |
+| `pi` | Point isoélectrique (pH où la charge nette vaut 0). Proche du pH physiologique (`7.1–7.7`), la protéine précipite | **`< 6.5` ou `> 8.0`** *(idéal `4.8–6.2`)* |
+| `charge_ph7` | Charge nette à pH 7.4 : une charge non nulle crée une répulsion électrostatique anti-agrégation | **`\|q\| ≥ 2.0`** *(ex. `-3` à `-8`)* |
+| `gravy` | Hydropathicité moyenne (Kyte-Doolittle) : négatif = globalement hydrophile et soluble | **`-0.60` à `-0.10`** |
+| `mw_kda` | Poids moléculaire (kDa) utile pour vérifier la bande sur gel SDS-PAGE | `11–18 kDa` (mini-protéine) |
+
+---
+
+### 2.2 Solubilité *E. coli* & Confiance structurale Chai-1 (7 colonnes)
+
+| Colonne CSV | Sens biologique | Seuil / Cible |
+| :--- | :--- | :---: |
+| `solubility_score` | Score **Protein-Sol** (calculé via API sur le Top 3) prédisant la fraction soluble en *E. coli* BL21 (`0.45` = moyenne *E. coli*) | **`> 0.45`** *(Or : **`> 0.60`**)* |
+| `solubility_percent` | Pourcentage de solubilité estimé correspondant à `solubility_score` | **`> 55%`** *(Or : **`> 70%`**)* |
+| `plddt_mean` | Confiance locale moyenne de Chai-1 (0–100) sur toute la protéine : mesure la rigidité et la fiabilité du repliement | **`> 85`** *(Or : **`≥ 90`**)* |
+| `plddt_pocket` | Confiance locale moyenne **dans la poche active** (motif + résidus à `≤ 6.0 Å` du ligand/métal) | **`> 85`** *(Or : **`≥ 90`**)* |
+| `ptm` | *Predicted TM-score* (0–1) : confiance dans l'architecture globale 3D (topologie du fold) | **`> 0.75`** *(Or : **`≥ 0.85`**)* |
+| `iptm` | *Interface predicted TM-score* (0–1) : confiance spécifique dans le positionnement relatif protéine ↔ ligand / cible | **`> 0.50`** *(Or : **`≥ 0.75`**)* |
+| `pae_inter` | *Predicted Aligned Error* inter-chaînes (Å) : incertitude d'orientation entre la protéine et le ligand/cible | **`< 8.0 Å`** *(Or : **`< 5.0 Å`**)* |
+
+---
+
+### 2.3 Surface, Interface & Interactions non-covalentes (6 colonnes)
+
+| Colonne CSV | Sens biologique | Seuil / Cible |
+| :--- | :--- | :---: |
+| `sasa` | Surface totale accessible au solvant (Å²), proportionnelle à la taille et compacité de la protéine | ~`5 500–8 000 Å²` (115 AA) |
+| `delta_sasa` | Surface enfouie à l'interface ($\Delta\text{SASA}$, Å²) lors de la liaison du ligand ou de la cible | **`≥ 500 Å²`** (petite molécule) / **`≥ 1 000 Å²`** (PPI) |
+| `hydrophobic_sasa_pct` | Part de la surface exposée à l'eau portée par `{V, L, I, F, W, M}`. Trop élevée → agrégation | **`≤ 35.0%`** *(Or : **`≤ 20%`**)* |
+| `n_interface_hbonds` | Nombre de liaisons hydrogène (`≤ 3.5 Å`) entre la protéine et le ligand/cible → garantit la **spécificité** | **`≥ 2`** *(Or : **`≥ 3–4`**)* |
+| `hbond_density` | Liaisons H par `100 Å²` de $\Delta\text{SASA}$ : distingue une vraie reconnaissance moléculaire d'un collage hydrophobe | **`≥ 0.15`** *(Or : **`≥ 0.35`**)* |
+| `n_interface_salt_bridges` | Ponts salins électrostatiques (`ASP/GLU ↔ LYS/ARG/HIS ≤ 4.0 Å`) à l'interface protéine-protéine | `≥ 1` en PPI (`0` normal sur ligand neutre) |
+
+---
+
+### 2.4 Chimie des Cystéines, Liabilities & Polaires Enfouis (`BUNS`) (6 colonnes)
+
+| Colonne CSV | Sens biologique | Seuil / Cible |
+| :--- | :--- | :---: |
+| `n_unpaired_cys` | Nombre de cystéines libres (ni coordonnées à un métal, ni engagées dans un pont disulfure `1.8–2.5 Å`) | **`0`** (tolérance zéro) |
+| `unpaired_cys_details` | Position et exposition des cystéines libres (ex. `C14(exp:29Å²)`) | `-` |
+| `n_liabilities` | Nombre de motifs chimiquement fragiles (`NG/NS` déamidation, `DG/DS` isomérisation, `DP` clivage acide, `N[^P][ST]` N-glycosylation, homopolymère `≥ 4`) | **`≤ 1`** *(Or : **`0`**)* |
+| `liabilities_details` | Liste exacte et position des pièges (ex. `DP(pos:59:acid_cleavage)`) | `-` |
+| `n_buns` | **Buried Unsatisfied Polars** : atomes polaires (`N`/`O`) enfouis (`SASA < 2.0 Å²`) **sans aucun partenaire H-bond ni métal**. Chaque BUNS coûte ~`2–4 kcal/mol` de pénalité de désolvatation ! | **`≤ 2`** *(Or : **`0`**, surtout **0 sur le ligand**)* |
+| `buns_details` | Atomes BUNS exacts (ex. `ARG35:NE`, `LIG1:O1`) — utilisés directement par **Auto-Refine** pour corriger la séquence | `-` |
+
+---
+
+### 2.5 Photophysique du Fluorophore — Universelle TICT (4 colonnes)
+
+Calculée en `< 1 ms` sur **n'importe quel fluorogène organique** (`DFHBI-1T`, `DFHO`, `HBC`, `HBI`, `TO1`, `Malachite Green`, etc.) sans aucun nom d'atome codé en dur :
+
+| Colonne CSV | Sens biologique | Valeur cible |
+| :--- | :--- | :---: |
+| `fluorophore_planarity_rmsd` | Écart hors-plan SVD (Å) du cœur conjugué $\text{sp}^2$ (les substituants $\text{sp}^3$ comme `-CH2-CF3` sont exclus auto). Plus il est plat, plus l'émission lumineuse domine | **`< 0.15 Å`** *(Or : **`< 0.10 Å`**)* |
+| `fluorophore_twist_deg` | Angle de torsion inter-cycles (`0–90°`) autour du pont méthine. À `< 15°` : fluorophore verrouillé brillant ; à `> 35°` : extinction non-radiative rapide (**TICT**, état sombre) | **`< 20°`** *(Or : **`< 12°`** en Holo ; **`> 40°`** en Apo)* |
+| `fluorophore_phenolate_hbonds` | Liaisons H protéine → oxygène/azote terminal du fluorophore (`≤ 3.4 Å`). Stabilise la forme **anionique phénolate** (abaisse le $pK_a$ et augmente la brillance à pH 7.4) | **`≥ 1`** *(Or : **`1–2`**)* |
+| `photophysics_score` | Score synthétique de brillance attendue (**0–100**) : `35% planarité + 30% twist + 20% confinement stérique (≤ 4.5 Å) + 15% H-bonds phénolate` | **`≥ 55 / 100`** *(Or : **`≥ 70 / 100`**)* |
+
+---
+
+### 2.6 Architecture 2D & Stéréochimie Ramachandran (6 colonnes)
+
+| Colonne CSV | Sens biologique | Seuil / Cible |
+| :--- | :--- | :---: |
+| `helix_pct` | % de résidus en hélice $\alpha$ (runs `≥ 4` AA) | `20–75%` |
+| `beta_pct` | % de résidus en feuillet $\beta$ (runs `≥ 2` AA) | `0–55%` |
+| `coil_pct` | % de boucles / régions non structurées. Trop élevé → flexibilité excessive et instabilité thermique | **`≤ 45.0%`** *(Or : **`≤ 30%`**)* |
+| `ramachandran_outliers_pct` | % de résidus ayant des angles dièdres $(\phi, \psi)$ dans une zone stériquement interdite | **`≤ 2.0%`** *(Or : **`0.0%`**)* |
+| `n_ramachandran_outliers` | Nombre absolu d'outliers Ramachandran | **`0`** |
+| `ramachandran_details` | Résidus en tension (ex. `GLY28`) — ouverts automatiquement par **Auto-Refine** | `-` |
+
+---
+
+### 2.7 Géométrie 3D, Clashes, Enfouissement & Coordination Métallique (6 colonnes)
+
+| Colonne CSV | Sens biologique | Seuil / Cible |
+| :--- | :--- | :---: |
+| `rmsd_angstrom` | RMSD $C\alpha$ global (Å) entre le squelette conçu et la structure repliée par Chai-1 (*designability / self-consistency*) | **`< 2.0 Å`** *(Or : **`< 1.2 Å`**)* |
+| `motif_rmsd_angstrom` | RMSD $C\alpha$ (Å) **strictement sur les résidus du motif fonctionnel**, toujours ancré sur le **squelette cristallin Cycle 0** (même après Auto-Refine) | **`< 1.5 Å`** *(Or : **`< 0.8 Å`**)* |
+| `n_steric_clashes` | Collisions atomiques sévères ($d < 0.6 \times (R_{\text{vdw}}^i + R_{\text{vdw}}^j)$, hors liaisons covalentes, disulfures et coordination des 27 métaux). Malus `-5 pts / clash` | **`0`** *(max toléré `1–2`)* |
+| `ligand_burial_pct` | % de la surface du fluorophore/ligand enfouie dans la poche protéique (`1 - SASA_lié / SASA_libre`). Protège de l'eau (extinction de fluorescence) | **`≥ 70%`** *(Or : **`≥ 80%`**)* |
+| `n_metal_coord` | Nombre de liaisons de coordination protéine–métal dans le rayon physiologique de l'ion (27 métaux supportés : `Zn²⁺`, `Ca²⁺`, `Mg²⁺`, `Fe²⁺`, etc.) | **`3–4`** ($\text{Zn}^{2+}$ $T_d$) / **`5–6`** ($\text{Ca}^{2+}$ $O_h$) |
+| `metal_coord_details` | Détail des atomes coordinateurs et distances (ex. `HIS38(NE2):2.48Å, ASP51(OD2):2.16Å`) | Distances **`1.9–2.5 Å`** ($\text{Zn}^{2+}$) |
+
+---
+
+### 2.8 Validation Différentielle Allostérique ON/OFF & Sélectivité — Module 3bis (12 colonnes)
+
+Exécuté sur le **Top-K** en repliant chaque champion à l'état **OFF (Apo, sans cible)** et en présence d'un **compétiteur physiologique** (ex. $\text{Mg}^{2+}$ face à $\text{Zn}^{2+}$ ou $\text{Ca}^{2+}$) :
+
+| Colonne CSV | Sens biologique | Valeur cible |
+| :--- | :--- | :---: |
+| `apo_plddt` | Confiance de repliement à l'état **OFF (sans cible)** : la protéine doit rester globalement repliée (pas d'agrégation en Apo) | **`70–90`** |
+| `apo_iptm` | Affinité résiduelle pour le fluorophore **sans cible**. Doit être **basse** pour éviter un bruit de fond lumineux | **`< 0.30`** |
+| `apo_ligand_burial_pct` | % d'enfouissement du fluorophore sans cible (doit être plus faible qu'en Holo) | **`< 55%`** |
+| `apo_photophysics_score` | Score photophysique du fluorophore à l'état **OFF (Apo)** : doit être **faible** (fluorophore tordu en régime sombre TICT) | **`< 30 / 100`** |
+| `holo_apo_pocket_rmsd` | Mouvement conformationnel $C\alpha$ de la poche entre Holo (ON) et Apo (OFF) (Å) | **`1.0–2.5 Å`** |
+| `delta_burial_pct` | $\text{Burial}_{\text{Holo}} - \text{Burial}_{\text{Apo}}$ (%) : fermeture de la poche induite par la cible | **`> +15%`** *(Or : **`> +25%`**)* |
+| `delta_iptm_on_off` | $\text{ipTM}_{\text{Holo}} - \text{ipTM}_{\text{Apo}}$ : gain d'affinité fluorophore en présence de la cible | **`> +0.15`** *(Or : **`> +0.25`**)* |
+| `delta_photophysics_on_off` | **$\text{Photo}_{\text{Holo}} - \text{Photo}_{\text{Apo}}$** : contraste TICT direct (plan en Holo vs tordu en Apo). Capte les vrais interrupteurs optiques même à faible déplacement de squelette ! | **`> +20 pts`** *(Or : **`≥ +30 pts`**)* |
+| `offtarget_name` | Compétiteur testé (`Mg2+`, `Ca2+`, ou SMILES/SDF utilisateur) | — |
+| `offtarget_iptm` | Confiance d'interface sur le compétiteur (doit être faible) | **`< 0.30`** |
+| `selectivity_margin` | $\text{ipTM}_{\text{Holo}} - \text{ipTM}_{\text{OffTarget}}$ : préférence pour la vraie cible vs leurre | **`> +0.15`** *(Or : **`> +0.25`**)* |
+| `allosteric_switch_score` | Score synthétique ON/OFF & sélectivité (**0–100**) intégrant `ΔBurial (25)`, `ΔipTM (25)`, **`ΔPhoto TICT (25)`**, `PocketΔRMSD (15)` et `Selectivity (20)` | **`≥ 35 / 100`** *(Or : **`≥ 55 / 100`**)* |
+
+---
+
+### 2.9 Validation Orthogonale & Affinité Quantitative **Boltz-2** — Module 3ter (10 colonnes)
+
+Exécuté en **une seule session GPU** (`msa: empty`) sur le **Top-5** avec un modèle 100% indépendant de Chai-1 (MIT **Boltz-2**) :
+
+| Colonne CSV | Sens biologique | Valeur cible |
+| :--- | :--- | :---: |
+| `boltz2_plddt` | Confiance structurale globale prédite par Boltz-2 (0–100) | **`≥ 85`** |
+| `boltz2_iptm` | Confiance d'interface complexe prédite par Boltz-2 (0–1) | **`≥ 0.75`** *(Or : **`≥ 0.85`**)* |
+| `boltz2_chai_rmsd` | **RMSD $C\alpha$ protéine entre Chai-1 et Boltz-2 (Å)** : confirme que le fold n'est pas une hallucination d'un modèle unique | **`< 1.8 Å`** *(Or : **`< 1.2 Å`**)* |
+| `boltz2_ligand_shift_a` | **Décalage 3D du centroïde du ligand** entre Chai-1 et Boltz-2 après superposition $C\alpha$ (Å). **Filtre anti-hallucination critique** : si `> 4 Å`, les 2 modèles ne placent pas le ligand dans la même poche ! | **`< 2.0 Å`** *(danger si **`> 4.0 Å`**)* |
+| `boltz2_metal_shift_a` | **Décalage 3D de l'ion métallique** entre Chai-1 et Boltz-2 après superposition $C\alpha$ (Å). Confirme que les 2 modèles prédisent le même site de coordination | **`< 1.5 Å`** *(danger si **`> 3.0 Å`**)* |
+| `boltz2_bind_prob` | Probabilité binaire de liaison (`affinity_probability_binary`, 0–1) : probabilité que la petite molécule lie réellement la protéine | **`≥ 0.60`** *(Or : **`≥ 0.80`**)* |
+| `boltz2_affinity_log10_ic50` | Affinité brute Boltz-2 $y \approx \log_{10}(\text{IC}_{50}\text{ en }\mu\text{M})$ *(plus c'est négatif, plus l'affinité est forte : `0` = 1 µM, `-1` = 100 nM, `-2` = 10 nM)* | **`≤ 0.0`** *(Or : **`≤ -0.5`**)* |
+| `boltz2_delta_g_kcal` | Énergie libre de liaison estimée à 298.15 K : $\Delta G \approx -1.364 \times (6 - y)$ kcal/mol *(plus négatif = plus stable)* | **`≤ -8.2 kcal/mol`** *(1 µM)* / Or : **`≤ -9.5`** *(100 nM)* |
+| `boltz2_kd_um` | Constante de dissociation estimée $K_d \approx 10^y\;\mu\text{M}$ | **`< 5 µM`** *(Or : **`< 1 µM`** / sub-µM)* |
+| `boltz2_consensus_score` | Score orthogonal global (**0–100**) pondérant `RMSD Cα (25)`, **`LigΔ (20)`**, **`MetΔ (15)`**, `Conf B2 (20)`, `P(bind) (10)`, `ΔG (10)` avec **malus anti-faux-positif** si `LigΔ > 4 Å` ou `MetΔ > 3 Å` | **`≥ 65 / 100`** *(Or : **`≥ 80 / 100`**)* |
+
+---
+
+### 2.10 Verdict global & Traçabilité fichiers (6 colonnes)
+
+| Colonne CSV | Rôle |
 | :--- | :--- |
-| **Identité & MPNN (10)** | `run_id`, `variant_name`, `scaffold_index`, `sequence_index`, `sequence_length`, `mpnn_score`, `pi`, `charge_ph7`, `gravy`, `mw_kda` |
-| **Solubilité & Confiance IA (7)** | `solubility_score`, `solubility_percent`, `plddt_mean`, `plddt_pocket`, `ptm`, `iptm`, `pae_inter` |
-| **Surface & Interface (6)** | `sasa`, `delta_sasa`, `hydrophobic_sasa_pct`, `n_interface_hbonds`, `hbond_density`, `n_interface_salt_bridges` |
-| **Cystéines, Liabilities & BUNS (6)** | `n_unpaired_cys`, `unpaired_cys_details`, `n_liabilities`, `liabilities_details`, `n_buns`, `buns_details` |
-| **Photophysique Fluorophore (4)** | `fluorophore_planarity_rmsd`, `fluorophore_twist_deg`, `fluorophore_phenolate_hbonds`, `photophysics_score` |
-| **Architecture 2D & Rama (6)** | `helix_pct`, `beta_pct`, `coil_pct`, `ramachandran_outliers_pct`, `n_ramachandran_outliers`, `ramachandran_details` |
-| **Géométrie & Métal (6)** | `rmsd_angstrom`, `motif_rmsd_angstrom`, `n_steric_clashes`, `ligand_burial_pct`, `n_metal_coord`, `metal_coord_details` |
-| **Allostérie ON/OFF & Sélectivité (10)** | `apo_plddt`, `apo_iptm`, `apo_ligand_burial_pct`, `holo_apo_pocket_rmsd`, `delta_burial_pct`, `delta_iptm_on_off`, `offtarget_name`, `offtarget_iptm`, `selectivity_margin`, `allosteric_switch_score` |
-| **Boltz-2 Orthogonal & Affinité (8)** | `boltz2_plddt`, `boltz2_iptm`, `boltz2_chai_rmsd`, `boltz2_bind_prob`, `boltz2_affinity_log10_ic50`, `boltz2_delta_g_kcal`, `boltz2_kd_um`, `boltz2_consensus_score` |
-| **Verdict & Traçabilité (6)** | `composite_score`, `passed`, `sequence`, `scaffold_pdb`, `predicted_pdb`, `fasta_path` |
+| `composite_score` | Score global biophysique Chai-1 (**0–100**, formule exacte §3) servant au tri principal |
+| `passed` | `True` (les 9 critères durs passent), `False` (validé mais ≥ 1 critère dur échoué), ou `False (Pre-Filter)` |
+| `sequence` | Séquence complète en code 1 lettre (prête pour l'onglet **Synthèse ADN**) |
+| `scaffold_pdb` | Chemin vers le squelette 3D d'entrée (RFdiffusion / BoltzGen / Auto-Refine) |
+| `predicted_pdb` | Chemin vers la structure 3D repliée `pred.pdb` (ou raison du rejet `EXCLUDED: ...`) |
+| `fasta_path` | Chemin vers le fichier FASTA généré par LigandMPNN / ProteinMPNN |
 
 ---
 
-## 6. Synthèse ADN optimisée (`optimize_dna_sequence`)
+## 3. Formules exactes des 4 scores synthétiques (0–100)
 
-Disponible dans l'onglet **Synthèse ADN** d'OptoBind Studio (`POST /api/dna/optimize`), basée sur [biophysics.py](optobind_ai/modules/biophysics.py#L1301-L1379) :
-- **Hôtes supportés :** `ecoli` (*E. coli* BL21) et `human` (*Homo sapiens*), maximisation du CAI avec alternance locale pour équilibrer le `%GC`.
-- **Étiquette N-terminale optionnelle :** `His6-TEV` (`MGSSHHHHHHSSGENLYFQG`) + codon STOP (`TAA` / `TGA`).
-- **Filtrage strict :** élimination des homopolymères $\ge 5$ bases (`AAAAA`, `GGGGG`, etc.) et des **10 sites de restriction** (`BsaI` fwd/rev, `BbsI` fwd/rev, `BsmBI` fwd/rev, `EcoRI`, `BamHI`, `NdeI`, `XhoI`).
+### 3.1 Score Composite Biophysique (`composite_score` — [io_helpers.py](optobind_ai/utils/io_helpers.py#L125-L152))
+
+$$\text{Score} = \text{cl}_{[0,100]}\!\left(S_{\text{pLDDT}} + S_{\text{poche}} + S_{\text{RMSD}} + S_{\text{inter}} + S_{\text{hydro}} + S_{\text{Rama}} + S_{\text{coil}} - P_{\text{malus}}\right)$$
+
+- $S_{\text{pLDDT}} = 25 \cdot \text{cl}\!\left(\frac{\text{pLDDT} - 50}{45}\right)$
+- $S_{\text{poche}} = 15 \cdot \text{cl}\!\left(\frac{\text{pLDDT}_{\text{poche}} - 50}{45}\right) + 10 \cdot \text{cl}(\text{ipTM ou pTM})$
+- $S_{\text{RMSD}} = 12 \cdot \text{cl}\!\left(1 - \frac{m\text{RMSD}}{2.5}\right) + 8 \cdot \text{cl}\!\left(1 - \frac{\text{RMSD}}{3.5}\right)$
+- $S_{\text{inter}} = 8 \cdot \text{cl}\!\left(\frac{\text{HBD}}{0.40}\right) + 7 \cdot \text{cl}\!\left(\frac{\text{Burial}}{80}\text{ ou }\frac{\Delta\text{SASA}}{600}\right)$
+- $S_{\text{hydro}} + S_{\text{Rama}} + S_{\text{coil}} = 5 + 5 + 5 = 15\text{ pts}$
+- $P_{\text{malus}} = 5 \cdot N_{\text{clashes}} + 10 \cdot N_{\text{cys}} + 5 \cdot N_{\text{liab}} + 2 \cdot \max(0, N_{\text{BUNS}} - 2)$
+
+### 3.2 Score Photophysique (`photophysics_score` — [biophysics.py](optobind_ai/modules/biophysics.py#L1507-L1680))
+`35% planarité (< 0.12 Å) + 30% torsion (< 12°) + 20% confinement cage (≤ 4.5 Å) + 15% H-bonds phénolate (≤ 3.4 Å)`
+
+### 3.3 Score Allostérique ON/OFF (`allosteric_switch_score` — [validation.py](optobind_ai/modules/validation.py#L2234-L2277))
+Renormalisé sur 100 selon les composantes disponibles : `25 pts ΔBurial (+30%) + 25 pts ΔipTM (+0.35) + 25 pts ΔPhoto TICT (+35 pts) + 15 pts PocketΔRMSD (2.5 Å × facteur fold Apo) + 20 pts Sélectivité (+0.30)`
+
+### 3.4 Score Consensus Orthogonal Boltz-2 (`boltz2_consensus_score` — [boltz2.py](optobind_ai/modules/boltz2.py#L183-L250))
+Renormalisé sur 100 : `25 pts RMSD Cα (< 3.5 Å) + 20 pts LigΔ (< 4.5 Å) + 15 pts MetΔ (< 3.5 Å) + 20 pts Confiance B2 + 10 pts P(bind) + 10 pts ΔG (-5 à -11 kcal/mol)` + **malus multiplicatif anti-faux-positif** si `LigΔ > 4.0 Å` ou `MetΔ > 3.0 Å`.
 
 ---
 
-## 7. Exemple réel issu des campagnes GPU Colab
+## 4. Exemple concret d'interprétation (Campagne A100 `prod_2cba_autorefine_12`)
 
-Sur la campagne synchronisée `run_1795602518` (test rapide Colab `T=28`, `n=3`, `contigs=auto`, `recycles=1`), le meilleur candidat (`run_1795602518_scaffold_002_seq_08`) illustre comment les métriques diagnostiquent immédiatement l'axe d'amélioration :
-- **Points forts :** `hydrophobic_sasa_pct = 8.6%` ($\le 35\%$), `coil_pct = 25.7%` ($\le 45\%$), `n_unpaired_cys = 0`, `n_liabilities = 1` ($\le 1$).
-- **Causes du `FAIL` :** `pLDDT = 71.4` ($< 90$), `RMSD = 8.23 Å` ($> 2.0\text{ Å}$), `mRMSD = 5.33 Å` ($> 1.5\text{ Å}$), `n_metal_coord = 2` (sur 4 attendues) — conséquence directe d'une diffusion trop courte (`num_steps = 28` au lieu de `100–200`) et d'un seul recycle Chai-1.
+Ce cas réel montre **pourquoi les métriques orthogonales `LigΔ / MetΔ` et `ΔPhoto` sont indispensables** :
 
-Pour les recommandations complètes de paramétrage production, voir **[ETAT_DU_PROJET.md §4](ETAT_DU_PROJET.md#4-feuille-de-route-technique-priorisée-roadmap)**.
+| Métrique clé | `scaffold_000_seq_08` *(Vrai champion)* | `scaffold_103_seq_02` *(Leurre sans Boltz-2)* | Lecture rapide |
+| :--- | :---: | :---: | :--- |
+| `passed` / `composite_score` | **`True`** / `70.4` | `True` / `83.8` | En ne regardant que Chai-1, `103_02` semblait meilleur… |
+| `plddt_mean` / `rmsd` / `mRMSD` cristallin | `85.5` / `1.93 Å` / **`0.75 Å`** | `91.5` / `1.00 Å` / `2.32 Å` | `000_08` préserve intact le motif cristallin `< 1 Å` |
+| `n_metal_coord` ($\text{Zn}^{2+}$) | **`3 liaisons`** (`HIS38, HIS49, ASP51`) | `2 liaisons` | Site $\text{His}_2\text{Asp}$ complet sur `000_08` |
+| `boltz2_chai_rmsd` (squelette) | **`1.33 Å`** | `1.21 Å` | Les deux folds protéiques sont validés |
+| **`boltz2_metal_shift_a` (`MetΔ`)** | **`0.78 Å`** *(mêmes 3 résidus !)* | **`5.71 Å`** ❌ | **Verdict sans appel** : seul `000_08` a un vrai site $\text{Zn}^{2+}$ consensuel |
+| **`boltz2_ligand_shift_a` (`LigΔ`)** | `4.83 Å` ⚠️ | `6.16 Å` ❌ | Indique l'axe à améliorer : fermer davantage la poche `DFHBI-1T` (`< 2 Å`) |
+| `photophysics_score` (Holo → Apo → $\text{Mg}^{2+}$) | **`55.5 → 25.9 → 15.9`** (**`ΔPhoto = +29.6`**) | `22.0` (déjà tordu) | Vrai mécanisme TICT ON/OFF et rejet complet du $\text{Mg}^{2+}$ sur `000_08` |
+| `solubility_score` (Protein-Sol) | **`0.662` (`76.7%`)** | `0.804` (`92.1%`) | Exprimable soluble dans *E. coli* |
+
+---
+
+## 5. Synthèse ADN optimisée (`optimize_dna_sequence`)
+
+Une fois un candidat validé au vert sur les 8 critères de la checklist §0, l'onglet **Synthèse ADN** d'OptoBind Studio (`POST /api/dna/optimize`, [biophysics.py](optobind_ai/modules/biophysics.py)) génère le gène prêt à commander (Twist / IDT) :
+- **Hôtes :** `ecoli` (*E. coli* BL21) ou `human` (*Homo sapiens*), optimisation CAI + `%GC` équilibré.
+- **Étiquette N-ter optionnelle :** `His6-TEV` (`MGSSHHHHHHSSGENLYFQG`) + codon STOP.
+- **Filtres stricts :** `0` homopolymère $\ge 5$ bases et `0` site de restriction (`BsaI`, `BbsI`, `BsmBI`, `EcoRI`, `BamHI`, `NdeI`, `XhoI`).

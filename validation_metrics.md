@@ -1,7 +1,7 @@
 # Spécification Opérationnelle de Validation — OptoBind-AI
 
-> **Usage :** Référence concise et structurée (destinée aux agents IA, revues rapides et contrôles CI) alignée **100 % sur le code actuel** d'OptoBind-AI ([default.yaml](inputs/configs/default.yaml), [io_helpers.py](optobind_ai/utils/io_helpers.py), [biophysics.py](optobind_ai/modules/biophysics.py), [validation.py](optobind_ai/modules/validation.py)).  
-> **Documentation scientifique complète (formules, biologie, 45 colonnes) :** [GUIDE_METRIQUES_VALIDATION.md](GUIDE_METRIQUES_VALIDATION.md).
+> **Usage :** Référence concise et structurée (agents IA, revues rapides, CI) alignée **100 % sur OptoBind-AI v0.6.0** ([default.yaml](inputs/configs/default.yaml), [io_helpers.py](optobind_ai/utils/io_helpers.py), [biophysics.py](optobind_ai/modules/biophysics.py), [validation.py](optobind_ai/modules/validation.py), [refinement.py](optobind_ai/modules/refinement.py), [boltz2.py](optobind_ai/modules/boltz2.py)).  
+> **Guide complet (sens biologique, formules, 73 colonnes & checklist paillasse) :** [GUIDE_METRIQUES_VALIDATION.md](GUIDE_METRIQUES_VALIDATION.md).
 
 ---
 
@@ -20,41 +20,41 @@ Fonction : `optobind_ai.modules.biophysics.smart_pre_filter_sequences()` · Sect
 
 ---
 
-## 2. Étape B — Validation Structurale 3D (Chai-1 / ESMFold)
+## 2. Étape B — Validation Structurale 3D (Chai-1 Multi-Workers)
 
-Fonction : `ValidationResult.validate()` dans [io_helpers.py](optobind_ai/utils/io_helpers.py#L124-L162) · Section YAML : `validation`
+Fonction : `ValidationResult.validate()` dans [io_helpers.py](optobind_ai/utils/io_helpers.py#L153-L200) · Section YAML : `validation`
 
-### 2.1 Filtres éliminatoires (tous requis pour `passed = True`)
+### 2.1 Les 9 filtres éliminatoires (tous requis pour `passed = True`)
 
 | Ordre | Métrique | Clé YAML | Seuil actif (`default.yaml`) | Condition de succès |
 | :-: | :--- | :--- | :---: | :--- |
-| 1 | `plddt_mean` | `plddt_threshold` | `90.0` | `plddt_mean > 90.0` |
+| 1 | `plddt_mean` | `plddt_threshold` | `90.0` *(85 en prod)* | `plddt_mean > plddt_threshold` |
 | 2 | `rmsd_angstrom` | `rmsd_threshold` | `2.0` | `rmsd < 2.0 Å` |
-| 3 | `motif_rmsd_angstrom` | `motif_rmsd_threshold` | `1.5` | `motif_rmsd < 1.5 Å` *(si fini)* |
+| 3 | `motif_rmsd_angstrom` | `motif_rmsd_threshold` | `1.5` | `motif_rmsd < 1.5 Å` *(ancré Cycle 0 via `motif_reference_pdb`)* |
 | 4 | `n_unpaired_cys` | `max_unpaired_cys` | `0` | `n_unpaired_cys == 0` |
 | 5 | `hydrophobic_sasa_pct` | `max_hydrophobic_sasa_pct` | `35.0` | `hydrophobic_sasa_pct <= 35.0%` |
 | 6 | `coil_pct` | `max_coil_pct` | `45.0` | `coil_pct <= 45.0%` |
 | 7 | `ramachandran_outliers_pct` | `max_ramachandran_outliers_pct` | `2.0` | `ramachandran_outliers_pct <= 2.0%` |
 | 8 | `hbond_density` | `min_hbond_density` | `0.15` | `hbond_density >= 0.15` *(évalué si `delta_sasa > 0`)* |
-| 9 | `n_liabilities` | `max_liabilities` | `1` | `n_liabilities <= 1` *(passer à `0` pour un filtre strict)* |
+| 9 | `n_liabilities` | `max_liabilities` | `1` | `n_liabilities <= 1` *(passer à `0` en strict)* |
 
-### 2.2 Métriques de classement et d'alerte (*soft metrics*)
+### 2.2 Métriques de classement, photophysique & anti-hallucination (73 colonnes)
 
-| Métrique | Cible recommandée | Impact dans le pipeline |
-| :--- | :---: | :--- |
-| `n_steric_clashes` (`vdw_cutoff = 0.6`) | `0` (tolérance `≤ 2`) | Malus `-5.0 pts / clash` dans `composite_score` (exemptions : disulfures `1.8–2.5 Å` et coordination 27 métaux) |
-| `plddt_pocket` (voisinage `6.0 Å` + motif) | `> 85.0` | Jusqu'à `15 pts` dans `composite_score` |
-| `iptm` / `ptm` | `> 0.70` (`> 0.80` idéal) | Jusqu'à `10 pts` dans `composite_score` |
-| `pae_inter` | `< 7.0 Å` (`< 5.0 Å` idéal) | Qualité d'orientation relative protéine–partenaire |
-| `ligand_burial_pct` / `delta_sasa` | `≥ 75–80%` / `≥ 500 Å²` | Jusqu'à `7 pts` dans `composite_score` ; critique pour fluorescence DFHBI-1T |
-| `n_metal_coord` | `4` ($T_d$) ou `6` ($O_h$) | Vérification géométrique de la sphère de coordination |
-| `solubility_score` (Protein-Sol, Top 3) | `> 0.45` | Prédiction d'expression soluble *E. coli* BL21 (non bloquant si hors-ligne) |
+| Module | Métrique | Cible « Or / Paillasse » | Rôle clé |
+| :--- | :--- | :---: | :--- |
+| **Chai-1 / Biophysique** | `n_steric_clashes`, `n_buns` | `0`, `≤ 1` (`0` ligand) | Malus `-5 pts/clash`, `-2 pts/BUNS > 2` |
+| **Chai-1 / Photophysique** | `photophysics_score`, `fluorophore_twist_deg`, `ligand_burial_pct` | `≥ 65/100`, `< 20°`, `≥ 75%` | Universel tout fluorogène TICT (`< 1 ms`) |
+| **Module 3-Refine** | `scaffold_101..103` (`unlock_weak_pocket: true`) | `PASS`, `mRMSD < 1.5 Å` | Ferme la poche & élimine BUNS/clashes sans dérive cristalline |
+| **Module 3bis + Switch** | `allosteric_switch_score`, `delta_photophysics_on_off`, `selectivity_margin` | `≥ 35/100`, `≥ +20`, `> +0.15` | Contraste ON/OFF Holo vs Apo + rejet compétiteur (`Mg²⁺`) ; déclenche `scaffold_201+` si `< 35` |
+| **Module 3ter Boltz-2** | `boltz2_chai_rmsd`, **`boltz2_ligand_shift_a`**, **`boltz2_metal_shift_a`** | `< 1.5 Å`, **`< 2.0 Å`**, **`< 1.5 Å`** | **Filtre anti-hallucination orthogonal** (malus si `LigΔ > 4 Å` ou `MetΔ > 3 Å`) |
+| **Module 3ter Affinité** | `boltz2_delta_g_kcal`, `boltz2_kd_um`, `boltz2_bind_prob` | `≤ -8.2 kcal/mol`, `< 1 µM`, `> 0.70` | Puissance thermodynamique quantitative |
+| **Protein-Sol (Top 3)** | `solubility_score` | `> 0.45` *(idéal `> 0.60`)* | Exprimabilité soluble *E. coli* BL21 |
 
 ---
 
-## 3. Workflow décisionnel rapide pour l'agent
+## 3. Workflow décisionnel rapide
 
-1. **Vérifier le pré-filtre :** ignorer les lignes `passed == "False (Pre-Filter)"` (ou diagnostiquer un excès de rejets si `n_validated == 0`).
-2. **Contrôler les 9 critères durs :** prioriser les variants `passed == "True"`.
-3. **Classer les survivants :** trier par `composite_score` décroissant (0–100), puis vérifier `n_steric_clashes == 0`, `iptm >= 0.70`, `pae_inter < 5.0 Å`, `ligand_burial_pct >= 75%` (en mode biosenseur), `n_metal_coord` conforme à la géométrie attendue, et `solubility_score > 0.45`.
-4. **Avant synthèse ADN (Twist / IDT) :** générer la séquence ADN via `POST /api/dna/optimize` (`restriction_sites_free == true`) et planifier la validation Apo vs Holo + contre-sélection sélectivité (voir [ETAT_DU_PROJET.md §4](ETAT_DU_PROJET.md#4-feuille-de-route-technique-priorisée-roadmap)).
+1. **Filtrer :** conserver `passed == "True"` (ignorer `False (Pre-Filter)`).
+2. **Contrôler l'orthogonalité Boltz-2 (obligatoire) :** rejeter tout candidat avec `boltz2_ligand_shift_a > 4.0 Å` ou `boltz2_metal_shift_a > 3.0 Å` même si `pLDDT > 90`.
+3. **Vérifier la fonction biosenseur :** `photophysics_score >= 65`, `delta_photophysics_on_off >= +20` (ou `allosteric_switch_score >= 35`), `selectivity_margin > +0.15`, `boltz2_kd_um < 1.0 µM`, `solubility_score > 0.45`.
+4. **Export ADN :** `POST /api/dna/optimize` (`restriction_sites_free == true`) pour commander un panel de **5 à 12 designs** validés.
