@@ -366,6 +366,50 @@ def build_boltzgen_yaml(
     return output_yaml, protocol
 
 
+def _resolve_safe_boltzgen_cache(cfg: dict[str, Any], logger: logging.Logger) -> str | None:
+    """
+    Résout un répertoire de cache **POSIX fiable** pour BoltzGen / HuggingFace Hub.
+
+    Google Drive FUSE (`/content/drive/...`) ne supporte pas les liens symboliques POSIX
+    utilisés par `huggingface_hub` (`snapshots/.../mols.zip -> ../../blobs/...`), ce qui
+    corrompt `mols.zip` (`zipfile.BadZipFile`) d'une session Colab à l'autre.
+    Sur Colab, force donc un cache SSD local POSIX (`/content/boltzgen_cache`) et purge
+    automatiquement tout fichier `.zip` corrompu avant le lancement.
+    """
+    import zipfile
+
+    raw_cache = str(cfg.get("boltzgen_cache") or os.environ.get("BOLTZGEN_CACHE") or "").strip()
+    is_colab = Path("/content").is_dir()
+
+    if raw_cache and "/content/drive" in raw_cache.replace("\\", "/"):
+        logger.info(
+            "  ▸ [BOLTZGEN CACHE] Google Drive FUSE incompatible avec les symlinks HF Hub → bascule SSD POSIX /content/boltzgen_cache"
+        )
+        raw_cache = "/content/boltzgen_cache"
+    elif not raw_cache and is_colab:
+        raw_cache = "/content/boltzgen_cache"
+
+    if not raw_cache:
+        return None
+
+    cache_path = Path(raw_cache)
+    cache_path.mkdir(parents=True, exist_ok=True)
+
+    # Auto-réparation : supprimer tout .zip corrompu (ex. mols.zip tronqué ou symlink cassé)
+    try:
+        for z_file in list(cache_path.rglob("*.zip")):
+            try:
+                if (z_file.is_symlink() and not z_file.exists()) or (z_file.is_file() and not zipfile.is_zipfile(z_file)):
+                    logger.warning("  ⚠ [BOLTZGEN CACHE] Archive corrompue détectée et purgée : %s", z_file.name)
+                    z_file.unlink(missing_ok=True)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    return str(cache_path)
+
+
 def run_boltzgen(
     target_pdb: Path,
     ligand_file: Path,
@@ -413,12 +457,7 @@ def run_boltzgen(
         "--steps", *steps,
     ]
 
-    cache_dir = cfg.get("boltzgen_cache") or os.environ.get("BOLTZGEN_CACHE")
-    if not cache_dir:
-        drive_cache = Path("/content/drive/MyDrive/optobind_weights_cache/boltzgen")
-        if drive_cache.parent.exists():
-            drive_cache.mkdir(parents=True, exist_ok=True)
-            cache_dir = str(drive_cache)
+    cache_dir = _resolve_safe_boltzgen_cache(cfg, logger)
     if cache_dir:
         cmd += ["--cache", str(cache_dir)]
 
@@ -430,8 +469,8 @@ def run_boltzgen(
     env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     env.setdefault("OMP_NUM_THREADS", str(max(1, min(8, os.cpu_count() or 4))))
     if cache_dir:
-        env.setdefault("BOLTZGEN_CACHE", str(cache_dir))
-        env.setdefault("HF_HOME", str(cache_dir))
+        env["BOLTZGEN_CACHE"] = str(cache_dir)
+        env["HF_HOME"] = str(cache_dir)
 
     logger.info("  ⚡ [BOLTZGEN] Lancement diffusion tout-atome | protocol=%s | steps=%s", protocol, ",".join(steps))
     logger.debug("  [BOLTZGEN CMD] %s", " ".join(cmd))

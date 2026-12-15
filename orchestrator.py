@@ -209,7 +209,7 @@ def main() -> int:
     # MODULE 1 — Génération du squelette (RFdiffusion All-Atom)
     # ══════════════════════════════════════════════════════════════════════════
     logger.info("")
-    logger.info("┌─ MODULE 1 : Scaffolding (RFdiffusion All-Atom) ─────────────")
+    logger.info("┌─ MODULE 1 : Génération 3D (BoltzGen / RFdiffusion / BindCraft) ─")
     t0 = time.time()
     scaffolds = run_rfdiffusion(
         target_pdb   = target_path,
