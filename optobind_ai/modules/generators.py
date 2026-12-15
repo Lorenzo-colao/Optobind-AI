@@ -1167,6 +1167,28 @@ def run_boltzgen(
     steps = cfg.get("boltzgen_steps") or ["design", "inverse_folding"]
     if isinstance(steps, str):
         steps = [s.strip() for s in steps.split() if s.strip()]
+    else:
+        steps = list(steps)
+
+    # Quand un ligand personnalisé (smiles:) est verrouillé en 3D dans file: (LIG1/LIG2),
+    # Step 1 (design) diffuse parfaitement le complexe tout-atome, mais Step 2 (BoltzIF
+    # FromGeneratedDataModule) cherche LIG1 dans mols.zip et échoue. On saute inverse_folding
+    # interne car notre Module 2 (LigandMPNN avec omit_aa="C" + fix_motif) prend le relais !
+    try:
+        parsed_spec = yaml.safe_load(spec_yaml.read_text(encoding="utf-8")) or {}
+        has_file_smiles_lig = any(
+            isinstance(ent.get("file", {}).get("include"), list)
+            and any("smiles" in (c.get("chain") or {}) for c in ent["file"]["include"])
+            for ent in parsed_spec.get("entities", [])
+            if isinstance(ent, dict)
+        )
+    except Exception:
+        has_file_smiles_lig = False
+    if has_file_smiles_lig and "inverse_folding" in steps:
+        steps = [s for s in steps if s != "inverse_folding"] or ["design"]
+        logger.info(
+            "  ▸ [BOLTZGEN 3D LOCK] Ligand personnalisé verrouillé dans file: → étape 'design' seule (LigandMPNN dédié en Module 2)."
+        )
 
     cmd = [
         bg_bin, "run", str(spec_yaml.resolve()),
@@ -1214,10 +1236,6 @@ def run_boltzgen(
         proc.stdout.close()
 
     ret = proc.wait()
-    if ret != 0:
-        tail = "".join(out_lines[-30:])
-        logger.error("[BoltzGen] Échec (code=%d) :\n%s", ret, textwrap.indent(tail, "    "))
-        raise RuntimeError(f"BoltzGen a échoué (code={ret}).")
 
     # Collecte déterministe des structures générées (priorité aux structures finalisées / inverse-folded)
     struct_files: list[Path] = []
@@ -1234,8 +1252,23 @@ def run_boltzgen(
             if "_target.cif" not in p.name and "_motif3d." not in p.name
         )
 
+    if ret != 0:
+        if struct_files:
+            logger.warning(
+                "  ⚠ [BoltzGen] Code retour %d sur une étape secondaire, mais %d structure(s) diffusée(s) valide(s) récupérée(s) → poursuite avec LigandMPNN !",
+                ret,
+                len(struct_files),
+            )
+        else:
+            tail = "".join(out_lines[-30:])
+            logger.error("[BoltzGen] Échec (code=%d) :\n%s", ret, textwrap.indent(tail, "    "))
+            raise RuntimeError(f"BoltzGen a échoué (code={ret}).")
+
     selected_files = struct_files[:n_variants]
-    has_designed = "inverse_folding" in steps
+    has_designed = any(
+        ("inverse_folded" in str(p) or "final_ranked_designs" in str(p))
+        for p in selected_files
+    )
 
     def _convert_single(item: tuple[int, Path]) -> Scaffold:
         idx, src = item
