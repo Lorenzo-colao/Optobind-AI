@@ -739,23 +739,17 @@ def _prepare_scaffold_for_ligandmpnn(
             if rn not in scaf_het_resnames and not scaf_has_organic:
                 missing_resnames.append(rn)
     need_all_hetatm = not scaffold_has_any_hetatm
-    need_kabsch_transfer = bool(missing_resnames) and scaffold_has_any_hetatm
+    need_kabsch_transfer = bool(missing_resnames) and (scaffold_has_any_hetatm or need_all_hetatm)
 
     if not need_all_hetatm and not need_kabsch_transfer:
         return scaffold_pdb
 
+    # Toujours projeter les HETATM manquants par superposition Kabsch SVD sur les Cα du motif
+    # (y compris quand le scaffold n'a aucun HETATM, afin de ne JAMAIS copier des coordonnées
+    # brutes non-alignées qui clasheraient avec le squelette diffusé par BoltzGen/RFdiffusion).
+    transfer_resnames = list(tgt_het_lines_by_res.keys()) if need_all_hetatm else missing_resnames
     extra_lines: list[str] = []
-    if need_all_hetatm:
-        try:
-            with open(tgt_path, "r", encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    if line.startswith(("HETATM", "LINK", "CONECT")):
-                        extra_lines.append(line)
-        except Exception as exc:
-            logger.debug("  [LIGANDMPNN] Impossible d'extraire les HETATM de %s : %s", tgt_path, exc)
-            return scaffold_pdb
-    elif need_kabsch_transfer:
-        # Aligner tout HETATM manquant (métaux ET/OU fluorophore FLR en mode Biosenseur) via Kabsch SVD
+    if transfer_resnames:
         try:
             import numpy as _np
             tgt_ca = _extract_ca_coords_by_pos(tgt_path)
@@ -786,7 +780,7 @@ def _prepare_scaffold_for_ligandmpnn(
                 R = Vt.T @ _np.diag([1.0, 1.0, d]) @ U.T
 
                 serial = max_serial
-                for rn in missing_resnames:
+                for rn in transfer_resnames:
                     for hline in tgt_het_lines_by_res[rn]:
                         try:
                             hx = float(hline[30:38])
@@ -806,9 +800,15 @@ def _prepare_scaffold_for_ligandmpnn(
                         extra_lines.append(rebuilt)
                 logger.info(
                     "  ✓ [LIGANDMPNN] Entité(s) HETATM manquante(s) (%s) projetée(s) dans %s via Kabsch SVD",
-                    ", ".join(missing_resnames),
+                    ", ".join(transfer_resnames),
                     scaffold.name,
                 )
+            elif need_all_hetatm:
+                # Repli ultime uniquement si < 3 Cα alignables (ex. motif 1–2 résidus)
+                with open(tgt_path, "r", encoding="utf-8", errors="ignore") as f:
+                    for line in f:
+                        if line.startswith(("HETATM", "LINK", "CONECT")):
+                            extra_lines.append(line)
         except Exception as exc:
             logger.debug("  [LIGANDMPNN] Alignement Kabsch HETATM ignoré : %s", exc)
 

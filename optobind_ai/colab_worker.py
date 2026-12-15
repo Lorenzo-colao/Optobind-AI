@@ -49,6 +49,10 @@ class JobRecord:
         with self.lock:
             self.logs.append(clean)
             self._update_stage_from_line(clean)
+        try:
+            print(clean, flush=True)
+        except Exception:
+            pass
 
     def _update_stage_from_line(self, line: str) -> None:
         if "MODULE 1" in line or "Scaffolding" in line:

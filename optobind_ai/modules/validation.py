@@ -43,6 +43,7 @@ from optobind_ai.modules.biophysics import (
     detect_target_metals,
     ensure_atom_and_residue_sasa,
     ensure_metal_coordination_conect,
+    measure_target_reporter_distance,
 )
 from optobind_ai.utils.io_helpers import DesignedSequence, ValidationResult
 
@@ -169,6 +170,7 @@ def _score_and_build_validation_result(
     target_pdb    : Path,
     cfg           : dict[str, Any],
     logger        : logging.Logger,
+    ligand_file   : Path | None = None,
 ) -> ValidationResult:
     """Calcule l'ensemble des métriques biophysiques en passe unique et construit ValidationResult."""
     plddt_mean = sum(plddt_scores) / len(plddt_scores) if plddt_scores else 0.0
@@ -235,9 +237,24 @@ def _score_and_build_validation_result(
     pae_mean, pae_inter = _parse_chai_pae(out_dir, len(seq.sequence), logger)
     struct = _load_structure(predicted_pdb)
     sasa, delta_sasa, hydro_pct, lig_burial = _compute_sasa_and_burial(predicted_pdb, logger, structure=struct)
+    expected_fluo_heavy: int | None = None
+    if ligand_file is not None and Path(ligand_file).is_file():
+        try:
+            from rdkit import Chem
+            _sup = Chem.SDMolSupplier(str(ligand_file), removeHs=False)
+            if len(_sup) > 0 and _sup[0] is not None:
+                expected_fluo_heavy = int(Chem.RemoveHs(_sup[0]).GetNumAtoms())
+        except Exception:
+            expected_fluo_heavy = None
+
     cys_info = analyze_cysteines(predicted_pdb, logger=logger, structure=struct)
     buns_info = analyze_buns(predicted_pdb, structure=struct, logger=logger)
-    photo_info = analyze_fluorophore_photophysics(predicted_pdb, structure=struct, logger=logger)
+    photo_info = analyze_fluorophore_photophysics(
+        predicted_pdb, structure=struct, expected_heavy_atoms=expected_fluo_heavy, logger=logger
+    )
+    tgt_rep_dist = measure_target_reporter_distance(
+        predicted_pdb, structure=struct, expected_reporter_heavy=expected_fluo_heavy
+    )
     inter_info = analyze_interface_interactions(predicted_pdb, logger=logger, structure=struct)
     metal_info = analyze_metal_coordination(predicted_pdb, logger=logger)
     ss_info = analyze_secondary_structure_and_ramachandran(predicted_pdb, logger=logger, structure=struct)
@@ -265,6 +282,7 @@ def _score_and_build_validation_result(
         ligand_burial_pct         = lig_burial,
         n_metal_coord             = metal_info["coordination_number"],
         metal_coord_details       = metal_info["coordination_details"],
+        target_reporter_dist_a    = tgt_rep_dist,
         n_unpaired_cys            = cys_info["n_unpaired"],
         unpaired_details          = cys_info["details"],
         helix_pct                 = ss_info["helix_pct"],
@@ -2299,11 +2317,13 @@ def run_differential_allostery_validation(
     if not allo_cfg.get("enabled", True) or not validation_results:
         return validation_results
 
+
     top_k = max(1, int(allo_cfg.get("top_k", 3)))
     check_apo = bool(allo_cfg.get("check_apo", True))
     check_comp = bool(allo_cfg.get("check_competitor", True))
     if not check_apo and not check_comp:
         return validation_results
+
 
     comp_spec = resolve_competitor_spec(allo_cfg.get("competitor", "auto"), target_pdb, logger) if check_comp else None
 
@@ -2367,10 +2387,12 @@ def run_differential_allostery_validation(
             )
         return validation_results
 
+
     af_cfg = cfg.get("alphafold", {})
     if af_cfg.get("backend", "chai-1") != "chai-1":
         logger.info("  [ALLOSTERY] Validation différentielle GPU réservée au backend chai-1 — ignorée.")
         return validation_results
+
 
     # ── Préparation des tâches batch Chai-1 (Apo + Compétiteur en 1 seule session VRAM) ──
     fasta_dir = output_dir / "_chai_fastas"
@@ -2412,6 +2434,7 @@ def run_differential_allostery_validation(
 
     if not tasks:
         return validation_results
+
 
     import json as _json
     import queue as _queue
@@ -2617,3 +2640,63 @@ for i, t in enumerate(task_list, 1):
         )
 
     return validation_results
+
+
+def apply_post_validation_biosensor_gate(
+    validation_results: list[ValidationResult],
+    target_pdb: Path | None,
+    cfg: dict[str, Any],
+    logger: logging.Logger,
+) -> int:
+    """
+    Garde-fou final anti-illusion exécuté APRÈS les Modules 3bis (Apo/Off-Target)
+    et 3ter (Boltz-2 ΔG/Kd & décalages orthogonaux) afin qu'aucun faux positif
+    ne conserve le badge ``PASS`` :
+      1. Cible métallique : ``n_metal_coord >= min(2, expected_metal_bonds)``
+      2. Consensus orthogonal Boltz-2 : ``MetΔ <= 3.0 Å``, ``LigΔ <= 4.0 Å``, ``P(bind) >= 0.45``
+      3. Couplage allostérique 3D : ``target_reporter_dist_a <= 10.5 Å`` (pas de boucle pendante)
+
+    Returns
+    -------
+    int
+        Nombre de candidats rétrogradés de ``PASS`` → ``FAIL``.
+    """
+    val_cfg = cfg.get("validation", {}) or {}
+    if not bool(val_cfg.get("biosensor_integrity_gate", True)):
+        return 0
+
+    has_metal_target = bool(target_pdb and Path(target_pdb).is_file() and detect_target_metals(Path(target_pdb)))
+    min_metal_bonds = int(val_cfg.get("min_metal_coord", 2))
+    max_b2_met_shift = float(val_cfg.get("max_boltz2_metal_shift_a", 3.0))
+    max_b2_lig_shift = float(val_cfg.get("max_boltz2_ligand_shift_a", 4.0))
+    min_b2_bind_prob = float(val_cfg.get("min_boltz2_bind_prob", 0.45))
+    max_tgt_rep_dist = float(val_cfg.get("max_target_reporter_dist_a", 10.5))
+
+    demoted = 0
+    for res in validation_results:
+        reasons: list[str] = []
+        if has_metal_target and res.n_metal_coord < min_metal_bonds:
+            reasons.append(f"Metal={res.n_metal_coord} (< {min_metal_bonds} liaisons)")
+        if res.boltz2_metal_shift_a is not None and res.boltz2_metal_shift_a > max_b2_met_shift:
+            reasons.append(f"Boltz2 MetΔ={res.boltz2_metal_shift_a:.2f}Å (>{max_b2_met_shift:.1f}Å)")
+        if res.boltz2_ligand_shift_a is not None and res.boltz2_ligand_shift_a > max_b2_lig_shift:
+            reasons.append(f"Boltz2 LigΔ={res.boltz2_ligand_shift_a:.2f}Å (>{max_b2_lig_shift:.1f}Å)")
+        if res.boltz2_bind_prob is not None and res.boltz2_bind_prob < min_b2_bind_prob:
+            reasons.append(f"Boltz2 P(bind)={res.boltz2_bind_prob:.2f} (<{min_b2_bind_prob:.2f})")
+        if res.target_reporter_dist_a is not None and res.target_reporter_dist_a > max_tgt_rep_dist:
+            reasons.append(f"Met-Lig={res.target_reporter_dist_a:.1f}Å (>{max_tgt_rep_dist:.1f}Å)")
+
+        if reasons:
+            res.metadata["biosensor_gate_reasons"] = "; ".join(reasons)
+            if res.passed:
+                res.passed = False
+                demoted += 1
+                logger.warning(
+                    "  🛡️ [GATE ANTI-ILLUSION] %s rétrogradé PASS → FAIL : %s",
+                    res.sequence.name,
+                    "; ".join(reasons),
+                )
+        else:
+            res.metadata["biosensor_gate_reasons"] = "OK"
+    return demoted
+

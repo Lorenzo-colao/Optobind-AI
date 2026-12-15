@@ -328,6 +328,9 @@ def smart_pre_filter_sequences(
             _log.debug("[PRE-FILTER] Erreur lecture cystéines cible : %s", exc)
 
     survivors: list[Any] = []
+    # Filet de sécurité : séquences propres en Cys/pI/MPNN mais à (max_liab + 1) liability
+    # (rescapées Top-1 uniquement pour les scaffolds ayant 0 survivant strict, corrigeables en Auto-Refine)
+    soft_liab_candidates: dict[str, list[tuple[Any, str]]] = {}
     rejected: list[tuple[Any, str]] = []
     stats = {
         "liabilities": 0,
@@ -385,10 +388,16 @@ def smart_pre_filter_sequences(
         # 1. Pièges chimiques de séquence (avec exemption sur le motif cristallin verrouillé)
         exempt_pos = _get_motif_exempt_positions(seq)
         liab_info = analyze_sequence_liabilities(raw_seq, exempt_positions=exempt_pos)
+        is_soft_liab = False
+        soft_liab_reason = ""
         if liab_info["n_liabilities"] > max_liab:
-            rejected.append((seq, f"Liabilities: {liab_info['details']}"))
-            stats["liabilities"] += 1
-            continue
+            if liab_info["n_liabilities"] <= max_liab + 1 and top_k > 0:
+                is_soft_liab = True
+                soft_liab_reason = f"Liabilities: {liab_info['details']}"
+            else:
+                rejected.append((seq, f"Liabilities: {liab_info['details']}"))
+                stats["liabilities"] += 1
+                continue
 
         # 2. Règle universelle et adaptative des cystéines
         if filter_cys:
@@ -433,7 +442,38 @@ def smart_pre_filter_sequences(
             stats["mpnn_score"] += 1
             continue
 
+        if is_soft_liab:
+            scaf_id = getattr(getattr(seq, "scaffold", None), "name", "scaffold")
+            soft_liab_candidates.setdefault(scaf_id, []).append((seq, soft_liab_reason))
+            continue
+
         survivors.append(seq)
+
+    # 4bis. Filet de sécurité par scaffold : si un squelette n'a 0 survivant strict
+    # à cause d'une seule liability de surface (corrigeable par Auto-Refine), repêcher son Top-1
+    surviving_scaffolds = {
+        getattr(getattr(s, "scaffold", None), "name", "scaffold") for s in survivors
+    }
+    rescued_count = 0
+    for scaf_id, soft_list in soft_liab_candidates.items():
+        if scaf_id not in surviving_scaffolds and soft_list:
+            soft_list.sort(key=lambda pair: _effective_nll_score(pair[0]))
+            best_seq, _ = soft_list[0]
+            survivors.append(best_seq)
+            rescued_count += 1
+            for drop_seq, drop_reason in soft_list[1:]:
+                rejected.append((drop_seq, drop_reason))
+                stats["liabilities"] += 1
+        else:
+            for drop_seq, drop_reason in soft_list:
+                rejected.append((drop_seq, drop_reason))
+                stats["liabilities"] += 1
+    if rescued_count > 0:
+        _log.info(
+            "  🛟 [PRE-FILTER] Filet de sécurité : %d squelette(s) sans séquence à 0-liability repêché(s) (Top-1 à %d liability, corrigeable par Auto-Refine)",
+            rescued_count,
+            max_liab + 1,
+        )
 
     # 5. Quota Top-K par squelette (pour garantir la diversité)
     final_qualified: list[Any] = []
@@ -1556,6 +1596,7 @@ def analyze_fluorophore_photophysics(
     structure: Any = None,
     hbond_cutoff: float = 3.4,
     cage_cutoff: float = 4.5,
+    expected_heavy_atoms: int | None = None,
     logger: logging.Logger | None = None,
 ) -> dict[str, Any]:
     """
@@ -1637,8 +1678,20 @@ def analyze_fluorophore_photophysics(
         if not organic_ligands:
             return default_res
 
-        # Choisir le fluorophore prioritaire (resname FLR/HBC/HBI/LIG, sinon le plus grand chromophore organique)
-        organic_ligands.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        # Choisir le fluorophore prioritaire :
+        # En mode bi-ligand (ex. ATP 31 at. + DFHO 20 at. tous deux nommés LIG),
+        # `expected_heavy_atoms` garantit qu'on mesure bien le fluorophore et non la cible !
+        if expected_heavy_atoms is not None and expected_heavy_atoms >= 6 and len(organic_ligands) > 1:
+            organic_ligands.sort(
+                key=lambda item: (
+                    0 if abs(item[1] - expected_heavy_atoms) <= 1 else 1,
+                    abs(item[1] - expected_heavy_atoms),
+                    -item[0],
+                    -item[1],
+                )
+            )
+        else:
+            organic_ligands.sort(key=lambda item: (item[0], item[1]), reverse=True)
         _, n_heavy, flr_resname, flr_atoms = organic_ligands[0]
 
         coords = np.asarray([c for c, _ in flr_atoms], dtype=np.float64)
@@ -1887,5 +1940,64 @@ def optimize_dna_sequence(
         "protein_sequence": full_aa,
         "dna_sequence": dna,
     }
+
+
+def measure_target_reporter_distance(
+    pdb_path: Path | str | None = None,
+    structure: Any = None,
+    expected_reporter_heavy: int | None = None,
+) -> float | None:
+    """
+    Mesure la distance centroïde-à-centroïde (Å) entre le site cible (ion métallique
+    ou ligand organique cible) et le fluorophore rapporteur dans une structure 3D.
+    Permet de détecter immédiatement les boucles découplées qui pendent à > 10–13 Å.
+    """
+    st = _load_structure_if_needed(pdb_path, structure)
+    if st is None or len(st) == 0:
+        return None
+    try:
+        import numpy as np
+
+        model = st[0]
+        metal_coords: list[np.ndarray] = []
+        organic_groups: list[tuple[int, np.ndarray]] = []
+        for chain in model:
+            for res in chain:
+                resn = res.resname.strip().upper()
+                if resn in _WATER_RESNAMES or resn in _STD_AA_3:
+                    continue
+                m_pts: list[np.ndarray] = []
+                o_pts: list[np.ndarray] = []
+                for atom in res:
+                    elem = _atom_element(atom)
+                    if elem == "H":
+                        continue
+                    aname = atom.name.strip().upper()
+                    if _resolve_metal_spec(resn, aname, elem) is not None:
+                        m_pts.append(np.asarray(atom.coord, dtype=np.float64))
+                    else:
+                        o_pts.append(np.asarray(atom.coord, dtype=np.float64))
+                metal_coords.extend(m_pts)
+                if len(o_pts) >= 6:
+                    organic_groups.append((len(o_pts), np.mean(np.vstack(o_pts), axis=0)))
+
+        if not organic_groups:
+            return None
+
+        # Identifier le fluorophore (proche de expected_reporter_heavy si bi-ligand)
+        if expected_reporter_heavy is not None and len(organic_groups) > 1:
+            organic_groups.sort(key=lambda x: abs(x[0] - expected_reporter_heavy))
+        reporter_center = organic_groups[0][1]
+
+        if metal_coords:
+            target_center = np.mean(np.vstack(metal_coords), axis=0)
+            return round(float(np.linalg.norm(reporter_center - target_center)), 2)
+        if len(organic_groups) >= 2:
+            target_center = organic_groups[1][1]
+            return round(float(np.linalg.norm(reporter_center - target_center)), 2)
+        return None
+    except Exception:
+        return None
+
 
 

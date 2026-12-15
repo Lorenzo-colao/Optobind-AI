@@ -520,14 +520,18 @@ def _write_boltzgen_locked_cif(
     model = gemmi.Model("1")
     next_entity_id = 1
 
-    # 1. Chaîne protéique A (motif ou cible)
+    # 1. Préparer la chaîne protéique A (ajoutée EN DERNIER dans le modèle mmCIF !)
+    # IMPORTANT : placer M/T/L AVANT A garantit que lorsque BoltzGen fusionne `C_TER`
+    # sur `A` (`fuse: A`), `A` est la DERNIÈRE chaîne (`boundary == old_count`) : les
+    # masques `design_mask` / `structure_groups` de M/T/L ne sont jamais décalés ni écrasés !
     auth_to_label_seq: dict[int, int] = {}
     prot_all_coords: list[np.ndarray] = []
     hotspot_coords: list[np.ndarray] = []
     hotspot_set = set(hotspots or [])
+    ch_a = None
+    full_seq_a: list[str] = []
     if prot_res:
         ch_a = gemmi.Chain("A")
-        full_seq: list[str] = []
         for l_idx, r in enumerate(prot_res, start=1):
             auth_to_label_seq[r["auth_seq"]] = l_idx
             res = gemmi.Residue()
@@ -536,7 +540,7 @@ def _write_boltzgen_locked_cif(
             res.subchain = "A"
             res.label_seq = l_idx
             res.entity_type = gemmi.EntityType.Polymer
-            full_seq.append(r["res_name"])
+            full_seq_a.append(r["res_name"])
             for a in r["atoms"]:
                 ga = gemmi.Atom()
                 ga.name = a["atom_name"]
@@ -549,14 +553,6 @@ def _write_boltzgen_locked_cif(
                 if r["auth_seq"] in hotspot_set and a["atom_name"] == "CA":
                     hotspot_coords.append(a["coord"])
             ch_a.add_residue(res)
-        model.add_chain(ch_a)
-        ent_a = gemmi.Entity(str(next_entity_id))
-        next_entity_id += 1
-        ent_a.entity_type = gemmi.EntityType.Polymer
-        ent_a.polymer_type = gemmi.PolymerType.PeptideL
-        ent_a.subchains = ["A"]
-        ent_a.full_sequence = full_seq
-        st.entities.append(ent_a)
 
     # 2. Chaînes métalliques M, N, ...
     metal_chain_ids: list[str] = []
@@ -740,6 +736,17 @@ def _write_boltzgen_locked_cif(
                 )
         except Exception as exc:
             _log.warning("  ⚠ [BOLTZGEN 3D] Verrouillage 3D du fluorophore impossible (%s) → repli SMILES libre.", exc)
+
+    # 5. Ajouter la chaîne protéique A EN DERNIER (invariance stricte face à `fuse: A`)
+    if ch_a is not None:
+        model.add_chain(ch_a)
+        ent_a = gemmi.Entity(str(next_entity_id))
+        next_entity_id += 1
+        ent_a.entity_type = gemmi.EntityType.Polymer
+        ent_a.polymer_type = gemmi.PolymerType.PeptideL
+        ent_a.subchains = ["A"]
+        ent_a.full_sequence = full_seq_a
+        st.entities.append(ent_a)
 
     st.add_model(model)
     out_cif.parent.mkdir(parents=True, exist_ok=True)
@@ -961,7 +968,7 @@ def build_boltzgen_yaml(
                 insertions, c_ter_seq = _parse_contigs_for_boltzgen_3d(
                     embedded_contigs, len(aa_map), backbone_len
                 )
-                inc_list = [{"chain": {"id": "A"}}]
+                inc_list = []
                 bind_list = []
                 for m_ch in locked["metal_chains"]:
                     inc_list.append({"chain": {"id": m_ch}})
@@ -971,6 +978,8 @@ def build_boltzgen_yaml(
                 if locked["reporter_chain"] and rep_smi:
                     inc_list.append({"chain": {"id": locked["reporter_chain"], "smiles": rep_smi}})
                     bind_list.append({"chain": {"id": locked["reporter_chain"], "binding": "all"}})
+                # Chaîne A EN DERNIER pour que `fuse: A` ajoute C_TER en fin de tenseur sans décaler M/T/L
+                inc_list.append({"chain": {"id": "A"}})
 
                 file_block: dict[str, Any] = {
                     "path": locked["cif_path"].name,
@@ -1032,7 +1041,7 @@ def build_boltzgen_yaml(
                 insertions, c_ter_seq = _parse_contigs_for_boltzgen_3d(
                     embedded_contigs, len(aa_map), backbone_len
                 )
-                inc_list = [{"chain": {"id": "A"}}]
+                inc_list = []
                 bind_list = []
                 for m_ch in locked["metal_chains"]:
                     inc_list.append({"chain": {"id": m_ch}})
@@ -1040,6 +1049,8 @@ def build_boltzgen_yaml(
                 if locked["reporter_chain"] and rep_smi:
                     inc_list.append({"chain": {"id": locked["reporter_chain"], "smiles": rep_smi}})
                     bind_list.append({"chain": {"id": locked["reporter_chain"], "binding": "all"}})
+                # Chaîne A EN DERNIER pour que `fuse: A` ajoute C_TER en fin de tenseur sans décaler M/L
+                inc_list.append({"chain": {"id": "A"}})
 
                 file_block = {
                     "path": locked["cif_path"].name,
@@ -1444,6 +1455,14 @@ def run_boltzgen(
 
         ensure_metal_coordination_conect(dst_pdb, target_pdb=target_pdb)
         n_res = count_pdb_residues(dst_pdb)
+        n_het = sum(1 for ln in dst_pdb.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.startswith("HETATM"))
+        if n_het == 0 and (detect_target_metals(target_pdb) or (ligand_file and ligand_file.is_file())):
+            logger.warning(
+                "  ⚠ [BOLTZGEN] %s converti sans HETATM (0 atome métal/ligand) → Kabsch SVD prendra le relais en Module 2.",
+                dst_pdb.name,
+            )
+        else:
+            logger.info("  ✓ [BOLTZGEN] %s prêt (%d AA, %d atomes HETATM conservés)", dst_pdb.name, n_res, n_het)
         return Scaffold(
             index=idx,
             pdb_path=dst_pdb,

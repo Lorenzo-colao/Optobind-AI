@@ -362,6 +362,18 @@ def main() -> int:
             )
             logger.info("└─ Validation Boltz-2 terminée en %.1fs.", time.time() - t_b2)
 
+        # ── Garde-fou final anti-illusion (Métal + Boltz-2 LigΔ/MetΔ/P(bind) + Couplage 3D) ──
+        if validation_results and not args.dry_run:
+            from optobind_ai.modules.validation import apply_post_validation_biosensor_gate
+            n_demoted = apply_post_validation_biosensor_gate(
+                validation_results=validation_results,
+                target_pdb=target_path,
+                cfg=cfg,
+                logger=logger,
+            )
+            if n_demoted > 0:
+                logger.info("  🛡️ [GATE ANTI-ILLUSION] %d faux positif(s) rétrogradé(s) PASS → FAIL.", n_demoted)
+
         # ── Annotation de solubilité (API Protein-Sol sur le Top 3) ───────────
         if validation_results:
             from optobind_ai.modules.biophysics import annotate_top_candidates_solubility

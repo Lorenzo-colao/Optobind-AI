@@ -92,6 +92,7 @@ class ValidationResult:
     ligand_burial_pct        : float = 0.0          # % d'enfouissement du ligand dans la poche (0-100%)
     n_metal_coord            : int   = 0            # Nombre de liaisons de coordination métal-protéine
     metal_coord_details      : str   = ""           # Détail des liaisons métal (ex: CYS14:SG(2.25Å))
+    target_reporter_dist_a   : float | None = None  # Distance centroïde cible (métal/ligand) ↔ fluorophore (Å, idéal 5–9 Å)
     n_liabilities            : int   = 0            # Nombre de motifs de vulnérabilité de séquence (NG, DG, DP...)
     liabilities_details      : str   = ""           # Détail des vulnérabilités de séquence
     n_buns                   : int   = 0            # Atomes polaires enfouis non satisfaits (Buried Unsatisfied Polars)

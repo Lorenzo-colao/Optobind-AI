@@ -1304,7 +1304,7 @@ class TestPdbBuilderAndOptimizations:
         rep_csv = build_report([scaf], [seq], [vr], tmp_path / "report.csv", "r1", DEFAULT_CONFIG, logger)
         with rep_csv.open("r", encoding="utf-8-sig") as fh:
             reader = csv.DictReader(fh)
-            assert len(reader.fieldnames or []) == 73
+            assert len(reader.fieldnames or []) == 74
             rows = list(reader)
         assert rows[0]["boltz2_delta_g_kcal"] != "N/A"
         assert rows[0]["boltz2_consensus_score"] != "N/A"
@@ -1656,6 +1656,37 @@ class TestPdbBuilderAndOptimizations:
         s_strong = compute_boltz2_consensus_score(chai_rmsd=0.6, boltz2_plddt=94.0, boltz2_iptm=0.92, bind_prob=0.85, delta_g_kcal=-9.0, ligand_shift_a=1.0, metal_shift_a=0.8)
         s_weak = compute_boltz2_consensus_score(chai_rmsd=0.6, boltz2_plddt=94.0, boltz2_iptm=0.92, bind_prob=0.25, delta_g_kcal=-6.9, ligand_shift_a=1.0, metal_shift_a=0.8)
         assert s_weak < s_strong - 15.0
+
+        # 5. Vérifier que M/L sont AVANT A dans motif3d.cif & include: (invariance `fuse: A`)
+        inc_order = [c["chain"]["id"] for c in fblk["include"]]
+        assert inc_order[-1] == "A" and inc_order.index("M") < inc_order.index("A")
+        sub_order = [sc.subchain_id() for sc in st_m[0].subchains()]
+        assert sub_order[-1] == "A"
+
+        # 6. Vérifier le gate anti-illusion post-validation (rétrograde Metal=0 / MetΔ>3 / Pbind<0.45 / Met-Lig>10.5)
+        import logging
+        from optobind_ai.modules.validation import apply_post_validation_biosensor_gate
+        from optobind_ai.modules.biophysics import smart_pre_filter_sequences
+        from optobind_ai.utils.io_helpers import Scaffold, DesignedSequence, ValidationResult
+
+        sc_g = Scaffold(index=0, pdb_path=tgt_metal, run_id="g", n_residues=20)
+        sq_g = DesignedSequence(index=1, scaffold=sc_g, sequence="MKEAEKLAKELKAEIEKLAE", fasta_path=tmp_path / "g.fa", mpnn_score=0.5)
+        vr_bad = ValidationResult(
+            sequence=sq_g, pdb_path=tgt_metal, plddt_mean=95.0, rmsd=1.0, motif_rmsd=0.2,
+            n_metal_coord=0, boltz2_metal_shift_a=18.0, boltz2_bind_prob=0.33, target_reporter_dist_a=13.5, passed=True,
+        )
+        dem = apply_post_validation_biosensor_gate([vr_bad], tgt_metal, {}, logging.getLogger("t"))
+        assert dem == 1 and vr_bad.passed is False
+        assert "Metal=0" in vr_bad.metadata.get("biosensor_gate_reasons", "")
+
+        # 7. Filet de sécurité Pré-filtre : repêche Top-1 d'un scaffold à 1 liability si 0 survivant strict
+        sq_l1 = DesignedSequence(index=1, scaffold=sc_g, sequence="MKEAEKDGAELKAEIEKLAE", fasta_path=tmp_path / "l1.fa", mpnn_score=0.55)
+        sq_l1.metadata["mpnn_model"] = "ligandmpnn"
+        kept_r, _ = smart_pre_filter_sequences(
+            [sq_l1], tgt_metal,
+            {"pre_filter": {"enabled": True, "max_liabilities": 0, "filter_cysteines": False, "avoid_neutral_pi": False, "top_k_per_scaffold": 2}},
+        )
+        assert len(kept_r) == 1 and kept_r[0] is sq_l1
 
 
 

@@ -391,13 +391,13 @@ async def api_pdb_build(request: Request) -> JSONResponse:
             metal_id=body.get("metal_id") or None,
             ligand_id=body.get("ligand_id") or None,
             reporter_ligand=reporter,
-            reporter_distance=float(body.get("reporter_distance", 8.5)),
+            reporter_distance=float(body.get("reporter_distance", 6.8)),
             target_chain=body.get("target_chain") or None,
             residue_range=res_range,
             pocket_cutoff=max(2.5, min(8.0, float(body.get("pocket_cutoff", 4.5)))),
             max_anchor_residues=max(0, min(12, int(body.get("max_anchor_residues", 4)))),
-            min_length=int(body.get("min_length", 70)),
-            max_length=int(body.get("max_length", 100)),
+            min_length=int(body.get("min_length", 105)),
+            max_length=int(body.get("max_length", 130)),
             cache_dir=PROJECT_ROOT / "inputs" / "targets" / "_cache",
         )
         rel_out = f"inputs/targets/{out_path.name}"

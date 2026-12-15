@@ -1151,7 +1151,7 @@ def build_target_pdb(
     metal_id: str | None = None,
     ligand_id: str | None = None,
     reporter_ligand: str | Path | None = None,
-    reporter_distance: float = 8.5,
+    reporter_distance: float = 6.8,
     target_chain: str | None = None,
     residue_range: tuple[int, int] | None = None,
     pocket_cutoff: float = 4.5,
