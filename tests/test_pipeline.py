@@ -1833,6 +1833,62 @@ class TestPdbBuilderAndOptimizations:
         )
         assert len(sc_out2) == 2 and sc_out2[-1].index == 201
 
+    def test_score_scaffold_pocket_burial_core_vs_surface(self, tmp_path):
+        """
+        Vérifie le scoring géométrique 3D post-BoltzGen (score_scaffold_pocket_burial) :
+          - Un fluorophore enfermé dans une vraie cavité 3D (6/6 axes, r/Rg ≈ 0, contacts >= 12)
+            doit scorer nettement plus haut (>= 80/100) qu'un fluorophore posé en surface (<= 35/100).
+        """
+        import math
+        from optobind_ai.modules.generators import score_scaffold_pocket_burial
+
+        def _make_scaffold(path: Path, lig_offset: tuple[float, float, float]) -> None:
+            lines: list[str] = []
+            serial = 1
+            res_id = 1
+            # Coquille protéique sphérique (rayon 4.2 Å + couche externe 8.5 Å) centrée à l'origine
+            golden = math.pi * (3.0 - math.sqrt(5.0))
+            for radius, n_pts in ((4.2, 20), (8.5, 24)):
+                for k in range(n_pts):
+                    y = 1.0 - (k / float(n_pts - 1)) * 2.0
+                    r = math.sqrt(max(0.0, 1.0 - y * y))
+                    th = golden * k
+                    x = math.cos(th) * r * radius
+                    z = math.sin(th) * r * radius
+                    lines.append(
+                        f"ATOM  {serial:5d}  CA  ALA A{res_id:4d}    {x:8.3f}{y * radius:8.3f}{z:8.3f}  1.00 20.00           C\n"
+                    )
+                    serial += 1
+                    res_id += 1
+            # Ion métallique à 6.5 Å du centre
+            lines.append(f"HETATM{serial:5d} CA    CA M   1       6.500   0.000   0.000  1.00 20.00          CA\n")
+            serial += 1
+            # Fluorophore 5 atomes centré sur lig_offset
+            ox, oy, oz = lig_offset
+            for i in range(5):
+                lines.append(
+                    f"HETATM{serial:5d}  C{i+1:<2d} LIG L   1    {ox + (i - 2) * 0.6:8.3f}{oy:8.3f}{oz:8.3f}  1.00 20.00           C\n"
+                )
+                serial += 1
+            lines.append("END\n")
+            path.write_text("".join(lines), encoding="utf-8")
+
+        buried_pdb = tmp_path / "buried.pdb"
+        surface_pdb = tmp_path / "surface.pdb"
+        _make_scaffold(buried_pdb, (0.0, 0.0, 0.0))
+        _make_scaffold(surface_pdb, (0.0, 0.0, 12.2))
+
+        b_res = score_scaffold_pocket_burial(buried_pdb)
+        s_res = score_scaffold_pocket_burial(surface_pdb)
+
+        assert b_res["has_ligand"] is True and s_res["has_ligand"] is True
+        assert b_res["enclosure_axes"] == 6
+        assert b_res["contacts"] >= 14
+        assert b_res["pocket_burial_score"] >= 85.0
+        assert s_res["pocket_burial_score"] <= 35.0
+        assert b_res["pocket_burial_score"] > s_res["pocket_burial_score"] + 50.0
+
+
 
 
 

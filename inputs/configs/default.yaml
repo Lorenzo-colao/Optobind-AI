@@ -13,8 +13,8 @@ inputs:
 # ─────────────────────────────────────────────────────────────────────────────
 design:
   n_variants  : 2         # Nombre de variants à générer (1–50, 2 pour test CPU rapide)
-  min_length  : 105       # Longueur minimale du squelette (en AA, sweet spot biosenseur 105–130)
-  max_length  : 130       # Longueur maximale du squelette (en AA)
+  min_length  : 120       # Longueur minimale du squelette (en AA, 120–150 = cavité fermée 4 hélices)
+  max_length  : 150       # Longueur maximale du squelette (en AA)
   pH          : 7.4       # pH cible (impact sur protonation des His)
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -29,6 +29,7 @@ rfdiffusion:
   boltzgen_3d_motif : true         # Verrouillage 3D natif du motif + cible (métal / ligand / domaine)
   boltzgen_lock_fluorophore: true  # Verrouille le fluorophore en 3D avec le site cible (paroi partagée)
   boltzgen_allosteric_distance: 6.8 # Distance cible centroïde cible↔fluorophore (Å, couplage allostérique)
+  boltzgen_oversample_factor: 2.0  # Sur-échantillonne 2× en diffusion puis retient Top-N cavités les mieux enfouies (CPU 0 ms)
   model_weights     : "weights/RFDiffusionAA_paper_weights.pt"
   num_steps         : 25           # Nombre de pas de diffusion (25 pour CPU rapide, 200 sur GPU)
   noise_scale_ca    : 1.0
@@ -90,7 +91,7 @@ pre_filter:
   min_net_charge    : 0.8          # Charge nette min à pH 7.4 (|q| >= 0.8)
   avoid_neutral_pi  : true         # Évite pI neutre (7.1 - 7.7) pour éviter précipitation
   max_mpnn_score    : 1.40         # Score ProteinMPNN max toléré (séquence bien adaptée)
-  top_k_per_scaffold: 3            # Nombre max de séquences d'élite qualifiées par squelette
+  top_k_per_scaffold: 1            # 1 séquence élite par squelette en Cycle 0 (maximise la diversité 3D ; Auto-Refine affine les gagnants)
   filter_native     : true         # Exclut seq_00 (squelette non optimisé)
 
 # ─────────────────────────────────────────────────────────────────────────────

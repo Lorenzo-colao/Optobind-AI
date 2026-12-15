@@ -1115,6 +1115,153 @@ def build_boltzgen_yaml(
     return output_yaml, protocol
 
 
+def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
+    """
+    Évalue universellement en ~2 ms (CPU, pur NumPy) l'enfouissement 3D réel du
+    fluorophore / ligand organique dans un squelette diffusé (BoltzGen / RFdiffusion) :
+      - ``pocket_burial_score`` (0–100) :
+          * **Enceinte 3D** (40 pts) : fraction des 6 axes cardinaux (±X, ±Y, ±Z)
+            autour du fluorophore occupés par des atomes protéiques (≤ 8,0 Å) ;
+          * **Contacts directs** (35 pts) : résidus protéiques uniques ≤ 4,8 Å (cible ≥ 12) ;
+          * **Profondeur cœur** (25 pts) : ratio ``r / Rg`` (≤ 0,50 = plein cœur, ≥ 1,55 = surface) ;
+          * **Pénalités universelles** : -15 si distance cible↔fluorophore > 11 Å ou clash < 1,6 Å.
+      - Fonctionne de manière agnostique pour **toute cible** (ion, petite molécule,
+        protéine) et **tout fluorophore** (DFHO, DFHBI-1T, SDF/SMILES personnalisé).
+    """
+    import numpy as np
+    from optobind_ai.modules.biophysics import ALL_METAL_SYMBOLS
+
+    default: dict[str, Any] = {
+        "has_ligand": False,
+        "pocket_burial_score": 50.0,
+        "contacts": 0,
+        "enclosure_axes": 0,
+        "r_over_rg": 9.99,
+        "target_lig_dist": None,
+        "min_clearance": 9.99,
+    }
+    if not pdb_path.is_file():
+        return default
+
+    metal_elems = {m.upper() for m in ALL_METAL_SYMBOLS} | {
+        "ZN", "MG", "CA", "FE", "MN", "CU", "CO", "NI", "NA", "K", "CD",
+    }
+    water_names = {"HOH", "WAT", "DOD", "H2O"}
+
+    prot_xyz: list[list[float]] = []
+    prot_res_ids: list[tuple[str, int]] = []
+    ca_xyz: list[list[float]] = []
+    metal_xyz: list[list[float]] = []
+    org_groups: dict[tuple[str, str, int], list[list[float]]] = {}
+
+    for ln in pdb_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if not ln.startswith(("ATOM  ", "HETATM")):
+            continue
+        rec = ln[:6].strip()
+        aname = ln[12:16].strip()
+        rname = ln[17:20].strip().upper()
+        ch = ln[21:22].strip() or "A"
+        try:
+            rseq = int(ln[22:26].strip())
+            x = float(ln[30:38])
+            y = float(ln[38:46])
+            z = float(ln[46:54])
+        except ValueError:
+            continue
+        elem = (ln[76:78].strip() if len(ln) >= 78 else "").upper()
+        if not elem:
+            elem = re.sub(r"[^A-Za-z]", "", aname).upper()[:2]
+        if elem == "H":
+            continue
+
+        if rec == "ATOM":
+            prot_xyz.append([x, y, z])
+            prot_res_ids.append((ch, rseq))
+            if aname == "CA":
+                ca_xyz.append([x, y, z])
+        else:
+            if rname in water_names:
+                continue
+            if elem in metal_elems or rname in metal_elems:
+                metal_xyz.append([x, y, z])
+            else:
+                org_groups.setdefault((ch, rname, rseq), []).append([x, y, z])
+
+    if not prot_xyz or not ca_xyz or not org_groups:
+        return default
+
+    prot_arr = np.asarray(prot_xyz, dtype=np.float64)
+    ca_arr = np.asarray(ca_xyz, dtype=np.float64)
+    prot_com = np.mean(ca_arr, axis=0)
+    rg = float(np.sqrt(np.mean(np.sum((ca_arr - prot_com) ** 2, axis=1))))
+    rg = max(rg, 1.0)
+
+    # S'il y a 2 ligands organiques (mode ligand_pocket biosenseur : LIG + FLR), on score
+    # en priorité le fluorophore (FLR ou dernier groupe), et le 1er sert de cible de référence.
+    group_items = list(org_groups.items())
+    flr_idx = len(group_items) - 1
+    for i, ((_, rn, _), _) in enumerate(group_items):
+        if rn in ("FLR", "LIG2"):
+            flr_idx = i
+            break
+    lig_arr = np.asarray(group_items[flr_idx][1], dtype=np.float64)
+    lig_com = np.mean(lig_arr, axis=0)
+
+    r_over_rg = float(np.linalg.norm(lig_com - prot_com) / rg)
+    dists = np.linalg.norm(lig_arr[:, None, :] - prot_arr[None, :, :], axis=-1)
+    min_clearance = float(np.min(dists))
+
+    # Nombre de résidus protéiques uniques en contact direct (<= 4.8 Å)
+    atom_min_d = np.min(dists, axis=0)
+    contact_res = {prot_res_ids[j] for j, d in enumerate(atom_min_d) if d <= 4.8}
+    n_contacts = len(contact_res)
+
+    # Enceinte 3D : 6 demi-axes (±X, ±Y, ±Z) autour du barycentre ligand (atomes <= 8.0 Å)
+    rel = prot_arr - lig_com
+    rel_norm = np.linalg.norm(rel, axis=1)
+    near_mask = (rel_norm > 1e-6) & (rel_norm <= 8.0)
+    near_unit = rel[near_mask] / rel_norm[near_mask, None]
+    axes = np.array([
+        [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0], [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0], [0.0, 0.0, -1.0],
+    ], dtype=np.float64)
+    enclosure_axes = 0
+    if len(near_unit) > 0:
+        dots = near_unit @ axes.T  # (N_near, 6)
+        enclosure_axes = int(np.sum(np.max(dots, axis=0) >= 0.45))
+
+    # Distance cible <-> fluorophore (si métal ou 2ᵉ ligand cible présent)
+    target_lig_dist: float | None = None
+    if metal_xyz:
+        t_com = np.mean(np.asarray(metal_xyz, dtype=np.float64), axis=0)
+        target_lig_dist = float(np.linalg.norm(lig_com - t_com))
+    elif len(group_items) >= 2:
+        other_idx = 0 if flr_idx != 0 else 1
+        t_com = np.mean(np.asarray(group_items[other_idx][1], dtype=np.float64), axis=0)
+        target_lig_dist = float(np.linalg.norm(lig_com - t_com))
+
+    encl_pts = 40.0 * (enclosure_axes / 6.0)
+    contact_pts = 35.0 * min(n_contacts / 14.0, 1.0)
+    depth_pts = 25.0 * max(0.0, min(1.0, (1.55 - r_over_rg) / 1.05))
+    score = encl_pts + contact_pts + depth_pts
+
+    if min_clearance < 1.6:
+        score -= 15.0
+    if target_lig_dist is not None and target_lig_dist > 11.0:
+        score -= 15.0
+
+    return {
+        "has_ligand": True,
+        "pocket_burial_score": round(max(0.0, min(100.0, score)), 1),
+        "contacts": n_contacts,
+        "enclosure_axes": enclosure_axes,
+        "r_over_rg": round(r_over_rg, 2),
+        "target_lig_dist": round(target_lig_dist, 2) if target_lig_dist is not None else None,
+        "min_clearance": round(min_clearance, 2),
+    }
+
+
 def _resolve_safe_boltzgen_cache(cfg: dict[str, Any], logger: logging.Logger) -> str | None:
     """
     Résout un répertoire de cache **POSIX fiable** pour BoltzGen / HuggingFace Hub.
@@ -1218,12 +1365,37 @@ def run_boltzgen(
             "  ▸ [BOLTZGEN 3D LOCK] Ligand personnalisé verrouillé dans file: → étape 'design' seule (LigandMPNN dédié en Module 2)."
         )
 
+    has_organic_lig = has_file_smiles_lig
+    if not has_organic_lig:
+        try:
+            for ent in (spec_data.get("entities") or []):
+                if isinstance(ent, dict) and "ligand" in ent and isinstance(ent["ligand"], dict) and ent["ligand"].get("smiles"):
+                    has_organic_lig = True
+                    break
+        except Exception:
+            pass
+
+    oversample_factor = float(
+        rfd_cfg.get(
+            "boltzgen_oversample_factor",
+            cfg.get("generator", {}).get("boltzgen_oversample_factor", 2.0),
+        )
+    )
+    if has_organic_lig and oversample_factor > 1.0 and n_variants >= 2:
+        num_designs = min(24, max(n_variants, int(round(n_variants * oversample_factor))))
+        logger.info(
+            "  🎯 [BOLTZGEN POCKET FILTER] Sur-échantillonnage adaptatif : %d designs diffusés → sélection CPU Top-%d cavités enfouies",
+            num_designs, n_variants,
+        )
+    else:
+        num_designs = n_variants
+
     cmd = [
         bg_bin, "run", str(spec_yaml.resolve()),
         "--output", str(work_dir.resolve()),
         "--protocol", protocol,
-        "--num_designs", str(n_variants),
-        "--budget", str(n_variants),
+        "--num_designs", str(num_designs),
+        "--budget", str(num_designs),
         "--devices", "1",
         "--steps", *steps,
     ]
@@ -1292,10 +1464,10 @@ def run_boltzgen(
             logger.error("[BoltzGen] Échec (code=%d) :\n%s", ret, textwrap.indent(tail, "    "))
             raise RuntimeError(f"BoltzGen a échoué (code={ret}).")
 
-    selected_files = struct_files[:n_variants]
+    candidate_files = struct_files[:num_designs]
     has_designed = any(
         ("inverse_folded" in str(p) or "final_ranked_designs" in str(p))
-        for p in selected_files
+        for p in candidate_files
     )
 
     def _cif_to_clean_pdb(src_cif: Path, dst_pdb: Path) -> None:
@@ -1462,43 +1634,103 @@ def run_boltzgen(
         pdb_lines.append("END\n")
         dst_pdb.write_text("".join(pdb_lines), encoding="utf-8")
 
-    def _convert_single(item: tuple[int, Path]) -> Scaffold:
-        idx, src = item
-        dst_pdb = output_dir / f"{run_id}_scaffold_{idx:03d}.pdb"
-        if src.suffix.lower() in (".cif", ".mmcif"):
-            _cif_to_clean_pdb(src, dst_pdb)
-        else:
-            shutil.copy2(src, dst_pdb)
+    pool_dir = work_dir / "_converted_pool"
+    pool_dir.mkdir(parents=True, exist_ok=True)
 
+    def _stage_and_score(item: tuple[int, Path]) -> dict[str, Any]:
+        raw_idx, src = item
+        tmp_pdb = pool_dir / f"cand_{raw_idx:03d}.pdb"
+        if src.suffix.lower() in (".cif", ".mmcif"):
+            _cif_to_clean_pdb(src, tmp_pdb)
+        else:
+            shutil.copy2(src, tmp_pdb)
+        burial = score_scaffold_pocket_burial(tmp_pdb)
+        return {"raw_idx": raw_idx, "src": src, "tmp_pdb": tmp_pdb, "burial": burial}
+
+    if len(candidate_files) > 1:
+        max_workers = min(len(candidate_files), max(2, min(8, os.cpu_count() or 4)))
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            staged = list(pool.map(_stage_and_score, enumerate(candidate_files)))
+    else:
+        staged = [_stage_and_score(item) for item in enumerate(candidate_files)]
+
+    # Filtrage géométrique 3D universel sur CPU : sélectionner les Top-n_variants
+    # squelettes formant la meilleure cavité enfouie autour du fluorophore / ligand.
+    any_lig = any(item["burial"].get("has_ligand") for item in staged)
+    if len(staged) > n_variants and any_lig:
+        staged.sort(
+            key=lambda it: (
+                float(it["burial"].get("pocket_burial_score", 0.0)),
+                int(it["burial"].get("contacts", 0)),
+                -float(it["burial"].get("r_over_rg", 9.9)),
+            ),
+            reverse=True,
+        )
+        kept_items = staged[:n_variants]
+        dropped_items = staged[n_variants:]
+        logger.info(
+            "  🎯 [BOLTZGEN POCKET FILTER] Classement 3D de %d squelettes → Top-%d cavités retenues (%d écartés) :",
+            len(staged), len(kept_items), len(dropped_items),
+        )
+        for rank_i, it in enumerate(kept_items):
+            b = it["burial"]
+            tl = f" | Cible↔Fluo={b['target_lig_dist']:.1f} Å" if b["target_lig_dist"] is not None else ""
+            logger.info(
+                "     ✓ Retenu [%03d] Burial=%.1f/100 | contacts=%d rés | enceinte=%d/6 | r/Rg=%.2f%s",
+                rank_i, b["pocket_burial_score"], b["contacts"], b["enclosure_axes"], b["r_over_rg"], tl,
+            )
+        if dropped_items:
+            worst = dropped_items[-1]["burial"]
+            best_drop = dropped_items[0]["burial"]
+            logger.info(
+                "     ✗ Écartés (%d squelettes surface/ouverts) : Burial=%.1f–%.1f/100 (r/Rg=%.2f–%.2f)",
+                len(dropped_items), worst["pocket_burial_score"], best_drop["pocket_burial_score"],
+                best_drop["r_over_rg"], worst["r_over_rg"],
+            )
+    else:
+        kept_items = staged[:n_variants]
+
+    scaffolds: list[Scaffold] = []
+    for idx, it in enumerate(kept_items):
+        dst_pdb = output_dir / f"{run_id}_scaffold_{idx:03d}.pdb"
+        shutil.copy2(it["tmp_pdb"], dst_pdb)
         ensure_metal_coordination_conect(dst_pdb, target_pdb=target_pdb)
         n_res = count_pdb_residues(dst_pdb)
-        n_het = sum(1 for ln in dst_pdb.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.startswith("HETATM"))
+        n_het = sum(
+            1 for ln in dst_pdb.read_text(encoding="utf-8", errors="ignore").splitlines()
+            if ln.startswith("HETATM")
+        )
+        b = it["burial"]
         if n_het == 0 and (detect_target_metals(target_pdb) or (ligand_file and ligand_file.is_file())):
             logger.warning(
                 "  ⚠ [BOLTZGEN] %s converti sans HETATM (0 atome métal/ligand) → Kabsch SVD prendra le relais en Module 2.",
                 dst_pdb.name,
             )
         else:
-            logger.info("  ✓ [BOLTZGEN] %s prêt (%d AA, %d atomes HETATM conservés)", dst_pdb.name, n_res, n_het)
-        return Scaffold(
-            index=idx,
-            pdb_path=dst_pdb,
-            run_id=run_id,
-            n_residues=n_res,
-            metadata={
-                "generator": "boltzgen",
-                "protocol": protocol,
-                "source_artifact": str(src),
-                "has_designed_sequence": has_designed or "final_ranked_designs" in str(src),
-            },
+            b_tag = (
+                f" | Burial={b['pocket_burial_score']:.0f}/100, {b['contacts']} contacts, r/Rg={b['r_over_rg']:.2f}"
+                if b.get("has_ligand")
+                else ""
+            )
+            logger.info("  ✓ [BOLTZGEN] %s prêt (%d AA, %d atomes HETATM conservés%s)", dst_pdb.name, n_res, n_het, b_tag)
+        scaffolds.append(
+            Scaffold(
+                index=idx,
+                pdb_path=dst_pdb,
+                run_id=run_id,
+                n_residues=n_res,
+                metadata={
+                    "generator": "boltzgen",
+                    "protocol": protocol,
+                    "source_artifact": str(it["src"]),
+                    "has_designed_sequence": has_designed or "final_ranked_designs" in str(it["src"]),
+                    "pocket_burial_score": b.get("pocket_burial_score"),
+                    "pocket_contacts": b.get("contacts"),
+                    "pocket_enclosure": b.get("enclosure_axes"),
+                    "pocket_r_over_rg": b.get("r_over_rg"),
+                },
+            )
         )
-
-    if len(selected_files) > 1:
-        max_workers = min(len(selected_files), max(2, min(8, os.cpu_count() or 4)))
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            scaffolds = list(pool.map(_convert_single, enumerate(selected_files)))
-    else:
-        scaffolds = [_convert_single(item) for item in enumerate(selected_files)]
     return scaffolds
 
 
