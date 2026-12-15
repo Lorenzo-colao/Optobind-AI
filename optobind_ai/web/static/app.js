@@ -219,7 +219,7 @@
     };
     base.rfdiffusion = {
       ...(base.rfdiffusion || {}),
-      backend: $("cfg-generator-backend").value || "auto",
+      backend: $("cfg-generator-backend").value || "boltzgen",
       contigs: $("cfg-contigs").value.trim() || "auto",
       num_steps: parseInt($("cfg-diff-steps").value, 10) || 50,
       seed: parseInt($("cfg-seed").value, 10) || 42,

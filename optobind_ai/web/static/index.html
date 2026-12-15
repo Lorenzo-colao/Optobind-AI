@@ -477,10 +477,10 @@
                 <div class="field">
                   <label for="cfg-generator-backend">Moteur génératif 3D</label>
                   <select id="cfg-generator-backend" class="input">
+                    <option value="boltzgen" selected>BoltzGen (Défaut · Diffusion tout-atome multi-ligands)</option>
                     <option value="auto">Auto (BoltzGen / BindCraft / RFdiffusion)</option>
-                    <option value="boltzgen">BoltzGen (Diffusion tout-atome multi-ligands)</option>
+                    <option value="rfdiffusion">RFdiffusion All-Atom (Secours · Motif cristallin strict)</option>
                     <option value="bindcraft">BindCraft (AF2-Multimer · Domaine Cible)</option>
-                    <option value="rfdiffusion">RFdiffusion All-Atom (Classique)</option>
                   </select>
                 </div>
                 <div class="grid-2">
@@ -946,6 +946,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/static/mol_views.js?v=20261214e"></script>
-  <script src="/static/app.js?v=20261214e"></script>
+  <script src="/static/app.js?v=20261215a"></script>
 </body>
 </html>

@@ -25,7 +25,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "pH"          : 7.4,
     },
     "rfdiffusion": {
-        "backend"             : "auto",      # "auto" | "rfdiffusion" | "boltzgen" | "bindcraft"
+        "backend"             : "boltzgen",  # "boltzgen" (défaut) | "auto" | "rfdiffusion" | "bindcraft"
         "fallback_to_rfdiffusion": True,     # Repli transparent sur RFdiffusion si BoltzGen/BindCraft absent
         "boltzgen_steps"      : ["design", "inverse_folding"],
         "model_weights"       : "weights/RFDiffusionAA_paper_weights.pt",
@@ -35,7 +35,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "contigs"             : "auto",
         "hotspot_residues"    : [],
         "auto_hotspots"       : True,
-        "num_workers"         : 0,           # 0 = auto (4 workers sur A100-80GB, 3 sur A100-40GB, 2 sur L4/T4)
+        "num_workers"         : 0,           # 0 = auto (6 workers sur A100-80GB, 3 sur A100-40GB, 2 sur L4/T4)
         "use_cuda"            : True,
         "seed"                : 42,
     },

@@ -141,11 +141,8 @@ def detect_optimal_generator_backend(
     if mode == "protein_binder" and not is_biosensor and bc_script is not None:
         return "bindcraft", "Automatique : mode protein_binder + BindCraft détecté → BindCraft optimal (Nature 2025)"
 
-    if (mode in ("ligand_pocket", "metal_site") or is_biosensor) and bg_bin is not None:
-        return "boltzgen", "Automatique : poche ligand/métal/biosenseur + BoltzGen détecté → BoltzGen tout-atome optimal"
-
-    if mode == "protein_binder" and bg_bin is not None:
-        return "boltzgen", "Automatique : mode protein_binder + BoltzGen détecté → BoltzGen tout-atome"
+    if bg_bin is not None:
+        return "boltzgen", "Automatique : BoltzGen détecté → diffusion tout-atome par défaut"
 
     return "rfdiffusion", "Automatique : RFdiffusion All-Atom (BoltzGen/BindCraft non installés dans cet env)"
 
@@ -429,8 +426,12 @@ def run_boltzgen(
     env["MPLBACKEND"] = "Agg"
     env["TORCH_ALLOW_TF32_CUBLAS_OVERRIDE"] = "1"
     env["NVIDIA_TF32_OVERRIDE"] = "1"
+    env.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
     env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     env.setdefault("OMP_NUM_THREADS", str(max(1, min(8, os.cpu_count() or 4))))
+    if cache_dir:
+        env.setdefault("BOLTZGEN_CACHE", str(cache_dir))
+        env.setdefault("HF_HOME", str(cache_dir))
 
     logger.info("  ⚡ [BOLTZGEN] Lancement diffusion tout-atome | protocol=%s | steps=%s", protocol, ",".join(steps))
     logger.debug("  [BOLTZGEN CMD] %s", " ".join(cmd))

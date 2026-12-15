@@ -21,9 +21,9 @@ design:
 # Module 1 — Générateur 3D (RFdiffusion All-Atom / BoltzGen / BindCraft)
 # ─────────────────────────────────────────────────────────────────────────────
 rfdiffusion:
-  # backend : "auto" (BindCraft si protein_binder, BoltzGen si ligand/métal/biosenseur,
-  #           sinon repli RFdiffusion) | "rfdiffusion" | "boltzgen" | "bindcraft"
-  backend           : "auto"
+  # backend : "boltzgen" (défaut — diffusion tout-atome multi-ligands/métaux, repli auto RFdiffusion)
+  #           | "auto" | "rfdiffusion" (secours / motif cristallin strict) | "bindcraft"
+  backend           : "boltzgen"
   fallback_to_rfdiffusion: true
   boltzgen_steps    : ["design", "inverse_folding"]
   model_weights     : "weights/RFDiffusionAA_paper_weights.pt"
