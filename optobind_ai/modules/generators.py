@@ -281,7 +281,9 @@ def _pdb_to_clean_motif_cif(target_pdb: Path, out_cif: Path) -> tuple[Path, list
                     patched = line[:21] + m_ch + f"{1:4d}" + line[26:]
                     metal_lines.append(patched)
 
-    tmp_pdb = out_cif.with_suffix(".motif.pdb")
+    # BoltzGen parse nativement les fichiers .pdb via parse_pdb() (sans exiger
+    # la table mmCIF _entity_poly_seq qui manque après un simple gemmi.setup_entities()).
+    out_pdb = out_cif.with_suffix(".pdb")
     pdb_chunks = list(prot_lines)
     if prot_lines:
         pdb_chunks.append("TER\n")
@@ -289,16 +291,8 @@ def _pdb_to_clean_motif_cif(target_pdb: Path, out_cif: Path) -> tuple[Path, list
         pdb_chunks.append(ml)
         pdb_chunks.append("TER\n")
     pdb_chunks.append("END\n")
-    tmp_pdb.write_text("".join(pdb_chunks), encoding="utf-8")
-
-    try:
-        import gemmi
-        st = gemmi.read_structure(str(tmp_pdb))
-        st.setup_entities()
-        st.make_mmcif_document().write_file(str(out_cif))
-        return out_cif, metal_chain_ids
-    except Exception:
-        return tmp_pdb, metal_chain_ids
+    out_pdb.write_text("".join(pdb_chunks), encoding="utf-8")
+    return out_pdb, metal_chain_ids
 
 
 def _parse_contigs_for_boltzgen_3d(
@@ -351,11 +345,20 @@ def _parse_contigs_for_boltzgen_3d(
 
 
 def _pdb_to_clean_cif(pdb_path: Path, out_cif: Path) -> Path:
-    """Convertit un PDB en mmCIF propre via gemmi (requis pour les cibles file: de BoltzGen)."""
+    """Convertit un PDB en mmCIF complet (avec _entity_poly_seq) pour les cibles file: de BoltzGen."""
     try:
         import gemmi
         st = gemmi.read_pdb(str(pdb_path))
         st.setup_entities()
+        for ent in st.entities:
+            if ent.entity_type == gemmi.EntityType.Polymer and not ent.full_sequence:
+                for ch in st[0]:
+                    poly = ch.get_polymer()
+                    if poly and poly.subchain_id() in ent.subchains:
+                        ent.full_sequence = [r.name for r in poly]
+                        break
+        st.assign_label_seq_id()
+        out_cif.parent.mkdir(parents=True, exist_ok=True)
         st.make_mmcif_document().write_file(str(out_cif))
         return out_cif
     except Exception:
