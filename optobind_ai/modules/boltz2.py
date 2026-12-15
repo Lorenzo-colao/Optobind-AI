@@ -325,9 +325,8 @@ def build_boltz2_yaml(
         sequences.append(_protein_entry(protein_seq, allow_msa=False))
         if is_biosensor is True:
             rep_smi = (
-                _sdf_to_smiles(reporter_sdf, _log)
-                if (reporter_sdf and reporter_sdf.is_file())
-                else default_smiles
+                default_smiles
+                or (_sdf_to_smiles(reporter_sdf, _log) if (reporter_sdf and reporter_sdf.is_file()) else "")
             )
             if rep_smi:
                 cid = _next_id()
@@ -340,9 +339,9 @@ def build_boltz2_yaml(
             or (_sdf_to_smiles(target_lig_sdf, _log) if (target_lig_sdf and target_lig_sdf.is_file()) else "")
         )
         rep_smi = (
-            _sdf_to_smiles(reporter_sdf, _log)
-            if (reporter_sdf and reporter_sdf.is_file())
-            else default_smiles
+            default_smiles
+            if (default_smiles and (not tgt_smi or default_smiles != tgt_smi))
+            else (_sdf_to_smiles(reporter_sdf, _log) if (reporter_sdf and reporter_sdf.is_file()) else default_smiles)
         )
         if tgt_smi:
             cid = _next_id()

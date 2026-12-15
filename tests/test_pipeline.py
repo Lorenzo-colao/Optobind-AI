@@ -1688,6 +1688,68 @@ class TestPdbBuilderAndOptimizations:
         )
         assert len(kept_r) == 1 and kept_r[0] is sq_l1
 
+    def test_apo_offtarget_active_smiles_dedup_and_switch_cap(self, tmp_path):
+        """
+        Vérifie les 3 correctifs issus de l'audit atomique 3D :
+          1. Chai-1 Apo / Off-Target / Boltz-2 utilisent toujours le fluorophore actif
+             du run (ligand_smiles) plutôt qu'un vieux REMARK OPTOBIND REPORTER_SDF.
+          2. smart_pre_filter_sequences élimine les doublons exacts (intra-batch et existing_sequences).
+          3. build_multistate_switch_fixed_positions borne le taux de ré-design sur parent fragile (pLDDT < 75).
+        """
+        from optobind_ai.modules.validation import _write_apo_chai_fasta, _write_competitor_chai_fasta
+        from optobind_ai.modules.biophysics import smart_pre_filter_sequences
+        from optobind_ai.modules.refinement import build_multistate_switch_fixed_positions
+        from optobind_ai.utils.io_helpers import Scaffold, DesignedSequence, ValidationResult
+
+        # 1. PDB cible avec ancien REMARK pointant vers DFHBI-1T.sdf, alors que le run utilise DFHO
+        dfho_smi = "CN1C(=O)/C(=C/c2cc(F)c(O)c(F)c2)N=C1/C=N/O"
+        old_rep_sdf = Path("inputs/ligands/DFHBI-1T.sdf")
+        tgt = tmp_path / "metal_stale_remark.pdb"
+        tgt.write_text(
+            "REMARK   OptoBind-AI Automated Target PDB Builder (mode=metal_site, source=2CBA)\n"
+            "REMARK   OPTOBIND BIOSENSOR: true\n"
+            f"REMARK   OPTOBIND REPORTER_SDF: {old_rep_sdf.as_posix()}\n"
+            "ATOM      1  CA  HIS A   1       0.000   0.000   0.000  1.00 20.00           C\n"
+            "HETATM    2 ZN    ZN A 100       2.000   0.000   0.000  1.00 20.00          ZN\n"
+            "END\n",
+            encoding="utf-8",
+        )
+        apo_fa = tmp_path / "apo.fasta"
+        off_fa = tmp_path / "off.fasta"
+        assert _write_apo_chai_fasta(apo_fa, "MKEAEKLAKELKAEIEKLAE", dfho_smi, tgt) is True
+        _write_competitor_chai_fasta(off_fa, "MKEAEKLAKELKAEIEKLAE", dfho_smi, tgt, {"name": "Mg2+", "smiles": "[Mg+2]"})
+        assert dfho_smi in apo_fa.read_text(encoding="utf-8")
+        assert dfho_smi in off_fa.read_text(encoding="utf-8")
+        assert "CC(F)(F)F" not in apo_fa.read_text(encoding="utf-8")
+        assert "CC(F)(F)F" not in off_fa.read_text(encoding="utf-8")
+
+        # 2. Déduplication exacte intra-batch + existing_sequences dans smart_pre_filter_sequences
+        sc = Scaffold(index=1, pdb_path=tgt, run_id="d", n_residues=30)
+        seq_a = "MKEAEKLAKELKAEIEKLAEELKAEIKKLAE"
+        seq_b = "MKEAEKLAKELKAEVEKLAEELKAEIKKLAE"
+        seq_old = "MKEAEKLAKELKAELEKLAEELKAEIKKLAE"
+        s1 = DesignedSequence(index=1, scaffold=sc, sequence=seq_a, fasta_path=tmp_path / "1.fa", mpnn_score=0.45)
+        s2 = DesignedSequence(index=2, scaffold=sc, sequence=seq_a, fasta_path=tmp_path / "2.fa", mpnn_score=0.52)
+        s3 = DesignedSequence(index=3, scaffold=sc, sequence=seq_b, fasta_path=tmp_path / "3.fa", mpnn_score=0.48)
+        s4 = DesignedSequence(index=4, scaffold=sc, sequence=seq_old, fasta_path=tmp_path / "4.fa", mpnn_score=0.60)
+        for sx in (s1, s2, s3, s4):
+            sx.metadata["mpnn_model"] = "ligandmpnn"
+        kept, rej = smart_pre_filter_sequences(
+            [s1, s2, s3, s4], tgt,
+            {"pre_filter": {"enabled": True, "max_liabilities": 0, "filter_cysteines": False, "avoid_neutral_pi": False, "top_k_per_scaffold": 5, "existing_sequences": {seq_old}}},
+        )
+        assert [s.index for s in kept] == [2, 3]
+        assert sum(1 for _, r in rej if "Doublon" in r) == 2
+
+        # 3. Cap adaptatif du taux d'ouverture Multi-State Switch sur parent fragile (pLDDT < 75)
+        long_seq = "A" * 100
+        sq_f = DesignedSequence(index=1, scaffold=sc, sequence=long_seq, fasta_path=tmp_path / "f.fa", mpnn_score=0.5)
+        vr_fragile = ValidationResult(sequence=sq_f, pdb_path=tgt, plddt_mean=69.0, rmsd=2.2, motif_rmsd=1.0)
+        fixed_p, open_p = build_multistate_switch_fixed_positions(vr_fragile, [1, 2, 3], apo_pdb=None)
+        assert len(open_p) <= 15
+        assert len(fixed_p) + len(open_p) == 100
+
+
 
 
 

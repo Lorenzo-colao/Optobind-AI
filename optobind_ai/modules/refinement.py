@@ -347,8 +347,20 @@ def build_multistate_switch_fixed_positions(
     if result.photophysics_score is None or float(result.photophysics_score) < 65.0:
         priority_set |= holo_shell
 
-    min_open = max(1, int(round(len(mutable_pool) * min_redesign_frac)))
-    max_open = max(min_open, int(round(len(mutable_pool) * max_redesign_frac)))
+    # Adapter la fraction ouverte à la robustesse du parent pour ne jamais effondrer un fold fragile
+    parent_plddt = float(result.plddt_mean or 0.0)
+    if parent_plddt < 75.0:
+        eff_max_frac = min(max_redesign_frac, 0.15)
+        eff_min_frac = min(min_redesign_frac, 0.08)
+    elif parent_plddt < 85.0:
+        eff_max_frac = min(max_redesign_frac, 0.25)
+        eff_min_frac = min(min_redesign_frac, 0.12)
+    else:
+        eff_max_frac = max_redesign_frac
+        eff_min_frac = min_redesign_frac
+
+    min_open = max(1, int(round(len(mutable_pool) * eff_min_frac)))
+    max_open = max(min_open, int(round(len(mutable_pool) * eff_max_frac)))
 
     def _prio(idx: int) -> tuple[int, float, int]:
         if idx in apo_contacts and idx in bridge:
@@ -567,11 +579,17 @@ def run_iterative_refinement(
             rs.metadata["refinement_cycle"] = cycle
 
         # Étape B : Smart Pre-Filter CPU (sélectionne les Top-K séquences affinées les plus propres)
+        existing_val_seqs = {
+            str(v.sequence.sequence).strip().upper()
+            for v in all_val_results
+            if getattr(v, "sequence", None) and getattr(v.sequence, "sequence", "")
+        }
         ref_pf_cfg = {
             **cfg,
             "pre_filter": {
                 **cfg.get("pre_filter", {}),
                 "top_k_per_scaffold": ref_top_k_per_scaf,
+                "existing_sequences": existing_val_seqs,
             },
         }
         ref_qualified, ref_rejected = smart_pre_filter_sequences(
@@ -587,22 +605,31 @@ def run_iterative_refinement(
         all_sequences.extend(ref_seqs)
 
         # Fallback gracieux par squelette : garantir qu'aucun parent champion (ex. Parent #1)
-        # ne soit totalement écarté si le pré-filtre strict rejette toutes ses séquences.
+        # ne soit totalement écarté si le pré-filtre strict rejette toutes ses séquences,
+        # sans jamais ré-injecter une séquence déjà validée ou déjà retenue.
         kept_scaf_ids = {s.scaffold.index for s in ref_qualified}
+        kept_raw_seqs = set(existing_val_seqs) | {
+            str(s.sequence).strip().upper() for s in ref_qualified if getattr(s, "sequence", "")
+        }
         missing_scafs = [sc.index for sc in refined_scaffolds if sc.index not in kept_scaf_ids]
         if missing_scafs:
             by_scaf: dict[int, list[DesignedSequence]] = {}
             for s in ref_seqs:
-                if s.scaffold.index in missing_scafs and s.index > 0:
+                if (
+                    s.scaffold.index in missing_scafs
+                    and s.index > 0
+                    and str(s.sequence).strip().upper() not in kept_raw_seqs
+                ):
                     by_scaf.setdefault(s.scaffold.index, []).append(s)
             rescued = 0
             for sc_idx in missing_scafs:
-                pool = by_scaf.get(sc_idx) or [s for s in ref_seqs if s.scaffold.index == sc_idx]
+                pool = by_scaf.get(sc_idx) or []
                 pool.sort(key=lambda s: float(getattr(s, "mpnn_score", 9.9) or 9.9))
                 if pool:
                     picked = pool[0]
                     picked.metadata.pop("rejection_reason", None)
                     ref_qualified.append(picked)
+                    kept_raw_seqs.add(str(picked.sequence).strip().upper())
                     rescued += 1
             if rescued:
                 logger.info(
@@ -715,11 +742,17 @@ def run_multistate_switch_refinement(
     switch_num_seq = max(2, int(ref_cfg.get("num_seq_per_parent", 8)))
     switch_top_k_per_scaf = max(1, int(ref_cfg.get("switch_top_k_per_scaffold", 2)))
 
-    # Sélectionner les meilleurs parents fidèles au motif cristallin ayant un Apo ou un score allostérique
+    # Sélectionner les meilleurs parents robustes (pLDDT >= 75) et fidèles au motif cristallin
+    switch_min_plddt = float(ref_cfg.get("switch_min_parent_plddt", 75.0))
     eligible = [
         v for v in tested_allo
-        if v.pdb_path and v.pdb_path.is_file() and v.plddt_mean >= float(ref_cfg.get("min_parent_plddt", 70.0))
+        if v.pdb_path and v.pdb_path.is_file() and v.plddt_mean >= switch_min_plddt
     ]
+    if not eligible:
+        eligible = [
+            v for v in tested_allo
+            if v.pdb_path and v.pdb_path.is_file() and v.plddt_mean >= float(ref_cfg.get("min_parent_plddt", 60.0))
+        ]
     if not eligible:
         eligible = [v for v in tested_allo if v.pdb_path and v.pdb_path.is_file()]
     if not eligible:
@@ -729,9 +762,14 @@ def run_multistate_switch_refinement(
         eligible,
         key=lambda v: (
             1 if v.passed else 0,
+            1 if v.plddt_mean >= switch_min_plddt else 0,
             1 if (v.motif_rmsd != float("inf") and v.motif_rmsd <= 2.0) else 0,
-            float(v.allosteric_switch_score or 0.0),
-            v.composite_score,
+            round(
+                float(v.composite_score or 0.0)
+                + 0.5 * float(v.allosteric_switch_score or 0.0)
+                + 0.2 * max(0.0, float(v.delta_photophysics_on_off or 0.0)),
+                2,
+            ),
         ),
         reverse=True,
     )
@@ -833,11 +871,17 @@ def run_multistate_switch_refinement(
         ss.metadata["refinement_cycle"] = 2
         ss.metadata["refinement_mode"] = "multistate_switch"
 
+    existing_val_seqs = {
+        str(v.sequence.sequence).strip().upper()
+        for v in validation_results
+        if getattr(v, "sequence", None) and getattr(v.sequence, "sequence", "")
+    }
     sw_pf_cfg = {
         **cfg,
         "pre_filter": {
             **cfg.get("pre_filter", {}),
             "top_k_per_scaffold": switch_top_k_per_scaf,
+            "existing_sequences": existing_val_seqs,
         },
     }
     sw_qualified, sw_rejected = smart_pre_filter_sequences(
@@ -849,15 +893,24 @@ def run_multistate_switch_refinement(
     for rej_s, reason in sw_rejected:
         rej_s.metadata["rejection_reason"] = f"[Switch C2] {reason}"
 
-    # Fallback gracieux par squelette si un parent n'a aucun survivant au pré-filtre strict
+    # Fallback gracieux par squelette (sans ré-injecter une séquence déjà validée ou déjà retenue)
     kept_ids = {s.scaffold.index for s in sw_qualified}
+    kept_raw_seqs = set(existing_val_seqs) | {
+        str(s.sequence).strip().upper() for s in sw_qualified if getattr(s, "sequence", "")
+    }
     for sc in sw_scaffolds:
         if sc.index not in kept_ids:
-            pool = [s for s in sw_seqs if s.scaffold.index == sc.index and s.index > 0]
+            pool = [
+                s for s in sw_seqs
+                if s.scaffold.index == sc.index
+                and s.index > 0
+                and str(s.sequence).strip().upper() not in kept_raw_seqs
+            ]
             pool.sort(key=lambda s: float(getattr(s, "mpnn_score", 9.9) or 9.9))
             if pool:
                 pool[0].metadata.pop("rejection_reason", None)
                 sw_qualified.append(pool[0])
+                kept_raw_seqs.add(str(pool[0].sequence).strip().upper())
 
     all_scaffolds = list(scaffolds) + sw_scaffolds
     all_sequences = list(sequences) + sw_seqs

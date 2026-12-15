@@ -1772,6 +1772,33 @@ def _sdf_to_smiles(ligand_file: Path, logger: logging.Logger) -> str:
     return DFHBI1T_SMILES
 
 
+def _resolve_active_reporter_smiles(
+    mode: str | None,
+    ligand_smiles: str,
+    reporter_sdf: Path | None,
+    target_lig_smiles: str = "",
+    logger: logging.Logger | None = None,
+) -> str:
+    """
+    Résout le SMILES du fluorophore rapporteur actif en respectant toujours
+    le ``ligand_file`` choisi par l'utilisateur pour le run courant (prioritaire
+    sur un ``REMARK OPTOBIND REPORTER_SDF`` potentiellement obsolète gravé dans
+    l'en-tête du PDB cible).
+
+    En mode ``ligand_pocket``, si ``ligand_smiles`` est identique au ligand cible
+    (ex. config pointant vers le SDF cible), on se replie sur ``reporter_sdf``.
+    """
+    _log = logger or logging.getLogger("optobind")
+    active = (ligand_smiles or "").strip()
+    tgt = (target_lig_smiles or "").strip()
+    if active:
+        if mode != "ligand_pocket" or not tgt or active != tgt:
+            return active
+    if reporter_sdf and reporter_sdf.is_file():
+        return _sdf_to_smiles(reporter_sdf, _log)
+    return active
+
+
 def _write_chai_fasta(
     fasta_path: Path,
     protein_seq: str,
@@ -1802,7 +1829,7 @@ def _write_chai_fasta(
         lines.append(f">protein|name=target_protein\n{target_prot_seq}\n")
         lines.append(f">protein|name=designed_binder\n{protein_seq}\n")
         if is_biosensor:
-            rep_smi = _sdf_to_smiles(reporter_sdf, logging.getLogger("optobind")) if (reporter_sdf and reporter_sdf.is_file()) else ligand_smiles
+            rep_smi = _resolve_active_reporter_smiles(mode, ligand_smiles, reporter_sdf)
             if rep_smi:
                 lines.append(f">ligand|name=fluorophore_reporter\n{rep_smi}\n")
     elif mode == "ligand_pocket" and is_biosensor:
@@ -1811,7 +1838,7 @@ def _write_chai_fasta(
             meta.get("target_ligand_smiles")
             or (_sdf_to_smiles(target_lig_sdf, logging.getLogger("optobind")) if (target_lig_sdf and target_lig_sdf.is_file()) else "")
         )
-        rep_smi = _sdf_to_smiles(reporter_sdf, logging.getLogger("optobind")) if (reporter_sdf and reporter_sdf.is_file()) else ligand_smiles
+        rep_smi = _resolve_active_reporter_smiles(mode, ligand_smiles, reporter_sdf, target_lig_smiles=tgt_smi)
         if tgt_smi:
             lines.append(f">ligand|name=target_ligand\n{tgt_smi}\n")
         if rep_smi:
@@ -1858,13 +1885,16 @@ def _compute_chai_chain_layout(
         protein_chain = "B"
         n_entities_before_metal = 2  # A=target_protein, B=designed_binder
         if is_biosensor:
-            rep_smi = _sdf_to_smiles(reporter_sdf, logging.getLogger("optobind")) if (reporter_sdf and reporter_sdf.is_file()) else ligand_smiles
+            rep_smi = _resolve_active_reporter_smiles(mode, ligand_smiles, reporter_sdf)
             if rep_smi:
                 n_entities_before_metal += 1
     elif mode == "ligand_pocket" and is_biosensor:
         n_entities_before_metal = 1  # A=designed_protein
-        tgt_smi = _sdf_to_smiles(target_lig_sdf, logging.getLogger("optobind")) if (target_lig_sdf and target_lig_sdf.is_file()) else ""
-        rep_smi = _sdf_to_smiles(reporter_sdf, logging.getLogger("optobind")) if (reporter_sdf and reporter_sdf.is_file()) else ligand_smiles
+        tgt_smi = (
+            meta.get("target_ligand_smiles")
+            or (_sdf_to_smiles(target_lig_sdf, logging.getLogger("optobind")) if (target_lig_sdf and target_lig_sdf.is_file()) else "")
+        )
+        rep_smi = _resolve_active_reporter_smiles(mode, ligand_smiles, reporter_sdf, target_lig_smiles=tgt_smi)
         if tgt_smi:
             n_entities_before_metal += 1
         if rep_smi:
@@ -2192,10 +2222,12 @@ def _write_apo_chai_fasta(
     has_reporter = False
 
     if is_biosensor is True:
-        rep_smi = (
-            _sdf_to_smiles(reporter_sdf, logging.getLogger("optobind"))
-            if (reporter_sdf and reporter_sdf.is_file())
-            else ligand_smiles
+        tgt_smi = (
+            meta.get("target_ligand_smiles")
+            or (_sdf_to_smiles(meta.get("target_ligand_sdf"), logging.getLogger("optobind")) if (meta.get("target_ligand_sdf") and meta.get("target_ligand_sdf").is_file()) else "")
+        )
+        rep_smi = _resolve_active_reporter_smiles(
+            mode, ligand_smiles, reporter_sdf, target_lig_smiles=tgt_smi
         )
         if rep_smi:
             lines.append(f">ligand|name=fluorophore_reporter\n{rep_smi}\n")
@@ -2236,10 +2268,12 @@ def _write_competitor_chai_fasta(
         is_biosensor is not False and mode not in ("ligand_pocket", "protein_binder") and bool(detect_target_metals(target_pdb))
     )
     if include_reporter:
-        rep_smi = (
-            _sdf_to_smiles(reporter_sdf, logging.getLogger("optobind"))
-            if (reporter_sdf and reporter_sdf.is_file())
-            else ligand_smiles
+        tgt_smi = (
+            meta.get("target_ligand_smiles")
+            or (_sdf_to_smiles(meta.get("target_ligand_sdf"), logging.getLogger("optobind")) if (meta.get("target_ligand_sdf") and meta.get("target_ligand_sdf").is_file()) else "")
+        )
+        rep_smi = _resolve_active_reporter_smiles(
+            mode, ligand_smiles, reporter_sdf, target_lig_smiles=tgt_smi
         )
         if rep_smi:
             lines.append(f">ligand|name=fluorophore_reporter\n{rep_smi}\n")

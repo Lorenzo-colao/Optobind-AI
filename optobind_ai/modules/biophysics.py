@@ -338,7 +338,13 @@ def smart_pre_filter_sequences(
         "precipitation": 0,
         "mpnn_score": 0,
         "native": 0,
+        "duplicates": 0,
         "quota": 0,
+    }
+    existing_seqs: set[str] = {
+        str(s).strip().upper()
+        for s in (pref_cfg.get("existing_sequences") or [])
+        if str(s).strip()
     }
 
     # Cache des positions du motif fonctionnel par squelette (exemption des liabilities natives,
@@ -475,7 +481,22 @@ def smart_pre_filter_sequences(
             max_liab + 1,
         )
 
-    # 5. Quota Top-K par squelette (pour garantir la diversité)
+    # 5. Déduplication exacte (meilleur score MPNN prioritaire) + Quota Top-K par squelette
+    # Élimine les séquences déjà validées (existing_sequences) et les doublons identiques
+    # produits par LigandMPNN à basse température (ex. T=0.08).
+    seen_seqs: set[str] = set(existing_seqs)
+    unique_survivors: list[Any] = []
+    for s in sorted(survivors, key=_effective_nll_score):
+        seq_key = str(getattr(s, "sequence", "") or "").strip().upper()
+        if seq_key and seq_key in seen_seqs:
+            rejected.append((s, "Doublon exact de séquence (déjà retenue ou validée)"))
+            stats["duplicates"] += 1
+            continue
+        if seq_key:
+            seen_seqs.add(seq_key)
+        unique_survivors.append(s)
+    survivors = unique_survivors
+
     final_qualified: list[Any] = []
     if top_k > 0 and survivors:
         by_scaffold: dict[str, list[Any]] = {}
@@ -501,8 +522,8 @@ def smart_pre_filter_sequences(
 
     _log.info("  🎯 Smart Pre-Filter Universel (CPU) : %d séquences → %d qualifiées pour Chai-1 (%d éliminées)",
               n_total, n_kept, n_rej)
-    _log.info("     ↳ Rejets : %d Liabilities | %d Cys incompatibles | %d Précipitation | %d Score MPNN | %d Native | %d Quota Top-%d",
-              stats["liabilities"], stats["cysteines"], stats["precipitation"], stats["mpnn_score"], stats["native"], stats["quota"], top_k)
+    _log.info("     ↳ Rejets : %d Liabilities | %d Cys incompatibles | %d Précipitation | %d Score MPNN | %d Native | %d Doublons | %d Quota Top-%d",
+              stats["liabilities"], stats["cysteines"], stats["precipitation"], stats["mpnn_score"], stats["native"], stats["duplicates"], stats["quota"], top_k)
     _log.info("     ↳ Économie GPU estimée : ~%.1f%% de temps de calcul économisé", gpu_saving)
 
     return final_qualified, rejected
