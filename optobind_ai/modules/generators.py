@@ -1270,17 +1270,130 @@ def run_boltzgen(
         for p in selected_files
     )
 
+    def _cif_to_clean_pdb(src_cif: Path, dst_pdb: Path) -> None:
+        """
+        Convertit de manière déterministe et tolérante n'importe quel fichier mmCIF
+        BoltzGen (y compris avec résidus ``UNK``, ligands ``LIG1``/``LIG2`` ou
+        ``auth_seq_id='?'``) en fichier PDB strictement conforme aux colonnes 1–80.
+        """
+        import gemmi
+
+        doc = gemmi.cif.read_file(str(src_cif))
+        blk = doc.sole_block()
+        tags = [
+            "_atom_site.group_PDB",
+            "_atom_site.label_atom_id",
+            "_atom_site.label_comp_id",
+            "_atom_site.label_asym_id",
+            "_atom_site.auth_seq_id",
+            "_atom_site.label_seq_id",
+            "_atom_site.Cartn_x",
+            "_atom_site.Cartn_y",
+            "_atom_site.Cartn_z",
+            "_atom_site.type_symbol",
+        ]
+        # Certaines sorties mmCIF omettent B_iso_or_equiv : lecture optionnelle
+        has_bfac = blk.find_values("_atom_site.B_iso_or_equiv")
+        if has_bfac:
+            tags.append("_atom_site.B_iso_or_equiv")
+        table = blk.find(tags)
+        if not table or len(table) == 0:
+            # Fallback gemmi structure si _atom_site est non standard
+            st = gemmi.make_structure_from_block(blk)
+            st.write_minimal_pdb(str(dst_pdb))
+            return
+
+        chain_map: dict[str, str] = {}
+        used_ch: set[str] = set()
+        fallback_pool = list("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+
+        def _map_chain(raw_ch: str) -> str:
+            if raw_ch in chain_map:
+                return chain_map[raw_ch]
+            if len(raw_ch) == 1 and raw_ch not in used_ch and raw_ch.isalnum():
+                ch1 = raw_ch
+            else:
+                ch1 = next((c for c in fallback_pool if c not in used_ch), "Z")
+            chain_map[raw_ch] = ch1
+            used_ch.add(ch1)
+            return ch1
+
+        def _map_resname(grp: str, raw_rn: str) -> str:
+            rn = raw_rn.strip().upper()
+            if grp == "ATOM" and rn in ("UNK", "X", ""):
+                return "GLY"
+            if rn == "LIG1":
+                return "LIG"
+            if rn == "LIG2":
+                return "FLR"
+            return rn[:3] if rn else "LIG"
+
+        pdb_lines: list[str] = []
+        serial = 0
+        prev_chain = None
+        het_seq_counter: dict[tuple[str, str], int] = {}
+
+        for row in table:
+            grp = str(row[0]).strip().upper()
+            if grp not in ("ATOM", "HETATM"):
+                continue
+            aname = str(row[1]).strip().strip("\"'")
+            raw_rn = str(row[2]).strip().strip("\"'")
+            raw_ch = str(row[3]).strip().strip("\"'") or "A"
+            auth_seq = str(row[4]).strip()
+            lbl_seq = str(row[5]).strip()
+            try:
+                x = float(row[6])
+                y = float(row[7])
+                z = float(row[8])
+            except ValueError:
+                continue
+            elem = re.sub(r"[^A-Za-z]", "", str(row[9]).strip().strip("\"'")).upper()[:2]
+            if not elem:
+                elem = re.sub(r"[^A-Za-z]", "", aname).upper()[:1] or "C"
+            bfac = 20.0
+            if has_bfac:
+                try:
+                    bfac = float(row[10])
+                except ValueError:
+                    bfac = 20.0
+
+            ch1 = _map_chain(raw_ch)
+            rn3 = _map_resname(grp, raw_rn)
+
+            res_num = None
+            for cand_seq in (auth_seq, lbl_seq):
+                if cand_seq not in ("", ".", "?"):
+                    m_int = re.search(r"-?\d+", cand_seq)
+                    if m_int:
+                        res_num = int(m_int.group(0))
+                        break
+            if res_num is None:
+                res_num = het_seq_counter.setdefault((ch1, rn3), 1)
+            res_num = max(1, min(9999, res_num))
+
+            if prev_chain is not None and ch1 != prev_chain:
+                pdb_lines.append("TER\n")
+            prev_chain = ch1
+
+            serial += 1
+            aname_fmt = f"{aname[:4]:<4s}" if len(aname) >= 4 else f" {aname:<3s}"
+            rec = "ATOM  " if grp == "ATOM" else "HETATM"
+            pdb_lines.append(
+                f"{rec}{serial:5d} {aname_fmt} {rn3:>3s} {ch1:1s}{res_num:4d}    "
+                f"{x:8.3f}{y:8.3f}{z:8.3f}{1.00:6.2f}{bfac:6.2f}          {elem:>2s}\n"
+            )
+
+        if pdb_lines:
+            pdb_lines.append("TER\n")
+        pdb_lines.append("END\n")
+        dst_pdb.write_text("".join(pdb_lines), encoding="utf-8")
+
     def _convert_single(item: tuple[int, Path]) -> Scaffold:
         idx, src = item
         dst_pdb = output_dir / f"{run_id}_scaffold_{idx:03d}.pdb"
         if src.suffix.lower() in (".cif", ".mmcif"):
-            try:
-                import gemmi
-                doc = gemmi.cif.read_file(str(src))
-                st = gemmi.make_structure_from_block(doc.sole_block())
-                st.write_minimal_pdb(str(dst_pdb))
-            except Exception:
-                shutil.copy2(src, dst_pdb)
+            _cif_to_clean_pdb(src, dst_pdb)
         else:
             shutil.copy2(src, dst_pdb)
 

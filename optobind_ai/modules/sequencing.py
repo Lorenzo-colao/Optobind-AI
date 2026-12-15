@@ -720,11 +720,24 @@ def _prepare_scaffold_for_ligandmpnn(
         pass
 
     # Chai-1 exporte les ions métalliques avec resname="LIG" mais element="ZN"/"MG"/"CA"
-    # en colonnes 77-78 : vérifier aussi scaf_het_elements évite tout doublon lors d'Auto-Refine.
-    missing_resnames = [
-        rn for rn in tgt_het_lines_by_res
-        if rn not in scaf_het_resnames and rn not in scaf_het_elements
-    ]
+    # en colonnes 77-78, et BoltzGen renomme les ligands organiques en LIG/FLR :
+    # vérifier scaf_het_elements (pour les métaux) ET le nombre d'entités organiques
+    # évite tout doublon fantôme lors de BoltzGen 3D-Lock ou d'Auto-Refine.
+    from optobind_ai.modules.biophysics import ALL_METAL_SYMBOLS
+    _metal_set = {m.upper() for m in ALL_METAL_SYMBOLS} | {"ZN", "MG", "CA", "FE", "MN", "CU", "CO", "NI"}
+    scaf_has_organic = any(
+        rn not in _metal_set and rn not in {"HOH", "WAT", "DOD"}
+        for rn in scaf_het_resnames
+    )
+    missing_resnames = []
+    for rn in tgt_het_lines_by_res:
+        is_metal_rn = rn in _metal_set
+        if is_metal_rn:
+            if rn not in scaf_het_resnames and rn not in scaf_het_elements:
+                missing_resnames.append(rn)
+        else:
+            if rn not in scaf_het_resnames and not scaf_has_organic:
+                missing_resnames.append(rn)
     need_all_hetatm = not scaffold_has_any_hetatm
     need_kabsch_transfer = bool(missing_resnames) and scaffold_has_any_hetatm
 
