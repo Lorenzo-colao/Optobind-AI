@@ -1272,36 +1272,80 @@ def run_boltzgen(
 
     def _cif_to_clean_pdb(src_cif: Path, dst_pdb: Path) -> None:
         """
-        Convertit de manière déterministe et tolérante n'importe quel fichier mmCIF
-        BoltzGen (y compris avec résidus ``UNK``, ligands ``LIG1``/``LIG2`` ou
-        ``auth_seq_id='?'``) en fichier PDB strictement conforme aux colonnes 1–80.
-        """
-        import gemmi
+        Parseur streaming pur-Python de la table ``_atom_site.`` d'un fichier mmCIF
+        BoltzGen → PDB strict colonnes 1–80.
 
-        doc = gemmi.cif.read_file(str(src_cif))
-        blk = doc.sole_block()
-        tags = [
-            "_atom_site.group_PDB",
-            "_atom_site.label_atom_id",
-            "_atom_site.label_comp_id",
-            "_atom_site.label_asym_id",
-            "_atom_site.auth_seq_id",
-            "_atom_site.label_seq_id",
-            "_atom_site.Cartn_x",
-            "_atom_site.Cartn_y",
-            "_atom_site.Cartn_z",
-            "_atom_site.type_symbol",
-        ]
-        # Certaines sorties mmCIF omettent B_iso_or_equiv : lecture optionnelle
-        has_bfac = blk.find_values("_atom_site.B_iso_or_equiv")
-        if has_bfac:
-            tags.append("_atom_site.B_iso_or_equiv")
-        table = blk.find(tags)
-        if not table or len(table) == 0:
-            # Fallback gemmi structure si _atom_site est non standard
-            st = gemmi.make_structure_from_block(blk)
+        Contrairement à ``gemmi.cif.read_file()``, il s'arrête dès la fin de la boucle
+        ``_atom_site.`` et reste donc **100 % immunisé** contre les boucles secondaires
+        malformées écrites par BoltzGen (ex. ``_ma_qa_metric_local.*`` en fin de fichier
+        avec un nombre de colonnes décalé), tout en normalisant ``UNK→GLY``, ``LIG1→LIG``,
+        ``LIG2→FLR`` et ``auth_seq_id='?'``.
+        """
+        import shlex
+
+        col_idx: dict[str, int] = {}
+        rows: list[list[str]] = []
+        in_loop = False
+        reading_headers = False
+        reading_atom_rows = False
+
+        with src_cif.open("r", encoding="utf-8", errors="ignore") as fh:
+            for raw_line in fh:
+                s = raw_line.strip()
+                if not s or s.startswith("#"):
+                    if reading_atom_rows and rows:
+                        break
+                    in_loop = False
+                    reading_headers = False
+                    continue
+                if s == "loop_":
+                    if reading_atom_rows and rows:
+                        break
+                    in_loop = True
+                    reading_headers = True
+                    col_idx = {}
+                    continue
+                if s.startswith("_"):
+                    if reading_atom_rows and rows:
+                        break
+                    if in_loop and reading_headers:
+                        col_name = s.split()[0]
+                        if col_name.startswith("_atom_site."):
+                            col_idx[col_name] = len(col_idx)
+                        else:
+                            # Une autre boucle non _atom_site
+                            in_loop = False
+                            reading_headers = False
+                            col_idx = {}
+                    continue
+                # Ligne de données
+                if in_loop and col_idx:
+                    reading_headers = False
+                    reading_atom_rows = True
+                    try:
+                        toks = shlex.split(s)
+                    except ValueError:
+                        toks = s.split()
+                    if len(toks) >= len(col_idx):
+                        rows.append(toks)
+
+        if not rows or "_atom_site.Cartn_x" not in col_idx:
+            import gemmi
+            st = gemmi.read_structure(str(src_cif))
             st.write_minimal_pdb(str(dst_pdb))
             return
+
+        i_grp = col_idx.get("_atom_site.group_PDB", 0)
+        i_aname = col_idx.get("_atom_site.label_atom_id", col_idx.get("_atom_site.auth_atom_id", 1))
+        i_comp = col_idx.get("_atom_site.label_comp_id", col_idx.get("_atom_site.auth_comp_id", 2))
+        i_asym = col_idx.get("_atom_site.label_asym_id", col_idx.get("_atom_site.auth_asym_id", 3))
+        i_aseq = col_idx.get("_atom_site.auth_seq_id")
+        i_lseq = col_idx.get("_atom_site.label_seq_id")
+        i_x = col_idx["_atom_site.Cartn_x"]
+        i_y = col_idx["_atom_site.Cartn_y"]
+        i_z = col_idx["_atom_site.Cartn_z"]
+        i_elem = col_idx.get("_atom_site.type_symbol")
+        i_bfac = col_idx.get("_atom_site.B_iso_or_equiv")
 
         chain_map: dict[str, str] = {}
         used_ch: set[str] = set()
@@ -1333,28 +1377,29 @@ def run_boltzgen(
         prev_chain = None
         het_seq_counter: dict[tuple[str, str], int] = {}
 
-        for row in table:
-            grp = str(row[0]).strip().upper()
+        for toks in rows:
+            grp = toks[i_grp].strip().upper()
             if grp not in ("ATOM", "HETATM"):
                 continue
-            aname = str(row[1]).strip().strip("\"'")
-            raw_rn = str(row[2]).strip().strip("\"'")
-            raw_ch = str(row[3]).strip().strip("\"'") or "A"
-            auth_seq = str(row[4]).strip()
-            lbl_seq = str(row[5]).strip()
+            aname = toks[i_aname].strip().strip("\"'")
+            raw_rn = toks[i_comp].strip().strip("\"'")
+            raw_ch = toks[i_asym].strip().strip("\"'") or "A"
+            auth_seq = toks[i_aseq].strip() if i_aseq is not None else "."
+            lbl_seq = toks[i_lseq].strip() if i_lseq is not None else "."
             try:
-                x = float(row[6])
-                y = float(row[7])
-                z = float(row[8])
+                x = float(toks[i_x])
+                y = float(toks[i_y])
+                z = float(toks[i_z])
             except ValueError:
                 continue
-            elem = re.sub(r"[^A-Za-z]", "", str(row[9]).strip().strip("\"'")).upper()[:2]
+            raw_el = toks[i_elem].strip().strip("\"'") if i_elem is not None else ""
+            elem = re.sub(r"[^A-Za-z]", "", raw_el).upper()[:2]
             if not elem:
                 elem = re.sub(r"[^A-Za-z]", "", aname).upper()[:1] or "C"
             bfac = 20.0
-            if has_bfac:
+            if i_bfac is not None:
                 try:
-                    bfac = float(row[10])
+                    bfac = float(toks[i_bfac])
                 except ValueError:
                     bfac = 20.0
 
