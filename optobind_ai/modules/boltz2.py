@@ -485,6 +485,49 @@ def _build_boltz2_env() -> dict[str, str]:
     return env
 
 
+def _resolve_safe_boltz2_cache(b2_cfg: dict[str, Any], logger: logging.Logger) -> str | None:
+    """
+    Résout un répertoire de cache **POSIX SSD local** pour Boltz-2 sur Colab.
+
+    Google Drive FUSE (`/content/drive/...`) lève `OSError: [Errno 5] Input/output error`
+    lorsque Boltz-2 accède aux ~40 000 petits fichiers `mols/*.pkl`. On stocke donc les
+    gros checkpoints (`.ckpt`, `.tar`, `ccd.pkl`) sur Drive mais on exécute toujours
+    `boltz predict --cache` sur `/content/boltz2_cache` (SSD local ext4).
+    """
+    raw_cache = str(b2_cfg.get("cache_dir") or os.environ.get("BOLTZ_CACHE") or "").strip()
+    is_colab = Path("/content").is_dir()
+    drive_dir = Path("/content/drive/MyDrive/optobind_weights_cache/boltz2")
+
+    if raw_cache and "/content/drive" in raw_cache.replace("\\", "/"):
+        drive_dir = Path(raw_cache)
+        raw_cache = "/content/boltz2_cache"
+    elif not raw_cache and is_colab:
+        raw_cache = "/content/boltz2_cache"
+
+    if not raw_cache:
+        return None
+
+    ssd_dir = Path(raw_cache)
+    ssd_dir.mkdir(parents=True, exist_ok=True)
+
+    # Copier uniquement les gros fichiers modèles (.ckpt / .tar) depuis Drive si présents (jamais mols/)
+    if is_colab and drive_dir.is_dir() and ssd_dir.resolve() != drive_dir.resolve():
+        copied = 0
+        for pat in ("*.ckpt", "*.tar", "ccd.pkl"):
+            for src in drive_dir.glob(pat):
+                dst = ssd_dir / src.name
+                if src.is_file() and (not dst.is_file() or dst.stat().st_size != src.stat().st_size):
+                    try:
+                        shutil.copy2(src, dst)
+                        copied += 1
+                    except Exception:
+                        pass
+        if copied:
+            logger.info("  ▸ [BOLTZ-2 CACHE] %d checkpoint(s) restauré(s) Drive → SSD POSIX (%s)", copied, ssd_dir)
+
+    return str(ssd_dir)
+
+
 def run_boltz2_orthogonal_validation(
     validation_results: list[ValidationResult],
     ligand_file       : Path,
@@ -627,12 +670,7 @@ def run_boltz2_orthogonal_validation(
     if use_msa:
         cmd.append("--use_msa_server")
 
-    cache_dir = b2_cfg.get("cache_dir") or os.environ.get("BOLTZ_CACHE")
-    if not cache_dir:
-        drive_cache = Path("/content/drive/MyDrive/optobind_weights_cache/boltz2")
-        if drive_cache.parent.exists():
-            drive_cache.mkdir(parents=True, exist_ok=True)
-            cache_dir = str(drive_cache)
+    cache_dir = _resolve_safe_boltz2_cache(b2_cfg, logger)
     if cache_dir:
         cmd += ["--cache", str(cache_dir)]
 

@@ -1513,14 +1513,21 @@ class TestPdbBuilderAndOptimizations:
         assert len(val_out) > 1
         assert val_out[-1].allosteric_switch_score is not None
 
-        # 4. Auto-réparation cache BoltzGen (purge mols.zip corrompu)
+        # 4. Auto-réparation cache BoltzGen (purge mols.zip corrompu) + ouverture Cys orphelines Auto-Refine
         from optobind_ai.modules.generators import _resolve_safe_boltzgen_cache
+        from optobind_ai.modules.refinement import _parse_defect_residue_indices
         bg_c = tmp_path / "bg_cache"
         bad_zip = bg_c / "snapshots" / "abc" / "mols.zip"
         bad_zip.parent.mkdir(parents=True, exist_ok=True)
         bad_zip.write_text("not a zip file (broken symlink)", encoding="utf-8")
         resolved = _resolve_safe_boltzgen_cache({"boltzgen_cache": str(bg_c)}, logger)
         assert resolved == str(bg_c) and not bad_zip.exists()
+
+        vr_cys = ValidationResult(
+            sequence=seq, pdb_path=p1, plddt_mean=95.0, n_unpaired_cys=2,
+            unpaired_details="C11(bur:4Å²), C18(bur:3Å²)",
+        )
+        assert {11, 18}.issubset(_parse_defect_residue_indices(vr_cys, 20))
 
 
 

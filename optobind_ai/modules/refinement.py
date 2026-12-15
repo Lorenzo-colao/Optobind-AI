@@ -84,6 +84,13 @@ def _parse_defect_residue_indices(result: ValidationResult, n_res: int) -> set[i
             if 1 <= idx + offset <= n_res:
                 defects.add(idx + offset)
 
+    # 4. Cystéines orphelines (ex: C11(bur:4Å²), C68(bur:3Å²)) — critique sur BoltzGen/BoltzIF
+    cys_str = str(getattr(result, "unpaired_details", "") or "")
+    for m in re.finditer(r"\bC(\d+)\b", cys_str.upper()):
+        idx = int(m.group(1))
+        if 1 <= idx <= n_res:
+            defects.add(idx)
+
     return defects
 
 
