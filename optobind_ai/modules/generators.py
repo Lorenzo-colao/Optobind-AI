@@ -1376,9 +1376,9 @@ def run_boltzgen(
             pass
 
     oversample_factor = float(
-        rfd_cfg.get(
+        cfg.get(
             "boltzgen_oversample_factor",
-            cfg.get("generator", {}).get("boltzgen_oversample_factor", 2.0),
+            (cfg.get("generator") or {}).get("boltzgen_oversample_factor", 2.0),
         )
     )
     if has_organic_lig and oversample_factor > 1.0 and n_variants >= 2:
