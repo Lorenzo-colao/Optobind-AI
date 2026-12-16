@@ -481,6 +481,9 @@ def make_handler(state: WorkerState):
     return ColabWorkerHandler
 
 
+_TUNNEL_PROCS: list[subprocess.Popen] = []
+
+
 def _start_cloudflare_tunnel(port: int) -> str | None:
     """Télécharge cloudflared si nécessaire sous Linux et ouvre un tunnel HTTPS gratuit."""
     bin_path = shutil.which("cloudflared") or "/tmp/cloudflared"
@@ -500,17 +503,34 @@ def _start_cloudflare_tunnel(port: int) -> str | None:
         text=True,
         bufsize=1,
     )
+    # Garder la référence active et drainer stdout en arrière-plan pour éviter tout SIGPIPE
+    _TUNNEL_PROCS.append(proc)
     public_url = None
-    deadline = time.time() + 20.0
+    registered = False
+    deadline = time.time() + 25.0
     if proc.stdout:
         while time.time() < deadline:
             line = proc.stdout.readline()
             if not line:
                 break
-            m = re.search(r"(https://[a-zA-Z0-9-]+\.trycloudflare\.com)", line)
-            if m:
-                public_url = m.group(1)
-                break
+            if public_url is None:
+                m = re.search(r"(https://[a-zA-Z0-9-]+\.trycloudflare\.com)", line)
+                if m:
+                    public_url = m.group(1)
+            if "Registered tunnel connection" in line:
+                registered = True
+                if public_url:
+                    break
+        # Continuer à drainer stdout tant que cloudflared tourne (évite SIGPIPE / blocage pipe)
+        def _drain(stream) -> None:
+            try:
+                for _ in iter(stream.readline, ""):
+                    pass
+            except Exception:
+                pass
+        threading.Thread(target=_drain, args=(proc.stdout,), daemon=True).start()
+    if public_url and not registered:
+        time.sleep(2.0)
     return public_url
 
 
