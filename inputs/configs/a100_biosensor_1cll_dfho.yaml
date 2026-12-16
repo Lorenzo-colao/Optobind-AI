@@ -1,0 +1,159 @@
+# Configuration de Production A100 — Biosenseur Optique Ca2+ / DFHO (1CLL EF-hand)
+# Optimisée pour GPU A100 (40 Go / 80 Go) avec le pipeline complet OptoBind-AI :
+#   BoltzGen (36 squelettes parallèles -> Top-18 enfouis)
+#   -> LigandMPNN + Smart Pre-Filter
+#   -> Chai-1 Entonnoir Express (18) -> Haute Précision (Top-10)
+#   -> Auto-Refine (SVD Photophysique + SAP) -> Allostérie ON/OFF + Mg2+
+#   -> Multi-State Switch (Design Négatif Holo - 0.5*Apo - 0.3*Mg2+)
+#   -> Boltz-2 Parallèle (Consensus + ΔG/Kd) -> Module 3quater Maturation Poche
+#   -> SolubleMPNN Surface Polish -> Porte Anti-Illusion -> Module 4 OpenMM Mini-MD CUDA 1.0 ns
+
+inputs:
+  target      : "inputs/targets/1cll_ca_efhand_dfho_120_150.pdb"
+  ligand      : "inputs/ligands/DFHO_fluorogen.sdf"
+
+design:
+  n_variants  : 18
+  min_length  : 120
+  max_length  : 150
+  pH          : 7.4
+
+rfdiffusion:
+  backend                      : "boltzgen"
+  fallback_to_rfdiffusion      : true
+  boltzgen_steps               : ["design", "inverse_folding"]
+  boltzgen_3d_motif            : true
+  boltzgen_lock_fluorophore    : true
+  boltzgen_allosteric_distance : 6.8
+  boltzgen_oversample_factor   : 2.0
+  boltzgen_workers             : 0
+  boltzgen_diffusion_batch_size: 0
+  model_weights                : "weights/RFDiffusionAA_paper_weights.pt"
+  num_steps                    : 50
+  noise_scale_ca               : 1.0
+  noise_scale_frame            : 1.0
+  contigs                      : "auto"
+  hotspot_residues             : []
+  auto_hotspots                : true
+  num_workers                  : 0
+  use_cuda                     : true
+  seed                         : 2026
+
+proteinmpnn:
+  model              : "auto"
+  model_weights      : "weights/ProteinMPNN_v_48_020.pt"
+  ligandmpnn_weights : "weights/ligandmpnn_v_32_010_25.pt"
+  solublempnn_weights: "weights/solublempnn_v_48_020.pt"
+  sampling_temp      : 0.1
+  num_seq_per_target : 8
+  backbone_noise     : 0.00
+  use_cuda           : true
+  seed               : 2026
+  fix_motif          : true
+  ligand_cutoff      : 8.0
+  omit_aa            : "C"
+
+alphafold:
+  backend                : "chai-1"
+  model_dir              : "weights/chai-1/"
+  num_trunk_recycles     : 1
+  num_diffn_samples      : 3
+  num_diffn_timesteps    : 200
+  express_funnel         : true
+  express_top_k          : 10
+  express_diffn_timesteps: 60
+  use_esm_embeddings     : true
+  use_cuda               : true
+
+pre_filter:
+  enabled           : true
+  max_liabilities   : 1
+  filter_cysteines  : true
+  min_net_charge    : 0.8
+  avoid_neutral_pi  : true
+  max_mpnn_score    : 1.40
+  top_k_per_scaffold: 1
+  filter_native     : true
+
+validation:
+  rmsd_threshold                : 2.0
+  motif_rmsd_threshold          : 1.5
+  plddt_threshold               : 90.0
+  clash_vdw_cutoff              : 0.6
+  max_clashes                   : 1
+  max_unpaired_cys              : 0
+  max_hydrophobic_sasa_pct      : 35.0
+  max_sap_score                 : 0.70
+  max_coil_pct                  : 45.0
+  max_ramachandran_outliers_pct : 2.0
+  min_hbond_density             : 0.15
+  max_liabilities               : 1
+  max_target_reporter_dist_a    : 10.5
+  min_holo_photophysics         : 35.0
+  min_allosteric_switch_for_pass: 20.0
+  require_boltz2_for_pass       : true
+  require_allostery_for_pass    : true
+
+refinement:
+  enabled                        : true
+  cycles                         : 1
+  top_k                          : 3
+  target_min_pass                : 2
+  always_run                     : true
+  lock_plddt_threshold           : 85.0
+  min_redesign_frac              : 0.20
+  max_redesign_frac              : 0.55
+  sampling_temp                  : 0.06
+  num_seq_per_parent             : 8
+  top_k_per_scaffold             : 2
+  unlock_weak_pocket             : true
+  multistate_switch              : true
+  target_min_switch              : 35.0
+  switch_top_k                   : 2
+  switch_sampling_temp           : 0.08
+  switch_top_k_per_scaffold      : 2
+  differential_negative_design   : true
+  negative_design_alpha_apo      : 0.50
+  negative_design_beta_offtarget : 0.30
+  photophysics_pocket_bias       : true
+  boltz2_maturation              : true
+  maturation_top_k               : 2
+  maturation_sampling_temp       : 0.14
+  maturation_num_seq_per_parent  : 12
+  maturation_batch_per_parent    : 6
+  maturation_promote_top_k       : 2
+  surface_soluble_polish         : true
+  surface_polish_sap_threshold   : 0.45
+
+allostery:
+  enabled          : true
+  top_k            : 4
+  include_all_passed: true
+  max_passed_eval  : 8
+  check_apo        : true
+  check_competitor : true
+  competitor       : "auto"
+
+boltz2:
+  enabled          : true
+  top_k            : 6
+  include_all_passed: true
+  max_passed_eval  : 12
+  workers          : 0
+  recycling_steps  : 3
+  sampling_steps   : 100
+  diffusion_samples: 1
+  use_msa_server   : false
+  boltz_bin        : ""
+  cache_dir        : ""
+
+md:
+  enabled          : true
+  top_k            : 4
+  include_all_passed: true
+  max_eval         : 6
+  workers          : 0
+  md_ns            : 1.0
+  temperature_k    : 310.0
+  n_frames         : 20
+  check_apo        : true
