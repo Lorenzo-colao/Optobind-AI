@@ -497,7 +497,7 @@ def _start_cloudflare_tunnel(port: int) -> str | None:
         return None
 
     proc = subprocess.Popen(
-        [bin_path, "tunnel", "--url", f"http://127.0.0.1:{port}", "--no-autoupdate"],
+        [bin_path, "tunnel", "--url", f"http://127.0.0.1:{port}", "--protocol", "http2", "--no-autoupdate"],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -507,12 +507,16 @@ def _start_cloudflare_tunnel(port: int) -> str | None:
     _TUNNEL_PROCS.append(proc)
     public_url = None
     registered = False
+    cf_tail: list[str] = []
     deadline = time.time() + 25.0
     if proc.stdout:
         while time.time() < deadline:
             line = proc.stdout.readline()
             if not line:
                 break
+            cf_tail.append(line.strip())
+            if len(cf_tail) > 10:
+                cf_tail.pop(0)
             if public_url is None:
                 m = re.search(r"(https://[a-zA-Z0-9-]+\.trycloudflare\.com)", line)
                 if m:
@@ -530,6 +534,7 @@ def _start_cloudflare_tunnel(port: int) -> str | None:
                 pass
         threading.Thread(target=_drain, args=(proc.stdout,), daemon=True).start()
     if public_url and not registered:
+        print(f"  [CLOUDFLARE WARN] Tunnel pas encore enregistré après 25s : {' | '.join(cf_tail[-3:])}", flush=True)
         time.sleep(2.0)
     return public_url
 
