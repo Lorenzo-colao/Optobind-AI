@@ -690,7 +690,7 @@ def _write_boltzgen_locked_cif(
                     c_clear = 99.0
                 core_ok = True
                 if core_dir is not None and c_dist > 1e-6:
-                    core_ok = (float(np.dot(c_vec / c_dist, core_dir)) >= -0.15) and (c_clear <= 5.5)
+                    core_ok = (float(np.dot(c_vec / c_dist, core_dir)) >= 0.35) and (c_clear <= 5.5)
                 if c_clear >= 3.0 and c_dist <= max_keep_dist and core_ok:
                     chosen_rep_atoms = cand
                     reporter_anchor_dist = round(c_dist, 2)
@@ -745,11 +745,19 @@ def _write_boltzgen_locked_cif(
                 ent_l.entity_type = gemmi.EntityType.NonPolymer
                 ent_l.subchains = ["L"]
                 st.entities.append(ent_l)
+                core_dot_str = ""
+                if core_dir is not None and chosen_rep_atoms:
+                    r_xyz = np.mean(np.array([a["coord"] for a in chosen_rep_atoms], dtype=np.float64), axis=0)
+                    rv = r_xyz - anchor_coord
+                    rn = float(np.linalg.norm(rv))
+                    if rn > 1e-6:
+                        core_dot_str = f" | align_cœur={float(np.dot(rv / rn, core_dir)):+.2f}"
                 _log.info(
-                    "  🔒 [BOLTZGEN 3D LOCK] Fluorophore %s verrouillé avec le site cible | centroïde=%.2f Å | dégagement=%.2f Å",
+                    "  🔒 [BOLTZGEN 3D LOCK] Fluorophore %s verrouillé avec le site cible | centroïde=%.2f Å | dégagement=%.2f Å%s",
                     lig_code,
                     reporter_anchor_dist or 0.0,
                     reporter_min_clearance or 0.0,
+                    core_dot_str,
                 )
         except Exception as exc:
             _log.warning("  ⚠ [BOLTZGEN 3D] Verrouillage 3D du fluorophore impossible (%s) → repli SMILES libre.", exc)
@@ -1135,6 +1143,7 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
         "has_ligand": False,
         "pocket_burial_score": 50.0,
         "contacts": 0,
+        "ca_within_8a": 0,
         "enclosure_axes": 0,
         "r_over_rg": 9.99,
         "target_lig_dist": None,
@@ -1220,10 +1229,11 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
     n_clashes = int(np.sum(dists < 2.2))
     n_severe_clashes = int(np.sum(dists < 1.8))
 
-    # Nombre de résidus protéiques uniques en contact direct (<= 4.8 Å)
+    # Nombre de résidus protéiques uniques en contact direct (<= 4.8 Å) + densité Cα coquille (<= 8.0 Å)
     atom_min_d = np.min(dists, axis=0)
     contact_res = {prot_res_ids[j] for j, d in enumerate(atom_min_d) if d <= 4.8}
     n_contacts = len(contact_res)
+    ca_within_8a = int(np.sum(np.linalg.norm(ca_arr - lig_com, axis=1) <= 8.0))
 
     # Enceinte 3D : 6 demi-axes (±X, ±Y, ±Z) autour du barycentre ligand (atomes <= 8.0 Å)
     rel = prot_arr - lig_com
@@ -1267,12 +1277,18 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
             if step > max_ca_step:
                 max_ca_step = step
 
-    encl_pts = 40.0 * (enclosure_axes / 6.0)
-    contact_pts = 35.0 * min(n_contacts / 14.0, 1.0)
-    depth_pts = 25.0 * max(0.0, min(1.0, (1.55 - r_over_rg) / 1.05))
-    score = encl_pts + contact_pts + depth_pts
+    encl_pts = 35.0 * (enclosure_axes / 6.0)
+    contact_pts = 30.0 * min(n_contacts / 14.0, 1.0)
+    shell_pts = 15.0 * min(ca_within_8a / 12.0, 1.0)
+    depth_pts = 20.0 * max(0.0, min(1.0, (1.55 - r_over_rg) / 1.05))
+    score = encl_pts + contact_pts + shell_pts + depth_pts
 
-    # Pénalités strictes universelles anti-effondrement :
+    # Pénalités strictes universelles anti-effondrement & anti-ligand posé en surface :
+    # 0. Fluorophore exposé en surface externe (Cα <= 8 Å < 6 ou < 4 demi-axes couverts)
+    if ca_within_8a < 6:
+        score -= 22.0
+    if enclosure_axes < 4:
+        score -= 15.0
     # 1. Clashs protéine↔ligand (< 2.2 Å) : un squelette qui écrase le fluorophore s'effondre en Chai-1
     if n_clashes > 0:
         score -= (8.0 * n_clashes + 15.0 * n_severe_clashes)
@@ -1292,6 +1308,7 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
         "has_ligand": True,
         "pocket_burial_score": round(max(0.0, min(100.0, score)), 1),
         "contacts": n_contacts,
+        "ca_within_8a": ca_within_8a,
         "enclosure_axes": enclosure_axes,
         "r_over_rg": round(r_over_rg, 2),
         "target_lig_dist": round(target_lig_dist, 2) if target_lig_dist is not None else None,
@@ -1996,8 +2013,8 @@ def run_boltzgen(
             tl = f" | Cible↔Fluo={b['target_lig_dist']:.1f} Å" if b["target_lig_dist"] is not None else ""
             mc = f" | coord={b['metal_coord']}" if b.get("metal_coord") is not None else ""
             logger.info(
-                "     ✓ Retenu [%03d] Burial=%.1f/100 | contacts=%d rés | enceinte=%d/6 | r/Rg=%.2f | clash=%d%s%s",
-                rank_i, b["pocket_burial_score"], b["contacts"], b["enclosure_axes"], b["r_over_rg"],
+                "     ✓ Retenu [%03d] Burial=%.1f/100 | Cα≤8Å=%d | contacts=%d rés | enceinte=%d/6 | r/Rg=%.2f | clash=%d%s%s",
+                rank_i, b["pocket_burial_score"], int(b.get("ca_within_8a", 0)), b["contacts"], b["enclosure_axes"], b["r_over_rg"],
                 int(b.get("n_clashes", 0)), mc, tl,
             )
         if dropped_items:

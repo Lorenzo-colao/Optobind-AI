@@ -234,8 +234,8 @@ def analyze_sequence_liabilities(
         pos = match.start() + 1
         _record(f"{match.group()}(pos:{pos}:n_glyco)", pos, 3)
 
-    # 5. Homopolymères consécutifs (>= 4 du même acide aminé)
-    for match in re.finditer(r"([A-Z])\1{3,}", clean_seq):
+    # 5. Homopolymères consécutifs (>= 5 du même acide aminé ; 4 Ala/Glu en hélice α sont bénins)
+    for match in re.finditer(r"([A-Z])\1{4,}", clean_seq):
         pos = match.start() + 1
         motif = match.group()
         _record(f"{motif}(pos:{pos}:poly_{motif[0]})", pos, len(motif))

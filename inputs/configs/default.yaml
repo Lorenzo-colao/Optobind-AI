@@ -194,7 +194,7 @@ md:
   include_all_passed: true         # Couvre tous les candidats PASS jusqu'à max_eval
   max_eval         : 6             # Plafond GPU max (~1–2 min sur A100 en parallèle CUDA)
   workers          : 0             # 0 = auto-scaling VRAM × longueur AA (T4:1, L4:2, A100/H100:2–4 + anti-OOM auto)
-  md_ns            : 1.0           # Durée de production MD par état (ns, solvant implicite GBn2 à 310 K)
+  md_ns            : 0.4           # Durée de production MD par état (ns, solvant implicite GBn2 à 310 K)
   temperature_k    : 310.0         # Température physiologique (37 °C)
   n_frames         : 20            # Snapshots analysés pour RMSD protéine, RMSD ligand & photophysique dynamique
   check_apo        : true          # Simule aussi l'état Apo en mode biosenseur (contraste dynamique ON/OFF)

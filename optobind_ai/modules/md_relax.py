@@ -764,6 +764,8 @@ def run_openmm_state_md(
     import openmm.unit as unit
     from optobind_ai.modules.validation import _count_clashes
 
+    t_sim_start = time.time()
+
     _log = logger or logging.getLogger("optobind")
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -864,11 +866,12 @@ def run_openmm_state_md(
         if n_restraints > 0:
             system.addForce(coord_force)
 
-    # 4. Sélection automatique de plateforme (CUDA > OpenCL > CPU)
+    # 4. Sélection automatique de plateforme (CUDA > OpenCL > CPU) — dt=2 fs inconditionnellement stable
+    dt_fs = 2.0
     integrator = mm.LangevinMiddleIntegrator(
         float(temperature_k) * unit.kelvin,
         1.0 / unit.picosecond,
-        0.002 * unit.picosecond,
+        (dt_fs / 1000.0) * unit.picosecond,
     )
     platform = None
     plat_props: dict[str, str] = {}
@@ -901,13 +904,14 @@ def run_openmm_state_md(
         app.PDBFile.writeFile(modeller.topology, min_state.getPositions(), fh, keepIds=True)
     clashes_post_min = _count_clashes(min_pdb, vdw_cutoff=0.6, logger=_log)
 
-    # 6. Étape 4B : Mini-MD à 310 K (solvant implicite GBn2, dt = 2 fs)
+    # 6. Étape 4B : Mini-MD à 310 K (solvant implicite GBn2, HMR dt = 4 fs)
     sim.context.setVelocitiesToTemperature(float(temperature_k) * unit.kelvin)
     eff_md_ns = float(md_ns)
     if plat_name not in ("CUDA", "OpenCL") and eff_md_ns > 0.005:
         _log.info("    ▸ [OPENMM CPU] Pas de GPU CUDA détecté → durée MD plafonnée à 5 ps (au lieu de %.2f ns) pour éviter un blocage CPU.", eff_md_ns)
         eff_md_ns = 0.005
-    total_steps = max(200, int(round(eff_md_ns * 500_000)))  # 1.0 ns = 500 000 pas à 2 fs
+    steps_per_ns = int(round(1_000_000.0 / dt_fs))  # 250 000 pas/ns à dt=4 fs (HMR 3 amu)
+    total_steps = max(200, int(round(eff_md_ns * steps_per_ns)))
     eff_frames = max(2, min(int(n_frames), max(2, total_steps // 100)))
     steps_per_frame = max(50, total_steps // eff_frames)
 
@@ -964,6 +968,7 @@ def run_openmm_state_md(
         "photo_mean": photo_mean,
         "clashes_post_min": clashes_post_min,
         "platform": plat_name,
+        "elapsed_sec": round(time.time() - t_sim_start, 1),
     }
 
 
@@ -1057,7 +1062,7 @@ def run_openmm_md_validation(
         )
         return validation_results
 
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     from optobind_ai.modules.generators import detect_gpu_vram_gb
 
     expected_heavy: int | None = None
@@ -1127,14 +1132,28 @@ def run_openmm_md_validation(
             return (cand.sequence.name, state_name), None, str(exc)
 
     if n_md_workers > 1:
+        done_cnt = 0
         with ThreadPoolExecutor(max_workers=n_md_workers) as pool:
-            for job, (key, res, err) in zip(md_jobs, pool.map(_run_one_job, md_jobs)):
+            fut_to_job = {pool.submit(_run_one_job, job): job for job in md_jobs}
+            for fut in as_completed(fut_to_job):
+                job = fut_to_job[fut]
+                key, res, err = fut.result()
+                done_cnt += 1
                 if res is not None:
                     results_by_key[key] = res
+                    logger.info(
+                        "    ▸ [MD %d/%d | %s | %.1fs] %s (%s) | Prot=%s Å | Lig=%s Å | Photo=%s | Clash=%d",
+                        done_cnt, len(md_jobs), res.get("platform", "CPU"), float(res.get("elapsed_sec", 0.0)),
+                        key[0], key[1],
+                        f"{res['prot_rmsd_a']:.2f}" if res.get("prot_rmsd_a") is not None else "N/A",
+                        f"{res['lig_rmsd_a']:.2f}" if res.get("lig_rmsd_a") is not None else "N/A",
+                        f"{res['photo_mean']:.1f}" if res.get("photo_mean") is not None else "N/A",
+                        int(res.get("clashes_post_min", 0)),
+                    )
                 elif err and any(tok in err.lower() for tok in ("cuda", "memory", "oom", "context")):
                     retry_jobs.append(job)
                 else:
-                    logger.warning("    ✗ [MD] %s (%s) échoué : %s", key[0], key[1], err)
+                    logger.warning("    ✗ [MD %d/%d] %s (%s) échoué : %s", done_cnt, len(md_jobs), key[0], key[1], err)
         if retry_jobs:
             logger.warning(
                 "  ⚠ [OPENMM ANTI-OOM] %d simulation(s) basculée(s) en mode séquentiel sûr (1 worker)...",
@@ -1147,12 +1166,21 @@ def run_openmm_md_validation(
                 else:
                     logger.warning("    ✗ [MD] %s (%s) échoué en séquentiel : %s", key[0], key[1], err)
     else:
-        for job in md_jobs:
+        for idx_j, job in enumerate(md_jobs, 1):
             key, res, err = _run_one_job(job)
             if res is not None:
                 results_by_key[key] = res
+                logger.info(
+                    "    ▸ [MD %d/%d | %s | %.1fs] %s (%s) | Prot=%s Å | Lig=%s Å | Photo=%s | Clash=%d",
+                    idx_j, len(md_jobs), res.get("platform", "CPU"), float(res.get("elapsed_sec", 0.0)),
+                    key[0], key[1],
+                    f"{res['prot_rmsd_a']:.2f}" if res.get("prot_rmsd_a") is not None else "N/A",
+                    f"{res['lig_rmsd_a']:.2f}" if res.get("lig_rmsd_a") is not None else "N/A",
+                    f"{res['photo_mean']:.1f}" if res.get("photo_mean") is not None else "N/A",
+                    int(res.get("clashes_post_min", 0)),
+                )
             else:
-                logger.warning("    ✗ [MD] %s (%s) échoué : %s", key[0], key[1], err)
+                logger.warning("    ✗ [MD %d/%d] %s (%s) échoué : %s", idx_j, len(md_jobs), key[0], key[1], err)
 
     md_rows: list[dict[str, Any]] = []
     dt_total = time.time() - t_all

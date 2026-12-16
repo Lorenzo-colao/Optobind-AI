@@ -13,7 +13,7 @@ inputs:
   ligand      : "inputs/ligands/DFHO_fluorogen.sdf"
 
 design:
-  n_variants  : 18
+  n_variants  : 16
   min_length  : 120
   max_length  : 150
   pH          : 7.4
@@ -25,7 +25,7 @@ rfdiffusion:
   boltzgen_3d_motif            : true
   boltzgen_lock_fluorophore    : true
   boltzgen_allosteric_distance : 6.8
-  boltzgen_oversample_factor   : 2.0
+  boltzgen_oversample_factor   : 2.5
   boltzgen_workers             : 0
   boltzgen_diffusion_batch_size: 0
   model_weights                : "weights/RFDiffusionAA_paper_weights.pt"
@@ -37,18 +37,18 @@ rfdiffusion:
   auto_hotspots                : true
   num_workers                  : 0
   use_cuda                     : true
-  seed                         : 2026
+  seed                         : 2027
 
 proteinmpnn:
   model              : "auto"
   model_weights      : "weights/ProteinMPNN_v_48_020.pt"
   ligandmpnn_weights : "weights/ligandmpnn_v_32_010_25.pt"
   solublempnn_weights: "weights/solublempnn_v_48_020.pt"
-  sampling_temp      : 0.1
-  num_seq_per_target : 8
+  sampling_temp      : 0.15
+  num_seq_per_target : 12
   backbone_noise     : 0.00
   use_cuda           : true
-  seed               : 2026
+  seed               : 2027
   fix_motif          : true
   ligand_cutoff      : 8.0
   omit_aa            : "C"
@@ -60,7 +60,7 @@ alphafold:
   num_diffn_samples      : 3
   num_diffn_timesteps    : 200
   express_funnel         : true
-  express_top_k          : 10
+  express_top_k          : 12
   express_diffn_timesteps: 60
   use_esm_embeddings     : true
   use_cuda               : true
@@ -153,7 +153,7 @@ md:
   include_all_passed: true
   max_eval         : 6
   workers          : 0
-  md_ns            : 1.0
+  md_ns            : 0.4
   temperature_k    : 310.0
   n_frames         : 20
   check_apo        : true

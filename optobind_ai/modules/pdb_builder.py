@@ -1044,8 +1044,23 @@ def _place_allosteric_reporter(
         if cn > 1e-6:
             pref_dir = np.asarray(core_dir, dtype=np.float64) / cn
 
-    # Grille sphérique déterministe de 26 directions unitaires + pref_dir + open_dir
-    raw_dirs: list[np.ndarray] = [pref_dir, open_dir]
+    # Grille sphérique déterministe : cône dense autour de pref_dir (cœur protéique N/C-ter)
+    # complété par les 26 directions cubiques (garantit un placement dans la cavité concave
+    # interne plutôt que sur la face convexe exposée au solvant).
+    raw_dirs: list[np.ndarray] = [pref_dir]
+    if core_dir is not None:
+        ref_u = np.array([0.0, 0.0, 1.0]) if abs(pref_dir[2]) < 0.85 else np.array([1.0, 0.0, 0.0])
+        u1 = np.cross(pref_dir, ref_u)
+        u1 /= float(np.linalg.norm(u1))
+        u2 = np.cross(pref_dir, u1)
+        for theta_deg in (18.0, 34.0, 50.0, 66.0):
+            th = math.radians(theta_deg)
+            cth, sth = math.cos(th), math.sin(th)
+            for phi_deg in range(0, 360, 30):
+                ph = math.radians(phi_deg)
+                v = cth * pref_dir + sth * (math.cos(ph) * u1 + math.sin(ph) * u2)
+                raw_dirs.append(v / float(np.linalg.norm(v)))
+    raw_dirs.append(open_dir)
     for dx in (-1.0, 0.0, 1.0):
         for dy in (-1.0, 0.0, 1.0):
             for dz in (-1.0, 0.0, 1.0):
@@ -1067,13 +1082,16 @@ def _place_allosteric_reporter(
             rot_z = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
             rot_ligs.append(tilted @ rot_z.T)
 
+    best_core_coords: np.ndarray | None = None
+    best_core_score: float = -1e9
     best_valid_coords: np.ndarray | None = None
     best_valid_score: float = -1e9
     fallback_coords: np.ndarray | None = None
     fallback_clearance: float = -1.0
 
-    # Balayer les couches de distance [target_distance .. target_distance + 3.0]
-    for dist_shift in (0.0, 0.5, 1.0, 1.6, 2.2, 3.0):
+    # Balayer les couches de distance [target_distance .. target_distance + 2.8]
+    # (reste strictement <= 9,6 Å pour garantir un couplage allostérique fort <= 10,5 Å)
+    for dist_shift in (0.0, 0.5, 1.0, 1.6, 2.2, 2.8):
         cur_dist = float(target_distance) + dist_shift
         for d_vec in raw_dirs:
             ref = np.array([1.0, 0.0, 0.0]) if abs(d_vec[0]) < 0.85 else np.array([0.0, 1.0, 0.0])
@@ -1089,6 +1107,7 @@ def _place_allosteric_reporter(
             for r_lig in rot_ligs:
                 cand = (r_lig @ basis.T) + center_pos
                 if len(obstacle_coords) == 0:
+                    best_core_coords = cand
                     best_valid_coords = cand
                     best_valid_score = 100.0
                     break
@@ -1103,18 +1122,31 @@ def _place_allosteric_reporter(
                     # Atomes obstacles dans la coquille de paroi allostérique partagée [min_clearance .. 5.5 Å]
                     obs_min = np.min(dists, axis=0)
                     n_wall = int(np.sum((obs_min >= min_clearance) & (obs_min <= 5.5)))
-                    # Bonus fort pour l'alignement cœur protéique + paroi partagée, pénalité d'éloignement
-                    score = 2.0 * min(n_wall, 12) + 6.0 * core_align - 3.0 * dist_shift
+                    # Priorité absolue à l'hémisphère cœur (core_align >= 0.35) quand core_dir est fourni :
+                    # évite d'expulser le fluorophore sur la face convexe externe du motif.
+                    if core_dir is not None and core_align >= 0.35:
+                        c_score = 18.0 * core_align + 1.5 * min(n_wall, 10) - 2.2 * dist_shift
+                        if c_score > best_core_score:
+                            best_core_score = c_score
+                            best_core_coords = cand
+                    score = 1.8 * min(n_wall, 10) + 12.0 * core_align - 2.5 * dist_shift
                     if score > best_valid_score:
                         best_valid_score = score
                         best_valid_coords = cand
             if len(obstacle_coords) == 0 and best_valid_coords is not None:
                 break
-        # Arrêt anticipé dès qu'une pose sans clash orientée vers le cœur avec paroi partagée est trouvée
-        if best_valid_coords is not None and dist_shift >= 0.5:
+        # Arrêt anticipé UNIQUEMENT si une pose orientée cœur (core_dir) est trouvée
+        if core_dir is not None:
+            if best_core_coords is not None and dist_shift >= 1.0:
+                break
+        elif best_valid_coords is not None and dist_shift >= 0.5:
             break
 
-    best_coords = best_valid_coords if best_valid_coords is not None else fallback_coords
+    best_coords = (
+        best_core_coords
+        if best_core_coords is not None
+        else (best_valid_coords if best_valid_coords is not None else fallback_coords)
+    )
 
     placed: list[dict[str, Any]] = []
     assert best_coords is not None

@@ -536,6 +536,25 @@ def _start_cloudflare_tunnel(port: int) -> str | None:
     if public_url and not registered:
         print(f"  [CLOUDFLARE WARN] Tunnel pas encore enregistré après 25s : {' | '.join(cf_tail[-3:])}", flush=True)
         time.sleep(2.0)
+    # Attendre la propagation DNS effective du sous-domaine trycloudflare.com avant d'afficher l'URL
+    if public_url:
+        import socket
+        host = urlparse(public_url).hostname or ""
+        if host:
+            dns_deadline = time.time() + 45.0
+            dns_ready = False
+            while time.time() < dns_deadline:
+                try:
+                    socket.getaddrinfo(host, 443)
+                    dns_ready = True
+                    break
+                except OSError:
+                    time.sleep(2.0)
+            if not dns_ready:
+                print(
+                    f"  [CLOUDFLARE INFO] Propagation DNS encore en cours pour {host} — attendez 30-60s si NXDOMAIN.",
+                    flush=True,
+                )
     return public_url
 
 

@@ -1640,11 +1640,12 @@ def run_boltz2_pocket_maturation(
         eligible = list(b2_tested)
 
     def _mat_parent_rank(v: ValidationResult) -> tuple[int, int, float, float]:
+        # Priorité absolue aux biosenseurs géométriquement couplés (<= 10,5 Å) puis pose consensus Boltz-2
+        dist_ok = 1 if (v.target_reporter_dist_a is None or float(v.target_reporter_dist_a) <= 10.5) else 0
         lig_ok = 1 if (v.boltz2_ligand_shift_a is not None and float(v.boltz2_ligand_shift_a) <= 6.0) else 0
-        dist_ok = 1 if (v.target_reporter_dist_a is None or float(v.target_reporter_dist_a) <= 13.0) else 0
         cons = float(v.boltz2_consensus_score or 0.0)
         prob = float(v.boltz2_bind_prob or 0.0)
-        return (lig_ok, dist_ok, round(cons + 25.0 * prob, 2), float(v.plddt_mean or 0.0))
+        return (dist_ok, lig_ok, round(cons + 25.0 * prob, 2), float(v.plddt_mean or 0.0))
 
     ranked = sorted(eligible, key=_mat_parent_rank, reverse=True)
     parents: list[ValidationResult] = []
