@@ -1321,9 +1321,13 @@ class TestPdbBuilderAndOptimizations:
             _shard_tasks_for_workers,
         )
 
-        # A100-80GB -> 3 workers ; A100-40GB -> 2 workers ; L4 22.5GB -> 1 worker
-        assert _detect_optimal_chai_workers(9, 100, use_cuda=True, vram_gb_override=79.2) == 3
+        # A100-80GB (<=250 AA) -> 4w ; (251-350 AA) -> 3w ; (351-600 AA) -> 2w ; (>600 AA) -> 1w
+        assert _detect_optimal_chai_workers(9, 100, use_cuda=True, vram_gb_override=79.2) == 4
+        assert _detect_optimal_chai_workers(9, 300, use_cuda=True, vram_gb_override=79.2) == 3
+        assert _detect_optimal_chai_workers(9, 500, use_cuda=True, vram_gb_override=79.2) == 2
+        assert _detect_optimal_chai_workers(9, 700, use_cuda=True, vram_gb_override=79.2) == 1
         assert _detect_optimal_chai_workers(9, 100, use_cuda=True, vram_gb_override=40.0) == 2
+        assert _detect_optimal_chai_workers(9, 450, use_cuda=True, vram_gb_override=40.0) == 1
         assert _detect_optimal_chai_workers(9, 100, use_cuda=True, vram_gb_override=22.5) == 1
         assert _detect_optimal_chai_workers(2, 100, use_cuda=True, vram_gb_override=79.2) == 2
 
@@ -2492,6 +2496,7 @@ class TestPdbBuilderAndOptimizations:
         from optobind_ai.modules.md_relax import (
             build_rdkit_ligand_openmm_xml,
             compute_md_stability_score,
+            detect_optimal_md_parallelism,
             is_openmm_available,
             run_openmm_md_validation,
             run_openmm_state_md,
@@ -2520,6 +2525,17 @@ class TestPdbBuilderAndOptimizations:
         sel = select_md_candidates(cands, cfg=DEFAULT_CONFIG, target_pdb=tgt_zn)
         assert len(sel) == 5
         assert all(v.passed for v in sel)
+
+        # 1bis. Auto-scaling adaptatif OpenMM (VRAM × longueur AA)
+        assert detect_optimal_md_parallelism(8, 150, free_vram_gb_override=15.0) == 1   # T4
+        assert detect_optimal_md_parallelism(8, 150, free_vram_gb_override=22.0) == 2   # L4
+        assert detect_optimal_md_parallelism(8, 150, free_vram_gb_override=39.0) == 4   # A100-40 (<=200 AA)
+        assert detect_optimal_md_parallelism(8, 300, free_vram_gb_override=39.0) == 2   # A100-40 (201-400 AA)
+        assert detect_optimal_md_parallelism(8, 300, free_vram_gb_override=78.0) == 3   # A100-80 (201-400 AA)
+        assert detect_optimal_md_parallelism(8, 550, free_vram_gb_override=78.0) == 2   # A100-80 (401-700 AA)
+        assert detect_optimal_md_parallelism(8, 550, free_vram_gb_override=39.0) == 1   # A100-40 (>400 AA)
+        assert detect_optimal_md_parallelism(8, 800, free_vram_gb_override=78.0) == 1   # >700 AA -> 1w partout
+        assert detect_optimal_md_parallelism(8, 150, use_cuda=False) == 1               # CPU -> 1w
 
         # 2. Scoring dynamique MD (0–100)
         s_great = compute_md_stability_score(

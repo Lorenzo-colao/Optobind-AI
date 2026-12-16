@@ -112,17 +112,25 @@ def run_rfdiffusion(
     seed      = cfg.get("seed", 42)
     use_cuda  = cfg.get("use_cuda", True)
 
+    max_aa_len = int(backbone_len[1]) if backbone_len else 150
     default_workers = min(2, max(1, n_variants))
     try:
         import torch
         if use_cuda and torch.cuda.is_available():
             vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
-            if vram_gb >= 60:    # A100-80GB / H100 : ~2.65 Go/worker → jusqu'à 6 workers GPU (~16 Go)
+            if vram_gb >= 60:    # A100-80GB / H100 : ~2.65 Go/worker → jusqu'à 6 workers GPU
                 default_workers = min(6, n_variants)
             elif vram_gb >= 30:  # A100-40GB : jusqu'à 3 workers GPU simultanés
                 default_workers = min(3, n_variants)
+            elif vram_gb < 18:   # T4 15 Go : 1 worker sûr si grande protéine
+                default_workers = min(2 if max_aa_len <= 200 else 1, n_variants)
     except ImportError:
         pass
+    # Garde-fou longueur AA (mémoire d'attention quadratique RoseTTAFold)
+    if max_aa_len > 400:
+        default_workers = max(1, min(default_workers, 2 if default_workers >= 6 else 1))
+    elif max_aa_len > 250:
+        default_workers = max(1, default_workers // 2)
     raw_workers = cfg.get("num_workers", 0)
     if raw_workers is None or str(raw_workers).strip().lower() in ("", "0", "auto", "none"):
         num_workers = default_workers

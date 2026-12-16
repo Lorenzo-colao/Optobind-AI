@@ -528,7 +528,14 @@ def _detect_optimal_chai_workers(
         except Exception:
             pass
 
-    if max_seq_len <= 350:
+    if max_seq_len <= 250:
+        if vram_gb >= 72.0:
+            return min(4, n_tasks)
+        if vram_gb >= 60.0:
+            return min(3, n_tasks)
+        if vram_gb >= 36.0:
+            return min(2, n_tasks)
+    elif max_seq_len <= 350:
         if vram_gb >= 60.0:
             return min(3, n_tasks)
         if vram_gb >= 36.0:

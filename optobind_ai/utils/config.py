@@ -165,7 +165,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "top_k"            : 4,      # Top-4 meilleurs candidats évalués (évite de rater un champion #3–#4)
         "include_all_passed": True,  # Couvre automatiquement tous les candidats PASS jusqu'à max_eval
         "max_eval"         : 6,      # Plafond GPU max (~4–6 min total sur A100)
-        "md_ns"            : 1.0,    # Durée de production MD par état (ns, solvant implicite OBC2 à 310 K)
+        "workers"          : 0,      # 0 = auto-scaling VRAM × longueur AA (1–4 workers CUDA + anti-OOM séquentiel)
+        "md_ns"            : 1.0,    # Durée de production MD par état (ns, solvant implicite GBn2 à 310 K)
         "temperature_k"    : 310.0,  # Température physiologique (37 °C)
         "n_frames"         : 20,     # Nombre de snapshots analysés sur la trajectoire
         "check_apo"        : True,   # Simule aussi l'état OFF (Apo) en mode biosenseur (ΔLig_RMSD & ΔPhoto)

@@ -192,8 +192,9 @@ md:
   enabled          : true          # Active la relaxation OpenMM + Mini-MD 310 K sur les meilleurs candidats
   top_k            : 4             # Top-4 candidats évalués (évite de manquer un champion classé #3–#4)
   include_all_passed: true         # Couvre tous les candidats PASS jusqu'à max_eval
-  max_eval         : 6             # Plafond GPU max (~4–6 min total sur A100)
-  md_ns            : 1.0           # Durée de production MD par état (ns, solvant implicite OBC2 à 310 K)
+  max_eval         : 6             # Plafond GPU max (~1–2 min sur A100 en parallèle CUDA)
+  workers          : 0             # 0 = auto-scaling VRAM × longueur AA (T4:1, L4:2, A100/H100:2–4 + anti-OOM auto)
+  md_ns            : 1.0           # Durée de production MD par état (ns, solvant implicite GBn2 à 310 K)
   temperature_k    : 310.0         # Température physiologique (37 °C)
   n_frames         : 20            # Snapshots analysés pour RMSD protéine, RMSD ligand & photophysique dynamique
   check_apo        : true          # Simule aussi l'état Apo en mode biosenseur (contraste dynamique ON/OFF)

@@ -99,6 +99,71 @@ def is_openmm_available() -> bool:
         return False
 
 
+def detect_optimal_md_parallelism(
+    n_tasks                : int,
+    max_seq_len            : int,
+    *,
+    use_cuda               : bool = True,
+    cfg                    : dict[str, Any] | None = None,
+    free_vram_gb_override  : float | None = None,
+    total_vram_gb_override : float | None = None,
+) -> int:
+    """
+    Calcule le nombre optimal de simulations **OpenMM GBn2** concurrentes en croisant
+    **VRAM libre GPU** et **longueur de protéine (AA)** (car GBn2 croît quadratiquement
+    avec le nombre d'atomes ~ 16 × L_AA) :
+
+      - ``<= 200 AA`` : A100-40/80/H100 → `4w` | L4 → `2w` | T4 → `1w`
+      - ``201–400 AA`` : A100-80/H100 → `3w` | A100-40 → `2w` | L4/T4 → `1w`
+      - ``401–700 AA`` : A100-80/H100 → `2w` | A100-40/L4/T4 → `1w`
+      - ``> 700 AA`` ou CPU : `1w` (OpenMM CPU utilise déjà tous les cœurs OpenMP)
+    """
+    if n_tasks <= 1 or not use_cuda:
+        return 1
+
+    cfg_d = cfg or {}
+    exp_w = cfg_d.get("workers", cfg_d.get("md_workers"))
+    if exp_w is not None and str(exp_w).strip().lower() not in ("", "0", "auto", "none"):
+        try:
+            iv = int(exp_w)
+            if iv > 0:
+                return max(1, min(iv, n_tasks))
+        except (TypeError, ValueError):
+            pass
+
+    if free_vram_gb_override is not None or total_vram_gb_override is not None:
+        free_gb = float(free_vram_gb_override or 0.0)
+        total_gb = float(total_vram_gb_override or free_gb)
+    else:
+        from optobind_ai.modules.generators import detect_gpu_vram_gb
+        free_gb, total_gb, _ = detect_gpu_vram_gb()
+
+    avail_gb = free_gb if free_gb > 0.0 else total_gb
+    if avail_gb <= 0.0:
+        return 1
+
+    if max_seq_len <= 200:
+        if avail_gb >= 34.0:
+            workers = 4
+        elif avail_gb >= 19.0:
+            workers = 2
+        else:
+            workers = 1
+    elif max_seq_len <= 400:
+        if avail_gb >= 65.0:
+            workers = 3
+        elif avail_gb >= 34.0:
+            workers = 2
+        else:
+            workers = 1
+    elif max_seq_len <= 700:
+        workers = 2 if avail_gb >= 65.0 else 1
+    else:
+        workers = 1
+
+    return max(1, min(workers, n_tasks))
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # 1. Scoring synthétique & Sélection adaptative des candidats (Top-4 / tous PASS)
 # ──────────────────────────────────────────────────────────────────────────────
@@ -992,6 +1057,9 @@ def run_openmm_md_validation(
         )
         return validation_results
 
+    from concurrent.futures import ThreadPoolExecutor
+    from optobind_ai.modules.generators import detect_gpu_vram_gb
+
     expected_heavy: int | None = None
     if ligand_file and Path(ligand_file).is_file():
         try:
@@ -1002,44 +1070,97 @@ def run_openmm_md_validation(
         except Exception:
             expected_heavy = None
 
-    md_rows: list[dict[str, Any]] = []
+    # Construire toutes les tâches MD (Holo + Apo) et auto-scaler les workers sur (VRAM × longueur AA)
+    md_jobs: list[tuple[int, ValidationResult, str, Path, bool]] = []
     for idx_c, cand in enumerate(selected, 1):
-        t0 = time.time()
-        cand_md_dir = output_dir / cand.sequence.name / "_openmm_md"
+        md_jobs.append((idx_c, cand, "holo", Path(cand.pdb_path), False))
+        if do_apo:
+            apo_pdb = output_dir / f"{cand.sequence.name}__apo" / "pred.pdb"
+            apo_src = apo_pdb if apo_pdb.is_file() else Path(cand.pdb_path)
+            md_jobs.append((idx_c, cand, "apo", apo_src, True))
+
+    free_vram, total_vram, gpu_name = detect_gpu_vram_gb()
+    has_cuda_omm = False
+    try:
+        import openmm as _mm
+        _mm.Platform.getPlatformByName("CUDA")
+        has_cuda_omm = total_vram > 0.0
+    except Exception:
+        has_cuda_omm = False
+
+    max_seq_len = max((len(c.sequence.sequence) for c in selected), default=140)
+    n_md_workers = detect_optimal_md_parallelism(
+        n_tasks=len(md_jobs),
+        max_seq_len=max_seq_len,
+        use_cuda=has_cuda_omm,
+        cfg=md_cfg,
+        free_vram_gb_override=free_vram if has_cuda_omm else 0.0,
+        total_vram_gb_override=total_vram if has_cuda_omm else 0.0,
+    )
+    if n_md_workers > 1:
+        logger.info(
+            "  ⚡ [OPENMM MD BATCH] %d workers CUDA concurrents pour %d simulations (len_max=%d AA | %s %.1f/%.1f Go)",
+            n_md_workers, len(md_jobs), max_seq_len, gpu_name, free_vram, total_vram,
+        )
+
+    results_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    retry_jobs: list[tuple[int, ValidationResult, str, Path, bool]] = []
+    t_all = time.time()
+
+    def _run_one_job(job: tuple[int, ValidationResult, str, Path, bool]) -> tuple[tuple[str, str], dict[str, Any] | None, str | None]:
+        _, cand, state_name, src_p, strip_m = job
+        out_sub = output_dir / cand.sequence.name / "_openmm_md" / state_name
         try:
-            holo_res = run_openmm_state_md(
-                src_pdb=Path(cand.pdb_path),
-                out_dir=cand_md_dir / "holo",
+            res = run_openmm_state_md(
+                src_pdb=src_p,
+                out_dir=out_sub,
                 ligand_sdf=ligand_file,
                 md_ns=md_ns,
                 temperature_k=temp_k,
                 n_frames=n_frames,
-                strip_metals=False,
+                strip_metals=strip_m,
                 expected_heavy=expected_heavy,
                 logger=logger,
             )
+            return (cand.sequence.name, state_name), res, None
         except Exception as exc:
-            logger.warning("    ✗ [MD %d/%d] %s Holo échoué : %s", idx_c, len(selected), cand.sequence.name, exc)
-            continue
+            return (cand.sequence.name, state_name), None, str(exc)
 
-        apo_res: dict[str, Any] | None = None
-        if do_apo:
-            apo_pdb = output_dir / f"{cand.sequence.name}__apo" / "pred.pdb"
-            apo_src = apo_pdb if apo_pdb.is_file() else Path(cand.pdb_path)
-            try:
-                apo_res = run_openmm_state_md(
-                    src_pdb=apo_src,
-                    out_dir=cand_md_dir / "apo",
-                    ligand_sdf=ligand_file,
-                    md_ns=md_ns,
-                    temperature_k=temp_k,
-                    n_frames=n_frames,
-                    strip_metals=True,
-                    expected_heavy=expected_heavy,
-                    logger=logger,
-                )
-            except Exception as exc:
-                logger.debug("    [MD] %s Apo ignoré : %s", cand.sequence.name, exc)
+    if n_md_workers > 1:
+        with ThreadPoolExecutor(max_workers=n_md_workers) as pool:
+            for job, (key, res, err) in zip(md_jobs, pool.map(_run_one_job, md_jobs)):
+                if res is not None:
+                    results_by_key[key] = res
+                elif err and any(tok in err.lower() for tok in ("cuda", "memory", "oom", "context")):
+                    retry_jobs.append(job)
+                else:
+                    logger.warning("    ✗ [MD] %s (%s) échoué : %s", key[0], key[1], err)
+        if retry_jobs:
+            logger.warning(
+                "  ⚠ [OPENMM ANTI-OOM] %d simulation(s) basculée(s) en mode séquentiel sûr (1 worker)...",
+                len(retry_jobs),
+            )
+            for job in retry_jobs:
+                key, res, err = _run_one_job(job)
+                if res is not None:
+                    results_by_key[key] = res
+                else:
+                    logger.warning("    ✗ [MD] %s (%s) échoué en séquentiel : %s", key[0], key[1], err)
+    else:
+        for job in md_jobs:
+            key, res, err = _run_one_job(job)
+            if res is not None:
+                results_by_key[key] = res
+            else:
+                logger.warning("    ✗ [MD] %s (%s) échoué : %s", key[0], key[1], err)
+
+    md_rows: list[dict[str, Any]] = []
+    dt_total = time.time() - t_all
+    for idx_c, cand in enumerate(selected, 1):
+        holo_res = results_by_key.get((cand.sequence.name, "holo"))
+        if not holo_res:
+            continue
+        apo_res = results_by_key.get((cand.sequence.name, "apo"))
 
         h_prot = holo_res.get("prot_rmsd_a")
         h_lig = holo_res.get("lig_rmsd_a")
@@ -1067,7 +1188,6 @@ def run_openmm_md_validation(
         cand.metadata["md_final_pdb"] = str(holo_res["final_pdb"])
         cand.metadata["md_platform"] = holo_res.get("platform", "")
 
-        dt_s = time.time() - t0
         delta_str = (
             f" | Apo(Lig={a_lig:.2f} Å, ΔLig={a_lig - h_lig:+.2f} Å)"
             if (a_lig is not None and h_lig is not None)
@@ -1075,7 +1195,7 @@ def run_openmm_md_validation(
         )
         logger.info(
             "    ✓ [MD %d/%d | %s | %.1fs] %s | MD_Score=%.1f/100 | Holo(Prot=%s Å, Lig=%s Å, Photo=%s, Clash=%d)%s",
-            idx_c, len(selected), holo_res.get("platform", "CPU"), dt_s,
+            idx_c, len(selected), holo_res.get("platform", "CPU"), dt_total / max(1, len(selected)),
             cand.sequence.name, md_score,
             f"{h_prot:.2f}" if h_prot is not None else "N/A",
             f"{h_lig:.2f}" if h_lig is not None else "N/A",
