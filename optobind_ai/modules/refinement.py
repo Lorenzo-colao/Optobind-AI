@@ -444,16 +444,30 @@ def run_iterative_refinement(
     pdbs_dir.mkdir(parents=True, exist_ok=True)
     fasta_dir.mkdir(parents=True, exist_ok=True)
 
+    from optobind_ai.modules.validation import detect_target_metals, is_geometrically_viable_biosensor
+    _val_cfg_ref = cfg.get("validation", {}) or {}
+    _has_metal_ref = bool(target_pdb and Path(target_pdb).is_file() and detect_target_metals(Path(target_pdb)))
+    _min_met_ref = int(_val_cfg_ref.get("min_metal_coord", 2))
+    _max_dist_ref = float(_val_cfg_ref.get("max_target_reporter_dist_a", 10.5))
+
     for cycle in range(1, n_cycles + 1):
         # Ne sauter Auto-Refine que si l'objectif PASS est déjà atteint AVEC une interface
-        # réelle (ipTM >= 0.45 sur GPU, ou 0.0 en dry-run) afin d'affiner aussi les poches faibles.
+        # réelle (ipTM >= 0.45 sur GPU, ou 0.0 en dry-run) ET un couplage géométrique valide
+        # (métal intact + cible↔fluo <= 10.5 Å) afin d'affiner aussi les poches faibles ou découplées.
         n_strong_pass = sum(
             1 for v in all_val_results
-            if v.passed and (v.iptm is None or float(v.iptm) == 0.0 or float(v.iptm) >= 0.45)
+            if v.passed
+            and (v.iptm is None or float(v.iptm) == 0.0 or float(v.iptm) >= 0.45)
+            and is_geometrically_viable_biosensor(
+                v,
+                has_metal_target=_has_metal_ref,
+                min_metal_bonds=_min_met_ref,
+                max_target_reporter_dist_a=_max_dist_ref,
+            )
         )
         if not always_run and n_strong_pass >= target_min_pass:
             logger.info(
-                "  ✓ [AUTO-REFINE] Déjà %d candidat(s) PASS à forte interface (objectif >= %d) — affinement non requis.",
+                "  ✓ [AUTO-REFINE] Déjà %d candidat(s) PASS couplés à forte interface (objectif >= %d) — affinement non requis.",
                 n_strong_pass, target_min_pass,
             )
             break
@@ -469,11 +483,17 @@ def run_iterative_refinement(
             logger.info("  [AUTO-REFINE] Aucun squelette prédit exploitable pour l'affinement.")
             break
 
-        # Privilégier les parents dont le motif cristallin est fidèle (< 2.0 Å)
-        # afin que l'affinement n'ancre pas un motif déjà dérivé.
+        # Privilégier les parents géométriquement couplés (métal intact + cible↔fluo <= 10.5 Å)
+        # et fidèles au motif cristallin (< 2.0 Å) afin de ne pas affiner un leurre découplé.
         ranked = sorted(
             eligible,
             key=lambda v: (
+                1 if is_geometrically_viable_biosensor(
+                    v,
+                    has_metal_target=_has_metal_ref,
+                    min_metal_bonds=_min_met_ref,
+                    max_target_reporter_dist_a=_max_dist_ref,
+                ) else 0,
                 1 if v.passed else 0,
                 1 if (v.motif_rmsd != float("inf") and v.motif_rmsd <= 2.0) else 0,
                 v.composite_score,
@@ -724,7 +744,11 @@ def run_multistate_switch_refinement(
       3. Re-valide en **Chai-1 Holo** puis en **Allostérie différentielle (Apo + Compétiteur)**
          afin d'injecter de nouveaux candidats à fort contraste ON/OFF avant **Boltz-2**.
     """
-    from optobind_ai.modules.validation import run_differential_allostery_validation
+    from optobind_ai.modules.validation import (
+        detect_target_metals,
+        is_geometrically_viable_biosensor,
+        run_differential_allostery_validation,
+    )
 
     ref_cfg = cfg.get("refinement", {})
     if (
@@ -735,28 +759,50 @@ def run_multistate_switch_refinement(
     ):
         return scaffolds, sequences, validation_results
 
+    val_cfg_sw = cfg.get("validation", {}) or {}
+    has_metal_target = bool(target_pdb and Path(target_pdb).is_file() and detect_target_metals(Path(target_pdb)))
+    min_metal_bonds = int(val_cfg_sw.get("min_metal_coord", 2))
+    max_tgt_rep_dist = float(val_cfg_sw.get("max_target_reporter_dist_a", 10.5))
+    min_holo_photo = float(val_cfg_sw.get("min_holo_photophysics", 35.0))
+
     target_min_switch = float(ref_cfg.get("target_min_switch", 35.0))
     switch_skip_min_plddt = float(ref_cfg.get("switch_skip_min_plddt", 88.0))
     tested_allo = [v for v in validation_results if v.allosteric_switch_score is not None]
     if not tested_allo:
         return scaffolds, sequences, validation_results
 
-    # Ne sauter le cycle ON/OFF que si un candidat DÉJÀ bien replié (pLDDT >= 88, fidèle au motif)
-    # et de bon signe photophysique (ΔPhoto >= 0, jamais inversé !) dépasse target_min_switch.
-    # Évite qu'un candidat mou ou à photophysique inversée ne court-circuite l'optimisation des champions.
+    def _viable_sw(v: ValidationResult) -> bool:
+        return is_geometrically_viable_biosensor(
+            v,
+            has_metal_target=has_metal_target,
+            min_metal_bonds=min_metal_bonds,
+            max_target_reporter_dist_a=max_tgt_rep_dist,
+        )
+
+    # Ne sauter le cycle ON/OFF que si un candidat DÉJÀ :
+    #   - bien replié (pLDDT >= 88, fidèle au motif),
+    #   - géométriquement couplé (métal intact + cible↔fluo <= 10.5 Å — évite qu'un leurre à 27 Å saute Switch !),
+    #   - lumineux en Holo (Photo >= 35) et de bon signe photophysique (ΔPhoto >= 0, jamais inversé !),
+    #   - et commutant (Switch >= target_min_switch).
     qualified_switch = [
         v for v in tested_allo
         if float(v.allosteric_switch_score or 0.0) >= target_min_switch
         and float(v.plddt_mean or 0.0) >= switch_skip_min_plddt
         and (v.motif_rmsd <= 1.5 or v.rmsd <= 2.0)
+        and _viable_sw(v)
+        and (v.photophysics_score is None or float(v.photophysics_score) >= min_holo_photo)
         and (v.delta_photophysics_on_off is None or float(v.delta_photophysics_on_off) >= 0.0)
     ]
     best_switch = max(float(v.allosteric_switch_score or 0.0) for v in tested_allo)
     if qualified_switch and not bool(ref_cfg.get("always_run_switch", False)):
         best_q = max(qualified_switch, key=lambda v: float(v.allosteric_switch_score or 0.0))
         logger.info(
-            "  ✓ [MULTI-STATE SWITCH] Candidat robuste déjà commutant (%s : Switch=%.1f/100 >= %.1f, pLDDT=%.1f) — cycle ON/OFF non requis.",
-            best_q.sequence.name, float(best_q.allosteric_switch_score or 0.0), target_min_switch, best_q.plddt_mean,
+            "  ✓ [MULTI-STATE SWITCH] Candidat robuste et couplé déjà commutant (%s : Switch=%.1f/100 >= %.1f, pLDDT=%.1f, Dist=%s Å) — cycle ON/OFF non requis.",
+            best_q.sequence.name,
+            float(best_q.allosteric_switch_score or 0.0),
+            target_min_switch,
+            best_q.plddt_mean,
+            f"{best_q.target_reporter_dist_a:.1f}" if best_q.target_reporter_dist_a is not None else "N/A",
         )
         return scaffolds, sequences, validation_results
 
@@ -784,6 +830,7 @@ def run_multistate_switch_refinement(
     ranked = sorted(
         eligible,
         key=lambda v: (
+            1 if _viable_sw(v) else 0,
             1 if v.passed else 0,
             1 if v.plddt_mean >= switch_min_plddt else 0,
             1 if (v.motif_rmsd != float("inf") and v.motif_rmsd <= 2.0) else 0,

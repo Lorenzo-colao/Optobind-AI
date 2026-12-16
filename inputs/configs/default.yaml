@@ -108,6 +108,11 @@ validation:
   max_ramachandran_outliers_pct: 2.0 # % max de résidus hors zones autorisées du diagramme de Ramachandran
   min_hbond_density       : 0.15   # Densité minimale de liaisons H (H-bonds / 100 Å² de surface enfouie ΔSASA)
   max_liabilities         : 1      # Tolérance pièges chimiques de séquence (1 = 1 motif mineur DG/DP toléré)
+  max_target_reporter_dist_a: 10.5 # Distance max cible↔fluorophore (Å) pour garantir un couplage allostérique réel
+  min_holo_photophysics   : 35.0   # Score photophysique Holo minimal (0–100, bloque les fluorophores tordus/éteints)
+  min_allosteric_switch_for_pass: 20.0 # Score Switch ON/OFF minimal (0–100) pour conserver PASS en mode biosenseur
+  require_boltz2_for_pass : true   # Interdit un PASS non validé par Boltz-2 dès que Boltz-2 a tourné dans le run
+  require_allostery_for_pass: true # Interdit un PASS biosenseur non validé en ON/OFF dès que 3bis a tourné
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Module 3-Refine — Boucle Itérative d'Affinement Ciblé (Auto-Refine)
@@ -136,7 +141,9 @@ refinement:
 # ─────────────────────────────────────────────────────────────────────────────
 allostery:
   enabled          : true          # Active le double repliement ON/OFF + contre-sélection sur le Top-K
-  top_k            : 3             # Nombre max de meilleurs candidats évalués en batch GPU unique
+  top_k            : 3             # Nombre minimal de meilleurs candidats évalués en batch GPU unique
+  include_all_passed: true         # Couvre tous les candidats PASS géométriquement couplés (max_passed_eval)
+  max_passed_eval  : 8             # Plafond GPU de sécurité pour Allostérie ON/OFF
   check_apo        : true          # Repliement état OFF (sans cible) pour quantifier le contraste ON/OFF
   check_competitor : true          # Contre-sélection sur compétiteur (ex: Mg2+ pour Zn2+/Ca2+)
   competitor       : "auto"        # "auto" | symbole métal ("MG","CA","ZN") | SMILES | chemin .sdf
@@ -146,7 +153,9 @@ allostery:
 # ─────────────────────────────────────────────────────────────────────────────
 boltz2:
   enabled          : true          # Active le consensus Chai-1 ↔ Boltz-2 + prédiction ΔG / Kd sur le Top-K
-  top_k            : 5             # Nombre de meilleurs candidats ré-évalués en une session batch GPU unique
+  top_k            : 5             # Nombre minimal de meilleurs candidats ré-évalués en session batch GPU unique
+  include_all_passed: true         # Couvre tous les candidats PASS géométriquement couplés (max_passed_eval)
+  max_passed_eval  : 12            # Plafond GPU de sécurité pour Boltz-2
   recycling_steps  : 3             # Recycles PairFormer Boltz-2
   sampling_steps   : 100           # Pas de diffusion Boltz-2 (100 = rapide/précis, 200 = production max)
   diffusion_samples: 1             # Nombre de poses échantillonnées par candidat

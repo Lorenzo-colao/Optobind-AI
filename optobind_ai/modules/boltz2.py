@@ -549,21 +549,55 @@ def run_boltz2_orthogonal_validation(
     Garanti non-bloquant : si le binaire ``boltz`` n'est pas encore installé sur la machine,
     journalise la commande d'installation et laisse le pipeline se poursuivre normalement.
     """
+    from optobind_ai.modules.validation import is_geometrically_viable_biosensor
+
     b2_cfg = cfg.get("boltz2", {})
     if not b2_cfg.get("enabled", True) or not validation_results:
         return validation_results
 
     top_k = max(1, int(b2_cfg.get("top_k", 5)))
+    include_all_passed = bool(b2_cfg.get("include_all_passed", True))
+    max_passed_eval = max(top_k, int(b2_cfg.get("max_passed_eval", 12)))
+
+    val_cfg = cfg.get("validation", {}) or {}
+    has_metal_target = bool(target_pdb and Path(target_pdb).is_file() and detect_target_metals(Path(target_pdb)))
+    min_metal_bonds = int(val_cfg.get("min_metal_coord", 2))
+    max_tgt_rep_dist = float(val_cfg.get("max_target_reporter_dist_a", 10.5))
+
+    def _viable(v: ValidationResult) -> bool:
+        return is_geometrically_viable_biosensor(
+            v,
+            has_metal_target=has_metal_target,
+            min_metal_bonds=min_metal_bonds,
+            max_target_reporter_dist_a=max_tgt_rep_dist,
+        )
+
+    # Prioriser les candidats PASS géométriquement couplés (métal intact + cible↔fluo <= 10.5 Å)
+    # et couvrir tous les PASS viables afin qu'aucun candidat PASS ne contourne Boltz-2.
     ranked = sorted(
         validation_results,
-        key=lambda v: (1 if v.passed else 0, v.composite_score, v.plddt_mean),
+        key=lambda v: (
+            1 if (v.passed and _viable(v)) else 0,
+            1 if _viable(v) else 0,
+            1 if v.passed else 0,
+            v.composite_score,
+            v.plddt_mean,
+        ),
         reverse=True,
     )
-    top_candidates = ranked[:top_k]
+    top_candidates = list(ranked[:top_k])
+    if include_all_passed:
+        for cand in ranked[top_k:]:
+            if len(top_candidates) >= max_passed_eval:
+                break
+            if cand.passed and _viable(cand):
+                top_candidates.append(cand)
 
+    extra_note = f" (dont +{len(top_candidates) - min(top_k, len(ranked))} PASS couplé(s))" if len(top_candidates) > top_k else ""
     logger.info(
-        "  ▸ Validation Orthogonale & Affinité Boltz-2 (Top %d candidats)",
+        "  ▸ Validation Orthogonale & Affinité Boltz-2 (%d candidat(s)%s)",
         len(top_candidates),
+        extra_note,
     )
 
     # ── Mode dry_run : simulation thermodynamique & consensus instantanée ────

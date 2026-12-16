@@ -1907,6 +1907,163 @@ class TestPdbBuilderAndOptimizations:
         assert c_res["n_clashes"] >= 3
         assert c_res["pocket_burial_score"] < b_res["pocket_burial_score"] - 40.0
 
+    def test_anti_illusion_gate_no_untested_pass_and_switch_distance_guard(self, tmp_path):
+        """
+        Vérifie la fermeture hermétique des 2 failles détectées sur le run A100 :
+          1. Allostérie ON/OFF et Boltz-2 priorisent les PASS géométriquement couplés
+             (métal intact + cible↔fluo <= 10.5 Å) et couvrent tous les PASS viables au-delà de top_k.
+          2. apply_post_validation_biosensor_gate interdit qu'un candidat non testé
+             (Boltz2=N/A ou Switch=N/A quand le module a tourné), tordu (Photo < 35) ou inversé (ΔPhoto < -5)
+             conserve PASS, tout en préservant les vrais biosenseurs validés et les binders non-biosenseurs.
+          3. run_multistate_switch_refinement refuse qu'un leurre découplé (Met-Lig=27.6 Å) ou
+             à fluorophore éteint (Photo < 35) court-circuite le cycle Multi-State Switch.
+        """
+        import logging
+        from optobind_ai.modules.boltz2 import run_boltz2_orthogonal_validation
+        from optobind_ai.modules.refinement import run_multistate_switch_refinement
+        from optobind_ai.modules.validation import (
+            apply_post_validation_biosensor_gate,
+            run_differential_allostery_validation,
+        )
+        from optobind_ai.utils.config import DEFAULT_CONFIG
+        from optobind_ai.utils.io_helpers import DesignedSequence, Scaffold, ValidationResult
+
+        logger = logging.getLogger("test_anti_illusion")
+        tgt_bio = tmp_path / "metal_bio.pdb"
+        tgt_bio.write_text(
+            "REMARK   OptoBind-AI Automated Target PDB Builder (mode=metal_site, source=1CLL)\n"
+            "REMARK   OPTOBIND BIOSENSOR: true\n"
+            "ATOM      1  CA  ASP A   1       0.000   0.000   0.000  1.00 92.00           C\n"
+            "HETATM    2 CA    CA A 100       2.300   0.000   0.000  1.00 92.00          CA\n"
+            "END\n",
+            encoding="utf-8",
+        )
+        tgt_binder = tmp_path / "pure_binder.pdb"
+        tgt_binder.write_text(
+            "REMARK   OptoBind-AI Automated Target PDB Builder (mode=protein_binder, source=TEST)\n"
+            "REMARK   OPTOBIND BIOSENSOR: false\n"
+            "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 92.00           C\n"
+            "END\n",
+            encoding="utf-8",
+        )
+        lig = Path("inputs/ligands/DFHBI-1T.sdf")
+
+        def _mk(idx: int, score: float, dist: float, metal: int = 6, photo: float = 65.0, passed: bool = True) -> ValidationResult:
+            sc = Scaffold(index=idx, pdb_path=tgt_bio, run_id="t", n_residues=20)
+            sq = DesignedSequence(
+                index=idx, scaffold=sc,
+                sequence=f"MKEAEKLAKELKAEIEKL{'A' if idx % 2 == 0 else 'V'}E",
+                fasta_path=tmp_path / f"s{idx}.fa", mpnn_score=0.5,
+            )
+            return ValidationResult(
+                sequence=sq, pdb_path=tgt_bio, plddt_mean=93.5, rmsd=0.6, motif_rmsd=0.3,
+                n_metal_coord=metal, target_reporter_dist_a=dist, photophysics_score=photo,
+                composite_score=score, passed=passed,
+            )
+
+        # 1. Un leurre découplé (27.6 Å, score 89) ne doit pas évincer 2 PASS couplés (7.4 Å, 8.9 Å)
+        decoy_far = _mk(1, score=89.0, dist=27.6)
+        coupled_a = _mk(2, score=77.8, dist=7.4)
+        coupled_b = _mk(3, score=75.7, dist=8.9)
+        coupled_c = _mk(4, score=74.0, dist=6.8)
+        cfg_sel = {
+            **DEFAULT_CONFIG,
+            "allostery": {**DEFAULT_CONFIG["allostery"], "top_k": 2, "include_all_passed": True, "max_passed_eval": 6},
+            "boltz2": {**DEFAULT_CONFIG["boltz2"], "top_k": 2, "include_all_passed": True, "max_passed_eval": 6},
+        }
+        run_differential_allostery_validation(
+            [decoy_far, coupled_a, coupled_b, coupled_c], lig, tgt_bio, tmp_path / "allo", True, cfg_sel, logger
+        )
+        # Les 3 PASS couplés doivent tous être testés (et même au-delà de top_k=2), pas le leurre à 27.6 Å
+        assert coupled_a.allosteric_switch_score is not None
+        assert coupled_b.allosteric_switch_score is not None
+        assert coupled_c.allosteric_switch_score is not None
+        assert decoy_far.allosteric_switch_score is None
+
+        run_boltz2_orthogonal_validation(
+            [decoy_far, coupled_a, coupled_b, coupled_c], lig, tgt_bio, tmp_path / "b2", True, cfg_sel, logger
+        )
+        assert coupled_a.boltz2_consensus_score is not None
+        assert coupled_b.boltz2_consensus_score is not None
+        assert coupled_c.boltz2_consensus_score is not None
+        assert decoy_far.boltz2_consensus_score is None
+
+        # 2. Gate Anti-Illusion : bloque N/A (Boltz2/Allo), fluo tordu (Photo<35), switch faible/inversé ; préserve vrai biosenseur
+        true_bio = _mk(10, score=84.0, dist=7.2, photo=68.0)
+        true_bio.allosteric_switch_score = 42.0
+        true_bio.delta_photophysics_on_off = +24.0
+        true_bio.boltz2_plddt = 94.0
+        true_bio.boltz2_consensus_score = 78.0
+        true_bio.boltz2_ligand_shift_a = 1.8
+        true_bio.boltz2_metal_shift_a = 0.5
+        true_bio.boltz2_bind_prob = 0.72
+
+        untested_pass = _mk(11, score=77.8, dist=7.5, photo=62.0)  # Boltz2=N/A & Switch=N/A
+        twisted_pass = _mk(12, score=76.0, dist=7.5, photo=23.0)   # DFHO tordu (éteint)
+        twisted_pass.allosteric_switch_score = 38.0
+        twisted_pass.delta_photophysics_on_off = +10.0
+        twisted_pass.boltz2_plddt = 93.0
+        twisted_pass.boltz2_consensus_score = 72.0
+        twisted_pass.boltz2_ligand_shift_a = 1.9
+        twisted_pass.boltz2_metal_shift_a = 0.4
+        twisted_pass.boltz2_bind_prob = 0.70
+
+        inverted_pass = _mk(13, score=80.0, dist=8.0, photo=55.0)  # Switch inversé ΔPhoto=-45
+        inverted_pass.allosteric_switch_score = 22.0
+        inverted_pass.delta_photophysics_on_off = -45.0
+        inverted_pass.boltz2_plddt = 93.0
+        inverted_pass.boltz2_consensus_score = 70.0
+        inverted_pass.boltz2_ligand_shift_a = 2.0
+        inverted_pass.boltz2_metal_shift_a = 0.5
+        inverted_pass.boltz2_bind_prob = 0.65
+
+        n_dem = apply_post_validation_biosensor_gate(
+            [true_bio, untested_pass, twisted_pass, inverted_pass], tgt_bio, DEFAULT_CONFIG, logger
+        )
+        assert n_dem == 3
+        assert true_bio.passed is True
+        assert untested_pass.passed is False
+        assert "Boltz2=N/A" in untested_pass.metadata["biosensor_gate_reasons"]
+        assert "Allostérie ON/OFF=N/A" in untested_pass.metadata["biosensor_gate_reasons"]
+        assert twisted_pass.passed is False and "Photo=" in twisted_pass.metadata["biosensor_gate_reasons"]
+        assert inverted_pass.passed is False and "ΔPhoto=" in inverted_pass.metadata["biosensor_gate_reasons"]
+
+        # Un binder pur (OPTOBIND BIOSENSOR: false) validé Boltz-2 sans Switch/Photo doit rester PASS
+        pure_b = _mk(14, score=82.0, dist=0.0, metal=0, photo=0.0)
+        pure_b.target_reporter_dist_a = None
+        pure_b.photophysics_score = None
+        pure_b.boltz2_plddt = 92.0
+        pure_b.boltz2_consensus_score = 74.0
+        pure_b.boltz2_bind_prob = 0.75
+        assert apply_post_validation_biosensor_gate([pure_b], tgt_binder, DEFAULT_CONFIG, logger) == 0
+        assert pure_b.passed is True
+
+        # 3. Switch Skip Gate : un leurre à 27.6 Å avec Switch=38 et ΔPhoto=+42.5 NE DOIT PAS sauter Module 3bis-Switch
+        far_sw = _mk(20, score=88.9, dist=27.6, photo=59.2)
+        far_sw.allosteric_switch_score = 38.0
+        far_sw.delta_photophysics_on_off = +42.5
+        coupled_dim = _mk(21, score=77.0, dist=7.4, photo=23.0)
+        coupled_dim.allosteric_switch_score = 40.0
+        coupled_dim.delta_photophysics_on_off = +15.0
+
+        cfg_sw = {
+            **DEFAULT_CONFIG,
+            "refinement": {**DEFAULT_CONFIG["refinement"], "enabled": True, "multistate_switch": True, "target_min_switch": 35.0},
+            "allostery": {**DEFAULT_CONFIG["allostery"], "enabled": True},
+        }
+        sc_sw, _, _ = run_multistate_switch_refinement(
+            validation_results=[far_sw, coupled_dim],
+            scaffolds=[far_sw.sequence.scaffold, coupled_dim.sequence.scaffold],
+            sequences=[far_sw.sequence, coupled_dim.sequence],
+            target_pdb=tgt_bio, ligand_file=lig,
+            pdbs_dir=tmp_path / "sw_pdbs", fasta_dir=tmp_path / "sw_fa",
+            resolved_contigs="1-20", run_id="sw", dry_run=True, cfg=cfg_sw, logger=logger,
+        )
+        # Switch DOIT s'être déclenché (nouveaux scaffolds 201+) et avoir choisi coupled_dim en Parent #1 avant far_sw !
+        assert len(sc_sw) > 2
+        assert sc_sw[2].metadata.get("refined_from") == coupled_dim.sequence.name
+
+
 
 
 

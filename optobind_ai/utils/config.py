@@ -83,6 +83,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_ramachandran_outliers_pct" : 2.0,   # Seuil max d'angles dièdres interdits (% Ramachandran outliers)
         "min_hbond_density"             : 0.15,  # Densité min de liaisons H (H-bonds / 100 Å² de ΔSASA)
         "max_liabilities"               : 1,     # Nombre max de pièges chimiques tolérés (NG, DG, DP...)
+        "max_target_reporter_dist_a"    : 10.5,  # Distance max cible↔fluorophore (Å) pour un couplage allostérique réel
+        "min_holo_photophysics"         : 35.0,  # Photophysique Holo min (0–100, bloque les fluorophores tordus/éteints)
+        "min_allosteric_switch_for_pass": 20.0,  # Score Switch ON/OFF min (0–100) pour conserver PASS en mode biosenseur
+        "require_boltz2_for_pass"       : True,  # Exige une validation Boltz-2 effective dès que Boltz-2 tourne dans le run
+        "require_allostery_for_pass"    : True,  # Exige une validation ON/OFF effective en mode biosenseur dès que 3bis tourne
     },
     "refinement": {
         "enabled"              : True,   # Boucle itérative d'affinement ciblé (Auto-Refine)
@@ -106,14 +111,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "allostery": {
         "enabled"          : True,   # Validation différentielle Apo vs Holo (ON/OFF) & sélectivité
-        "top_k"            : 3,      # Nombre de meilleurs candidats évalués en session batch GPU unique
+        "top_k"            : 3,      # Nombre minimal de meilleurs candidats évalués en session batch GPU unique
+        "include_all_passed": True,  # Inclut automatiquement tous les PASS géométriquement couplés (jusqu'à max_passed_eval)
+        "max_passed_eval"  : 8,      # Plafond GPU max si un run génère de nombreux PASS couplés
         "check_apo"        : True,   # État OFF : replier sans la cible (vérifier fermeture dépendante de la cible)
         "check_competitor" : True,   # Contre-sélection : replier avec un compétiteur physiologique / leurre
         "competitor"       : "auto", # "auto" (ex: Zn2+->Mg2+, Ca2+->Mg2+), symbole métal ("MG","CA"), SMILES ou .sdf
     },
     "boltz2": {
         "enabled"          : True,   # Validation orthogonale & affinité quantitative ΔG / Kd (Boltz-2 MIT)
-        "top_k"            : 5,      # Top-K candidats Chai-1 évalués en une session batch GPU unique
+        "top_k"            : 5,      # Top-K minimal candidats Chai-1 évalués en une session batch GPU unique
+        "include_all_passed": True,  # Inclut automatiquement tous les PASS géométriquement couplés (jusqu'à max_passed_eval)
+        "max_passed_eval"  : 12,     # Plafond GPU max si un run génère de nombreux PASS couplés
         "recycling_steps"  : 3,      # Recycles PairFormer Boltz-2
         "sampling_steps"   : 100,    # Pas de diffusion Boltz-2 (100 = rapide & précis, 200 = production max)
         "diffusion_samples": 1,      # Échantillons par candidat

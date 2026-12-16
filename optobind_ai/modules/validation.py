@@ -2329,6 +2329,26 @@ def compute_allosteric_switch_score(
     return round(_cl(100.0 * acc / total_w, 0.0, 100.0), 1)
 
 
+def is_geometrically_viable_biosensor(
+    res: ValidationResult,
+    *,
+    has_metal_target: bool = False,
+    min_metal_bonds: int = 2,
+    max_target_reporter_dist_a: float = 10.5,
+) -> bool:
+    """
+    Vérifie les invariants géométriques 3D connus dès Chai-1 Holo (universel :
+    site métallique, poche ligand, domaine cible + tout fluorophore) :
+      - Coordination métallique intacte si la cible contient un métal,
+      - Couplage allostérique 3D cible↔fluorophore <= ``max_target_reporter_dist_a``.
+    """
+    if has_metal_target and int(res.n_metal_coord or 0) < min_metal_bonds:
+        return False
+    if res.target_reporter_dist_a is not None and float(res.target_reporter_dist_a) > max_target_reporter_dist_a:
+        return False
+    return True
+
+
 def run_differential_allostery_validation(
     validation_results: list[ValidationResult],
     ligand_file       : Path,
@@ -2340,7 +2360,8 @@ def run_differential_allostery_validation(
 ) -> list[ValidationResult]:
     """
     Exécute en **une seule session GPU batch VRAM persistante** la validation différentielle
-    des Top-K meilleurs candidats :
+    des Top-K meilleurs candidats (en priorisant les candidats ``PASS`` géométriquement
+    couplés et en couvrant par défaut tous les ``PASS`` viables) :
       1. **État OFF (Apo)** : repliement sans cible pour quantifier le contraste ON/OFF
          (``delta_burial_pct``, ``delta_iptm_on_off``, ``holo_apo_pocket_rmsd``).
       2. **Contre-sélection (Off-Target)** : repliement avec le compétiteur physiologique
@@ -2351,28 +2372,56 @@ def run_differential_allostery_validation(
     if not allo_cfg.get("enabled", True) or not validation_results:
         return validation_results
 
-
     top_k = max(1, int(allo_cfg.get("top_k", 3)))
+    include_all_passed = bool(allo_cfg.get("include_all_passed", True))
+    max_passed_eval = max(top_k, int(allo_cfg.get("max_passed_eval", 8)))
     check_apo = bool(allo_cfg.get("check_apo", True))
     check_comp = bool(allo_cfg.get("check_competitor", True))
     if not check_apo and not check_comp:
         return validation_results
 
-
     comp_spec = resolve_competitor_spec(allo_cfg.get("competitor", "auto"), target_pdb, logger) if check_comp else None
 
-    # Sélectionner strictement les Top-K candidats (zéro gaspillage GPU sur les faibles variants)
+    val_cfg = cfg.get("validation", {}) or {}
+    has_metal_target = bool(target_pdb and Path(target_pdb).is_file() and detect_target_metals(Path(target_pdb)))
+    min_metal_bonds = int(val_cfg.get("min_metal_coord", 2))
+    max_tgt_rep_dist = float(val_cfg.get("max_target_reporter_dist_a", 10.5))
+
+    def _viable(v: ValidationResult) -> bool:
+        return is_geometrically_viable_biosensor(
+            v,
+            has_metal_target=has_metal_target,
+            min_metal_bonds=min_metal_bonds,
+            max_target_reporter_dist_a=max_tgt_rep_dist,
+        )
+
+    # Prioriser les candidats PASS géométriquement couplés (métal intact + cible↔fluo <= 10.5 Å)
+    # afin qu'un leurre éloigné (ex. 27 Å) n'évince jamais de vrais candidats biosenseurs.
     ranked = sorted(
         validation_results,
-        key=lambda v: (1 if v.passed else 0, v.composite_score, v.plddt_mean),
+        key=lambda v: (
+            1 if (v.passed and _viable(v)) else 0,
+            1 if _viable(v) else 0,
+            1 if v.passed else 0,
+            v.composite_score,
+            v.plddt_mean,
+        ),
         reverse=True,
     )
-    top_candidates = ranked[:top_k]
+    top_candidates = list(ranked[:top_k])
+    if include_all_passed:
+        for cand in ranked[top_k:]:
+            if len(top_candidates) >= max_passed_eval:
+                break
+            if cand.passed and _viable(cand):
+                top_candidates.append(cand)
 
     comp_desc = comp_spec["name"] if comp_spec else "aucun (non-métal / auto)"
+    extra_note = f" (dont +{len(top_candidates) - min(top_k, len(ranked))} PASS couplé(s))" if len(top_candidates) > top_k else ""
     logger.info(
-        "  ▸ Validation Allostérique ON/OFF (Top %d) | Apo=%s | Compétiteur=%s",
+        "  ▸ Validation Allostérique ON/OFF (%d candidat(s)%s) | Apo=%s | Compétiteur=%s",
         len(top_candidates),
+        extra_note,
         "ON" if check_apo else "OFF",
         comp_desc,
     )
@@ -2685,10 +2734,16 @@ def apply_post_validation_biosensor_gate(
     """
     Garde-fou final anti-illusion exécuté APRÈS les Modules 3bis (Apo/Off-Target)
     et 3ter (Boltz-2 ΔG/Kd & décalages orthogonaux) afin qu'aucun faux positif
-    ne conserve le badge ``PASS`` :
-      1. Cible métallique : ``n_metal_coord >= min(2, expected_metal_bonds)``
-      2. Consensus orthogonal Boltz-2 : ``MetΔ <= 3.0 Å``, ``LigΔ <= 4.0 Å``, ``P(bind) >= 0.45``
-      3. Couplage allostérique 3D : ``target_reporter_dist_a <= 10.5 Å`` (pas de boucle pendante)
+    ni aucun candidat non testé ne conserve le badge ``PASS`` :
+      1. Cible métallique : ``n_metal_coord >= min_metal_coord``
+      2. Couplage allostérique 3D : ``target_reporter_dist_a <= 10.5 Å`` (pas de boucle pendante)
+      3. Consensus orthogonal Boltz-2 : obligatoire dès que Boltz-2 a tourné dans le run,
+         avec ``MetΔ <= 3.0 Å``, ``LigΔ <= 4.0 Å``, ``P(bind) >= 0.45``
+      4. Mode biosenseur (toute cible + tout fluorophore) :
+         - Photophysique Holo minimale ``photophysics_score >= 35.0`` (anti-TICT / fluo tordu)
+         - Validation Allostérie ON/OFF obligatoire dès que l'allostérie a tourné dans le run,
+           avec ``allosteric_switch_score >= 20.0`` et ``delta_photophysics_on_off >= -5.0``
+           (bloque les switchs inversés ON→OFF).
 
     Returns
     -------
@@ -2699,26 +2754,70 @@ def apply_post_validation_biosensor_gate(
     if not bool(val_cfg.get("biosensor_integrity_gate", True)):
         return 0
 
+    from optobind_ai.modules.pdb_builder import extract_biosensor_metadata
+
+    meta = extract_biosensor_metadata(Path(target_pdb)) if (target_pdb and Path(target_pdb).is_file()) else {}
+    explicit_biosensor = meta.get("biosensor")
+    if explicit_biosensor is False:
+        is_biosensor_run = False
+    elif explicit_biosensor is True:
+        is_biosensor_run = True
+    else:
+        is_biosensor_run = any(
+            (r.photophysics_score is not None or r.target_reporter_dist_a is not None)
+            for r in validation_results
+        )
+
     has_metal_target = bool(target_pdb and Path(target_pdb).is_file() and detect_target_metals(Path(target_pdb)))
     min_metal_bonds = int(val_cfg.get("min_metal_coord", 2))
     max_b2_met_shift = float(val_cfg.get("max_boltz2_metal_shift_a", 3.0))
     max_b2_lig_shift = float(val_cfg.get("max_boltz2_ligand_shift_a", 4.0))
     min_b2_bind_prob = float(val_cfg.get("min_boltz2_bind_prob", 0.45))
     max_tgt_rep_dist = float(val_cfg.get("max_target_reporter_dist_a", 10.5))
+    min_holo_photo = float(val_cfg.get("min_holo_photophysics", 35.0))
+    min_switch_pass = float(val_cfg.get("min_allosteric_switch_for_pass", 20.0))
+    min_delta_photo = float(val_cfg.get("min_delta_photophysics_for_pass", -5.0))
+    require_b2 = bool(val_cfg.get("require_boltz2_for_pass", True))
+    require_allo = bool(val_cfg.get("require_allostery_for_pass", True))
+
+    # Détecter si Boltz-2 / Allostérie ont réellement tourné dans ce run : évite les faux rejets
+    # quand le binaire boltz est absent ou le module désactivé, tout en bloquant tout PASS non testé.
+    boltz2_ran = any(
+        (r.boltz2_consensus_score is not None or r.boltz2_plddt is not None)
+        for r in validation_results
+    )
+    allostery_ran = any(
+        r.allosteric_switch_score is not None
+        for r in validation_results
+    )
 
     demoted = 0
     for res in validation_results:
         reasons: list[str] = []
         if has_metal_target and res.n_metal_coord < min_metal_bonds:
             reasons.append(f"Metal={res.n_metal_coord} (< {min_metal_bonds} liaisons)")
+        if res.target_reporter_dist_a is not None and res.target_reporter_dist_a > max_tgt_rep_dist:
+            reasons.append(f"Met-Lig={res.target_reporter_dist_a:.1f}Å (>{max_tgt_rep_dist:.1f}Å)")
+
+        has_b2 = (res.boltz2_consensus_score is not None or res.boltz2_plddt is not None)
+        if require_b2 and boltz2_ran and not has_b2:
+            reasons.append("Boltz2=N/A (non validé orthogonalement)")
         if res.boltz2_metal_shift_a is not None and res.boltz2_metal_shift_a > max_b2_met_shift:
             reasons.append(f"Boltz2 MetΔ={res.boltz2_metal_shift_a:.2f}Å (>{max_b2_met_shift:.1f}Å)")
         if res.boltz2_ligand_shift_a is not None and res.boltz2_ligand_shift_a > max_b2_lig_shift:
             reasons.append(f"Boltz2 LigΔ={res.boltz2_ligand_shift_a:.2f}Å (>{max_b2_lig_shift:.1f}Å)")
         if res.boltz2_bind_prob is not None and res.boltz2_bind_prob < min_b2_bind_prob:
             reasons.append(f"Boltz2 P(bind)={res.boltz2_bind_prob:.2f} (<{min_b2_bind_prob:.2f})")
-        if res.target_reporter_dist_a is not None and res.target_reporter_dist_a > max_tgt_rep_dist:
-            reasons.append(f"Met-Lig={res.target_reporter_dist_a:.1f}Å (>{max_tgt_rep_dist:.1f}Å)")
+
+        if is_biosensor_run:
+            if res.photophysics_score is not None and res.photophysics_score < min_holo_photo:
+                reasons.append(f"Photo={res.photophysics_score:.1f} (<{min_holo_photo:.0f}, fluorophore tordu/éteint)")
+            if require_allo and allostery_ran and res.allosteric_switch_score is None:
+                reasons.append("Allostérie ON/OFF=N/A (non testé)")
+            if res.allosteric_switch_score is not None and res.allosteric_switch_score < min_switch_pass:
+                reasons.append(f"Switch={res.allosteric_switch_score:.1f} (<{min_switch_pass:.0f})")
+            if res.delta_photophysics_on_off is not None and res.delta_photophysics_on_off < min_delta_photo:
+                reasons.append(f"ΔPhoto={res.delta_photophysics_on_off:+.1f} (switch inversé <{min_delta_photo:+.0f})")
 
         if reasons:
             res.metadata["biosensor_gate_reasons"] = "; ".join(reasons)
