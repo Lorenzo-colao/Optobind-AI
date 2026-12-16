@@ -1860,7 +1860,13 @@ class TestPdbBuilderAndOptimizations:
                     )
                     serial += 1
                     res_id += 1
-            # Ion métallique à 6.5 Å du centre
+            # Ion métallique à 6.5 Å du centre + 3 oxygènes coordinateurs intactes (2.3 Å)
+            for idx_d, (dx, dy, dz) in enumerate(((2.3, 0.0, 0.0), (0.0, 2.3, 0.0), (0.0, -2.3, 0.0)), 1):
+                lines.append(
+                    f"ATOM  {serial:5d}  OD1 ASP A{res_id:4d}    {6.5 + dx:8.3f}{dy:8.3f}{dz:8.3f}  1.00 20.00           O\n"
+                )
+                serial += 1
+                res_id += 1
             lines.append(f"HETATM{serial:5d} CA    CA M   1       6.500   0.000   0.000  1.00 20.00          CA\n")
             serial += 1
             # Fluorophore 5 atomes centré sur lig_offset
@@ -1884,9 +1890,22 @@ class TestPdbBuilderAndOptimizations:
         assert b_res["has_ligand"] is True and s_res["has_ligand"] is True
         assert b_res["enclosure_axes"] == 6
         assert b_res["contacts"] >= 14
-        assert b_res["pocket_burial_score"] >= 85.0
+        assert b_res["pocket_burial_score"] >= 75.0
         assert s_res["pocket_burial_score"] <= 35.0
-        assert b_res["pocket_burial_score"] > s_res["pocket_burial_score"] + 50.0
+        assert b_res["pocket_burial_score"] > s_res["pocket_burial_score"] + 45.0
+
+        # Vérifier aussi qu'une cavité enfouie avec clashs (< 1.8 Å) est sévèrement pénalisée
+        clash_pdb = tmp_path / "clashing.pdb"
+        clash_pdb.write_text(
+            buried_pdb.read_text(encoding="utf-8").replace(
+                "END\n",
+                "ATOM     99  CB  ALA A  99       0.000   0.000   0.200  1.00 20.00           C\nEND\n",
+            ),
+            encoding="utf-8",
+        )
+        c_res = score_scaffold_pocket_burial(clash_pdb)
+        assert c_res["n_clashes"] >= 3
+        assert c_res["pocket_burial_score"] < b_res["pocket_burial_score"] - 40.0
 
 
 

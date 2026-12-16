@@ -445,11 +445,16 @@ def run_iterative_refinement(
     fasta_dir.mkdir(parents=True, exist_ok=True)
 
     for cycle in range(1, n_cycles + 1):
-        n_passed = sum(1 for v in all_val_results if v.passed)
-        if not always_run and n_passed >= target_min_pass:
+        # Ne sauter Auto-Refine que si l'objectif PASS est déjà atteint AVEC une interface
+        # réelle (ipTM >= 0.45 sur GPU, ou 0.0 en dry-run) afin d'affiner aussi les poches faibles.
+        n_strong_pass = sum(
+            1 for v in all_val_results
+            if v.passed and (v.iptm is None or float(v.iptm) == 0.0 or float(v.iptm) >= 0.45)
+        )
+        if not always_run and n_strong_pass >= target_min_pass:
             logger.info(
-                "  ✓ [AUTO-REFINE] Déjà %d candidat(s) PASS (objectif >= %d) — affinement non requis.",
-                n_passed, target_min_pass,
+                "  ✓ [AUTO-REFINE] Déjà %d candidat(s) PASS à forte interface (objectif >= %d) — affinement non requis.",
+                n_strong_pass, target_min_pass,
             )
             break
 

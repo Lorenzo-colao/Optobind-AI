@@ -1139,6 +1139,8 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
         "r_over_rg": 9.99,
         "target_lig_dist": None,
         "min_clearance": 9.99,
+        "n_clashes": 0,
+        "metal_coord": None,
     }
     if not pdb_path.is_file():
         return default
@@ -1150,7 +1152,9 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
 
     prot_xyz: list[list[float]] = []
     prot_res_ids: list[tuple[str, int]] = []
+    prot_donors_xyz: list[list[float]] = []
     ca_xyz: list[list[float]] = []
+    ca_by_chain: dict[str, list[list[float]]] = {}
     metal_xyz: list[list[float]] = []
     org_groups: dict[tuple[str, str, int], list[list[float]]] = {}
 
@@ -1177,8 +1181,11 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
         if rec == "ATOM":
             prot_xyz.append([x, y, z])
             prot_res_ids.append((ch, rseq))
+            if elem in ("N", "O", "S") and aname not in ("N", "C", "CA"):
+                prot_donors_xyz.append([x, y, z])
             if aname == "CA":
                 ca_xyz.append([x, y, z])
+                ca_by_chain.setdefault(ch, []).append([x, y, z])
         else:
             if rname in water_names:
                 continue
@@ -1210,6 +1217,8 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
     r_over_rg = float(np.linalg.norm(lig_com - prot_com) / rg)
     dists = np.linalg.norm(lig_arr[:, None, :] - prot_arr[None, :, :], axis=-1)
     min_clearance = float(np.min(dists))
+    n_clashes = int(np.sum(dists < 2.2))
+    n_severe_clashes = int(np.sum(dists < 1.8))
 
     # Nombre de résidus protéiques uniques en contact direct (<= 4.8 Å)
     atom_min_d = np.min(dists, axis=0)
@@ -1231,25 +1240,53 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
         dots = near_unit @ axes.T  # (N_near, 6)
         enclosure_axes = int(np.sum(np.max(dots, axis=0) >= 0.45))
 
-    # Distance cible <-> fluorophore (si métal ou 2ᵉ ligand cible présent)
+    # Distance cible <-> fluorophore + intégrité coordination métallique (si ion présent)
     target_lig_dist: float | None = None
+    metal_coord: int | None = None
     if metal_xyz:
-        t_com = np.mean(np.asarray(metal_xyz, dtype=np.float64), axis=0)
+        m_arr = np.asarray(metal_xyz, dtype=np.float64)
+        t_com = np.mean(m_arr, axis=0)
         target_lig_dist = float(np.linalg.norm(lig_com - t_com))
+        if prot_donors_xyz:
+            d_arr = np.asarray(prot_donors_xyz, dtype=np.float64)
+            m_dists = np.linalg.norm(m_arr[:, None, :] - d_arr[None, :, :], axis=-1)
+            metal_coord = int(np.sum(np.min(m_dists, axis=0) <= 2.85))
+        else:
+            metal_coord = 0
     elif len(group_items) >= 2:
         other_idx = 0 if flr_idx != 0 else 1
         t_com = np.mean(np.asarray(group_items[other_idx][1], dtype=np.float64), axis=0)
         target_lig_dist = float(np.linalg.norm(lig_com - t_com))
+
+    # Continuité du squelette Cα par chaîne (évite faux positifs multi-chaînes protein_binder)
+    max_ca_step = 3.8
+    for pts in ca_by_chain.values():
+        if len(pts) >= 2:
+            arr_c = np.asarray(pts, dtype=np.float64)
+            step = float(np.max(np.linalg.norm(np.diff(arr_c, axis=0), axis=1)))
+            if step > max_ca_step:
+                max_ca_step = step
 
     encl_pts = 40.0 * (enclosure_axes / 6.0)
     contact_pts = 35.0 * min(n_contacts / 14.0, 1.0)
     depth_pts = 25.0 * max(0.0, min(1.0, (1.55 - r_over_rg) / 1.05))
     score = encl_pts + contact_pts + depth_pts
 
-    if min_clearance < 1.6:
-        score -= 15.0
+    # Pénalités strictes universelles anti-effondrement :
+    # 1. Clashs protéine↔ligand (< 2.2 Å) : un squelette qui écrase le fluorophore s'effondre en Chai-1
+    if n_clashes > 0:
+        score -= (8.0 * n_clashes + 15.0 * n_severe_clashes)
+    # 2. Site métallique cassé dans le squelette diffusé
+    if metal_coord is not None:
+        if metal_coord < 2:
+            score -= 30.0
+        elif metal_coord == 2:
+            score -= 12.0
+    # 3. Distance cible↔fluorophore excessive ou rupture Cα
     if target_lig_dist is not None and target_lig_dist > 11.0:
         score -= 15.0
+    if max_ca_step > 4.2:
+        score -= 20.0
 
     return {
         "has_ligand": True,
@@ -1259,6 +1296,8 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
         "r_over_rg": round(r_over_rg, 2),
         "target_lig_dist": round(target_lig_dist, 2) if target_lig_dist is not None else None,
         "min_clearance": round(min_clearance, 2),
+        "n_clashes": n_clashes,
+        "metal_coord": metal_coord,
     }
 
 
@@ -1382,9 +1421,9 @@ def run_boltzgen(
         )
     )
     if has_organic_lig and oversample_factor > 1.0 and n_variants >= 2:
-        num_designs = min(24, max(n_variants, int(round(n_variants * oversample_factor))))
+        num_designs = min(36, max(n_variants, int(round(n_variants * oversample_factor))))
         logger.info(
-            "  🎯 [BOLTZGEN POCKET FILTER] Sur-échantillonnage adaptatif : %d designs diffusés → sélection CPU Top-%d cavités enfouies",
+            "  🎯 [BOLTZGEN POCKET FILTER] Sur-échantillonnage adaptatif : %d designs diffusés → sélection CPU Top-%d cavités enfouies sans clash",
             num_designs, n_variants,
         )
     else:
@@ -1675,9 +1714,11 @@ def run_boltzgen(
         for rank_i, it in enumerate(kept_items):
             b = it["burial"]
             tl = f" | Cible↔Fluo={b['target_lig_dist']:.1f} Å" if b["target_lig_dist"] is not None else ""
+            mc = f" | coord={b['metal_coord']}" if b.get("metal_coord") is not None else ""
             logger.info(
-                "     ✓ Retenu [%03d] Burial=%.1f/100 | contacts=%d rés | enceinte=%d/6 | r/Rg=%.2f%s",
-                rank_i, b["pocket_burial_score"], b["contacts"], b["enclosure_axes"], b["r_over_rg"], tl,
+                "     ✓ Retenu [%03d] Burial=%.1f/100 | contacts=%d rés | enceinte=%d/6 | r/Rg=%.2f | clash=%d%s%s",
+                rank_i, b["pocket_burial_score"], b["contacts"], b["enclosure_axes"], b["r_over_rg"],
+                int(b.get("n_clashes", 0)), mc, tl,
             )
         if dropped_items:
             worst = dropped_items[-1]["burial"]
