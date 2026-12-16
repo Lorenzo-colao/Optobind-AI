@@ -1345,6 +1345,143 @@ def _resolve_safe_boltzgen_cache(cfg: dict[str, Any], logger: logging.Logger) ->
     return str(cache_path)
 
 
+def detect_gpu_vram_gb() -> tuple[float, float, str]:
+    """
+    Interroge dynamiquement la VRAM GPU réelle disponible ``(free_gb, total_gb, gpu_name)``
+    via PyTorch CUDA (``mem_get_info``) avec repli ``nvidia-smi``.
+    Retourne ``(0.0, 0.0, "CPU")`` si aucun GPU CUDA n'est détecté.
+    """
+    try:
+        import torch
+        if torch.cuda.is_available():
+            free_b, total_b = torch.cuda.mem_get_info(0)
+            name = torch.cuda.get_device_name(0)
+            return round(free_b / (1024**3), 2), round(total_b / (1024**3), 2), str(name)
+    except Exception:
+        pass
+    try:
+        smi = shutil.which("nvidia-smi")
+        if smi:
+            out = subprocess.check_output(
+                [smi, "--query-gpu=memory.free,memory.total,name", "--format=csv,noheader,nounits"],
+                text=True,
+                timeout=4,
+                stderr=subprocess.DEVNULL,
+            ).strip()
+            if out:
+                parts = [p.strip() for p in out.splitlines()[0].split(",")]
+                if len(parts) >= 2:
+                    free_gb = round(float(parts[0]) / 1024.0, 2)
+                    total_gb = round(float(parts[1]) / 1024.0, 2)
+                    name = parts[2] if len(parts) >= 3 else "NVIDIA GPU"
+                    return free_gb, total_gb, name
+    except Exception:
+        pass
+    return 0.0, 0.0, "CPU"
+
+
+def detect_optimal_boltzgen_parallelism(
+    num_designs: int,
+    max_seq_len: int,
+    *,
+    min_seq_len: int = 0,
+    use_cuda: bool = True,
+    cfg: dict[str, Any] | None = None,
+    free_vram_gb_override: float | None = None,
+    total_vram_gb_override: float | None = None,
+) -> tuple[int, int]:
+    """
+    Calcule automatiquement ``(n_workers, diffusion_batch_size)`` pour **BoltzGen**
+    en fonction de la VRAM GPU libre réelle, de la longueur de protéine et du nombre
+    de designs demandés (compatibilité universelle T4 / L4 / A100-40 / A100-80 / H100) :
+
+      - **T4 (~15 Go)**          : 1 worker, batch = 2 (~1,5×, 0 OOM)
+      - **L4 (~22 Go)**          : 2 workers, batch = 2 (~2–2,5×, 0 OOM)
+      - **A100 40 Go (~39 Go)**  : 4 workers, batch = 2–3 (~3,5×, diversité longueurs préservée)
+      - **A100 80 Go / H100**    : 4–6 workers, batch = 4 (~4,5–5×)
+
+    Garde-fous intégrés :
+      - Réduction automatique pour les grandes protéines (`> 250 AA` et `> 400 AA`),
+      - Préservation de la diversité des longueurs aléatoires (`lo..hi`) en gardant un
+        `diffusion_batch_size` modéré (au lieu de tout regrouper sur 1 seul tirage de longueur),
+      - Surcharges manuelles possibles via `boltzgen_workers` et `boltzgen_diffusion_batch_size`.
+    """
+    import math as _math
+
+    n_des = max(1, int(num_designs))
+    if not use_cuda:
+        return 1, 1
+
+    cfg_d = cfg or {}
+    exp_w = cfg_d.get("boltzgen_workers")
+    exp_b = cfg_d.get("boltzgen_diffusion_batch_size")
+
+    def _parse_pos_int(val: Any) -> int | None:
+        if val is None or str(val).strip().lower() in ("", "0", "auto", "none"):
+            return None
+        try:
+            iv = int(val)
+            return iv if iv > 0 else None
+        except (TypeError, ValueError):
+            return None
+
+    manual_w = _parse_pos_int(exp_w)
+    manual_b = _parse_pos_int(exp_b)
+
+    if free_vram_gb_override is not None or total_vram_gb_override is not None:
+        free_gb = float(free_vram_gb_override or 0.0)
+        total_gb = float(total_vram_gb_override or free_gb)
+    else:
+        free_gb, total_gb, _ = detect_gpu_vram_gb()
+
+    avail_gb = free_gb if free_gb > 0.0 else total_gb
+    if avail_gb <= 0.0 and manual_w is None and manual_b is None:
+        return 1, 1
+
+    # 1. Palier VRAM de base (1 worker BoltzGen design ≈ 3–6 Go selon batch_size)
+    if avail_gb >= 65.0:        # A100 80 Go / H100 80 Go
+        auto_w = 6 if (n_des >= 24 and max_seq_len <= 180) else 4
+        auto_b = 4
+    elif avail_gb >= 34.0:      # A100 40 Go
+        auto_w = 4
+        auto_b = 3 if n_des >= 20 else 2
+    elif avail_gb >= 19.0:      # L4 22.5–24 Go
+        auto_w = 2
+        auto_b = 2
+    elif avail_gb >= 12.0:      # T4 15–16 Go
+        auto_w = 1
+        auto_b = 2
+    else:                       # Petit GPU < 12 Go
+        auto_w = 1
+        auto_b = 1
+
+    # 2. Garde-fou longueur de protéine (attention quadratique + activations diffusion)
+    if max_seq_len > 400:
+        auto_w = max(1, auto_w // 2)
+        auto_b = 1
+    elif max_seq_len > 250:
+        auto_w = max(1, auto_w // 2)
+        auto_b = min(auto_b, 2)
+
+    workers = manual_w if manual_w is not None else auto_w
+    batch = manual_b if manual_b is not None else auto_b
+
+    # 3. Borner workers par le nombre de designs (au moins 2 designs/worker si n_des >= 2)
+    max_useful_w = max(1, n_des // 2) if n_des >= 2 else 1
+    workers = max(1, min(workers, max_useful_w))
+
+    per_worker = max(1, int(_math.ceil(n_des / workers)))
+    if manual_b is None:
+        # Si plage de longueurs variable, préserver au moins ~2 tirages de longueurs par worker
+        if max_seq_len > min_seq_len > 0 and per_worker >= 4:
+            batch = min(batch, max(2, per_worker // 2))
+        batch = max(1, min(batch, per_worker))
+    else:
+        batch = max(1, min(batch, per_worker))
+
+    return workers, batch
+
+
 def run_boltzgen(
     target_pdb: Path,
     ligand_file: Path,
@@ -1357,8 +1494,15 @@ def run_boltzgen(
 ) -> list[Scaffold]:
     """
     Exécute **BoltzGen** (diffusion tout-atome conjointe + BoltzIF/SolubleMPNN)
-    et convertit les structures produites en objets ``Scaffold`` PDB standardisés.
+    avec **auto-scaling VRAM multi-GPU (T4 / L4 / A100-40 / A100-80 / H100)**,
+    parallélisme multi-workers, ``--diffusion_batch_size`` adaptatif et **repli
+    automatique anti-OOM**, puis convertit les structures produites en objets
+    ``Scaffold`` PDB standardisés.
     """
+    import queue as _queue
+    import threading as _threading
+    import time as _time
+
     bg_bin = find_boltzgen_bin(cfg)
     if not bg_bin:
         raise FileNotFoundError(
@@ -1388,6 +1532,7 @@ def run_boltzgen(
     # Step 1 (design) diffuse parfaitement le complexe tout-atome, mais Step 2 (BoltzIF
     # FromGeneratedDataModule) cherche LIG1 dans mols.zip et échoue. On saute inverse_folding
     # interne car notre Module 2 (LigandMPNN avec omit_aa="C" + fix_motif) prend le relais !
+    parsed_spec: dict[str, Any] = {}
     try:
         parsed_spec = yaml.safe_load(spec_yaml.read_text(encoding="utf-8")) or {}
         has_file_smiles_lig = any(
@@ -1407,7 +1552,7 @@ def run_boltzgen(
     has_organic_lig = has_file_smiles_lig
     if not has_organic_lig:
         try:
-            for ent in (spec_data.get("entities") or []):
+            for ent in (parsed_spec.get("entities") or []):
                 if isinstance(ent, dict) and "ligand" in ent and isinstance(ent["ligand"], dict) and ent["ligand"].get("smiles"):
                     has_organic_lig = True
                     break
@@ -1429,67 +1574,202 @@ def run_boltzgen(
     else:
         num_designs = n_variants
 
-    cmd = [
-        bg_bin, "run", str(spec_yaml.resolve()),
-        "--output", str(work_dir.resolve()),
-        "--protocol", protocol,
-        "--num_designs", str(num_designs),
-        "--budget", str(num_designs),
-        "--devices", "1",
-        "--steps", *steps,
-    ]
-
     cache_dir = _resolve_safe_boltzgen_cache(cfg, logger)
-    if cache_dir:
-        cmd += ["--cache", str(cache_dir)]
 
-    env = os.environ.copy()
-    env["MPLBACKEND"] = "Agg"
-    env["TORCH_ALLOW_TF32_CUBLAS_OVERRIDE"] = "1"
-    env["NVIDIA_TF32_OVERRIDE"] = "1"
-    env.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
-    env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-    env.setdefault("OMP_NUM_THREADS", str(max(1, min(8, os.cpu_count() or 4))))
-    if cache_dir:
-        env["BOLTZGEN_CACHE"] = str(cache_dir)
-        env["HF_HOME"] = str(cache_dir)
-
-    logger.info("  ⚡ [BOLTZGEN] Lancement diffusion tout-atome | protocol=%s | steps=%s", protocol, ",".join(steps))
-    logger.debug("  [BOLTZGEN CMD] %s", " ".join(cmd))
-
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-        env=env,
+    use_cuda = bool(cfg.get("use_cuda", True))
+    free_vram, total_vram, gpu_name = detect_gpu_vram_gb() if use_cuda else (0.0, 0.0, "CPU")
+    n_bg_workers, diff_batch_size = detect_optimal_boltzgen_parallelism(
+        num_designs=num_designs,
+        max_seq_len=int(backbone_len[1]),
+        min_seq_len=int(backbone_len[0]),
+        use_cuda=use_cuda,
+        cfg=cfg,
+        free_vram_gb_override=free_vram if use_cuda else 0.0,
+        total_vram_gb_override=total_vram if use_cuda else 0.0,
     )
-    out_lines: list[str] = []
-    if proc.stdout:
-        for line in iter(proc.stdout.readline, ""):
-            out_lines.append(line)
-            clean = line.strip()
-            if clean and any(k in clean.lower() for k in ("design", "step", "saved", "fold", "error", "finish")):
-                logger.info("     [BoltzGen] %s", clean[:140])
-        proc.stdout.close()
 
-    ret = proc.wait()
+    base_env = os.environ.copy()
+    base_env["MPLBACKEND"] = "Agg"
+    base_env["TORCH_ALLOW_TF32_CUBLAS_OVERRIDE"] = "1"
+    base_env["NVIDIA_TF32_OVERRIDE"] = "1"
+    base_env.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
+    base_env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    threads_per_w = max(1, min(8, (os.cpu_count() or 4) // max(1, n_bg_workers)))
+    base_env["OMP_NUM_THREADS"] = str(threads_per_w)
+    base_env["MKL_NUM_THREADS"] = str(threads_per_w)
+    if cache_dir:
+        base_env["BOLTZGEN_CACHE"] = str(cache_dir)
+        base_env["HF_HOME"] = str(cache_dir)
 
-    # Collecte déterministe des structures générées (priorité aux structures finalisées / inverse-folded)
-    struct_files: list[Path] = []
-    for sub in ("final_ranked_designs", "intermediate_designs_inverse_folded", "intermediate_designs"):
-        sub_dir = work_dir / sub
-        if sub_dir.is_dir():
-            cands = sorted(list(sub_dir.rglob("*.cif")) + list(sub_dir.rglob("*.pdb")))
-            if cands:
-                struct_files = cands
-                break
-    if not struct_files:
-        struct_files = sorted(
-            p for p in (list(work_dir.rglob("*.cif")) + list(work_dir.rglob("*.pdb")))
-            if "_target.cif" not in p.name and "_motif3d." not in p.name
+    def _collect_structs_in(root_dir: Path) -> list[Path]:
+        found: list[Path] = []
+        for sub in ("final_ranked_designs", "intermediate_designs_inverse_folded", "intermediate_designs"):
+            sub_dir = root_dir / sub
+            if sub_dir.is_dir():
+                cands = sorted(list(sub_dir.rglob("*.cif")) + list(sub_dir.rglob("*.pdb")))
+                if cands:
+                    found = cands
+                    break
+        if not found and root_dir.is_dir():
+            found = sorted(
+                p for p in (list(root_dir.rglob("*.cif")) + list(root_dir.rglob("*.pdb")))
+                if "_target.cif" not in p.name and "_motif3d." not in p.name
+            )
+        return found
+
+    def _is_oom(lines: list[str], retcode: int) -> bool:
+        if retcode in (-9, 137):
+            return True
+        joined = "\n".join(lines[-40:]).lower()
+        return any(
+            tok in joined
+            for tok in (
+                "out of memory",
+                "cuda out of memory",
+                "cublas_status_alloc_failed",
+                "cuda error: out of memory",
+                "torch.outofmemoryerror",
+                "cannot allocate memory",
+            )
         )
+
+    def _has_unknown_batch_flag(lines: list[str]) -> bool:
+        joined = "\n".join(lines[-30:]).lower()
+        return "unrecognized arguments" in joined and "diffusion_batch_size" in joined
+
+    def _build_cmd(out_p: Path, count: int, bsize: int | None) -> list[str]:
+        c = [
+            bg_bin, "run", str(spec_yaml.resolve()),
+            "--output", str(out_p.resolve()),
+            "--protocol", protocol,
+            "--num_designs", str(count),
+            "--budget", str(count),
+            "--devices", "1",
+            "--steps", *steps,
+        ]
+        if bsize is not None and bsize >= 1:
+            c += ["--diffusion_batch_size", str(bsize)]
+        if cache_dir:
+            c += ["--cache", str(cache_dir)]
+        return c
+
+    def _run_batch(
+        shard_counts: list[int],
+        bsize: int | None,
+        out_prefix: str,
+    ) -> tuple[list[Path], bool, bool, list[str], int]:
+        """Exécute 1 ou N workers BoltzGen en parallèle et collecte toutes leurs structures."""
+        k = len(shard_counts)
+        worker_dirs: list[Path] = []
+        procs: list[subprocess.Popen] = []
+        log_q: _queue.Queue = _queue.Queue()
+        all_lines: list[str] = []
+        worker_lines: dict[int, list[str]] = {i: [] for i in range(k)}
+
+        def _reader(w_i: int, p_obj: subprocess.Popen) -> None:
+            if p_obj.stdout:
+                for ln in iter(p_obj.stdout.readline, ""):
+                    log_q.put((w_i, ln))
+                p_obj.stdout.close()
+            log_q.put((w_i, None))
+
+        for i, cnt in enumerate(shard_counts):
+            w_dir = work_dir if (k == 1 and out_prefix == "single") else (work_dir / f"{out_prefix}_w{i:02d}")
+            if w_dir != work_dir and w_dir.exists():
+                shutil.rmtree(w_dir, ignore_errors=True)
+            w_dir.mkdir(parents=True, exist_ok=True)
+            worker_dirs.append(w_dir)
+            cmd_i = _build_cmd(w_dir, cnt, bsize)
+            logger.debug("  [BOLTZGEN CMD W%d/%d] %s", i + 1, k, " ".join(cmd_i))
+            env_i = dict(base_env)
+            env_i["PYTHONHASHSEED"] = str(int(cfg.get("seed", 42)) + 97 * i)
+            p_i = subprocess.Popen(
+                cmd_i,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                env=env_i,
+            )
+            procs.append(p_i)
+            _threading.Thread(target=_reader, args=(i, p_i), daemon=True).start()
+            if k > 1 and i + 1 < k:
+                _time.sleep(0.35)  # Échelonne l'init CUDA & les graines RNG
+
+        alive = k
+        while alive > 0:
+            w_i, raw_ln = log_q.get()
+            if raw_ln is None:
+                alive -= 1
+                continue
+            worker_lines[w_i].append(raw_ln)
+            all_lines.append(raw_ln)
+            clean = raw_ln.strip()
+            if clean and any(tok in clean.lower() for tok in ("design", "step", "saved", "fold", "error", "finish", "memory")):
+                tag = f"BoltzGen W{w_i + 1}/{k}" if k > 1 else "BoltzGen"
+                logger.info("     [%s] %s", tag, clean[:140])
+
+        rets = [p.wait() for p in procs]
+        collected: list[Path] = []
+        any_oom = False
+        unknown_bflag = False
+        for i, (w_dir, rc) in enumerate(zip(worker_dirs, rets)):
+            if rc != 0:
+                if _is_oom(worker_lines[i], rc):
+                    any_oom = True
+                if _has_unknown_batch_flag(worker_lines[i]):
+                    unknown_bflag = True
+            collected.extend(_collect_structs_in(w_dir))
+
+        worst_ret = 0 if all(r == 0 for r in rets) else next((r for r in rets if r != 0), 1)
+        return collected, any_oom, unknown_bflag, all_lines, worst_ret
+
+    # Répartir num_designs de manière équilibrée sur n_bg_workers
+    base_q, rem = divmod(num_designs, n_bg_workers)
+    shards = [base_q + (1 if i < rem else 0) for i in range(n_bg_workers)]
+
+    gpu_tag = f"{gpu_name} ({free_vram:.1f}/{total_vram:.1f} Go VRAM)" if total_vram > 0 else "CPU"
+    logger.info(
+        "  ⚡ [BOLTZGEN] Diffusion tout-atome | protocol=%s | steps=%s | %d worker(s) × batch=%d | %s",
+        protocol, ",".join(steps), n_bg_workers, diff_batch_size, gpu_tag,
+    )
+
+    struct_files, any_oom, unknown_bflag, out_lines, ret = _run_batch(
+        shards,
+        bsize=diff_batch_size,
+        out_prefix="single" if n_bg_workers == 1 else "bg_par",
+    )
+
+    # Rétrocompatibilité CLI si une ancienne version de boltzgen n'accepte pas --diffusion_batch_size
+    if unknown_bflag and not struct_files:
+        logger.warning("  ⚠ [BOLTZGEN] Option --diffusion_batch_size non reconnue → relance sans ce flag.")
+        struct_files, any_oom, _, out_lines, ret = _run_batch(
+            shards,
+            bsize=None,
+            out_prefix="single" if n_bg_workers == 1 else "bg_compat",
+        )
+
+    # Garde-fou anti-OOM automatique : si un worker a manqué de VRAM (ou si des designs manquent
+    # avec parallélisme/batch > 1), relancer proprement en mode sûr (1 worker, batch=1).
+    if (any_oom or (len(struct_files) < n_variants and (n_bg_workers > 1 or diff_batch_size > 1))):
+        missing = max(n_variants - len(struct_files), num_designs - len(struct_files))
+        if missing > 0:
+            logger.warning(
+                "  ⚠ [BOLTZGEN ANTI-OOM] %s (%d/%d structures récupérées) → repli automatique sûr (1 worker, batch=1) pour %d design(s)...",
+                "Mémoire GPU saturée" if any_oom else "Batch parallèle incomplet",
+                len(struct_files),
+                num_designs,
+                missing,
+            )
+            fb_files, _, _, fb_lines, fb_ret = _run_batch(
+                [missing],
+                bsize=1,
+                out_prefix="oom_fallback",
+            )
+            struct_files.extend(fb_files)
+            out_lines.extend(fb_lines)
+            if fb_ret == 0 and len(struct_files) >= n_variants:
+                ret = 0
 
     if ret != 0:
         if struct_files:

@@ -169,6 +169,7 @@ class ValidationResult:
         max_ramachandran_outliers_pct: float | None = 2.0,
         min_hbond_density: float | None = None,
         max_liabilities: int | None = 0,
+        max_clashes: int | None = 1,
     ) -> bool:
         """Applique les critères de succès et met à jour ``passed``."""
         r_thresh = rmsd_threshold if rmsd_threshold is not None else rmsd_thresh
@@ -181,6 +182,7 @@ class ValidationResult:
         rama_ok  = (self.ramachandran_outliers_pct <= max_ramachandran_outliers_pct) if max_ramachandran_outliers_pct is not None else True
         hb_ok    = (self.hbond_density >= min_hbond_density) if (min_hbond_density is not None and self.delta_sasa > 0) else True
         liab_ok  = (self.n_liabilities <= max_liabilities) if max_liabilities is not None else True
+        clash_ok = (self.n_clashes <= max_clashes) if max_clashes is not None else True
         self.passed = (
             self.rmsd             < r_thresh   and
             self.plddt_mean       > p_thresh   and
@@ -190,7 +192,8 @@ class ValidationResult:
             coil_ok                            and
             rama_ok                            and
             hb_ok                              and
-            liab_ok
+            liab_ok                            and
+            clash_ok
         )
         self.compute_composite_score()
         return self.passed

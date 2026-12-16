@@ -197,6 +197,7 @@ def _score_and_build_validation_result(
     max_rama     = cfg.get("max_ramachandran_outliers_pct", DEFAULT_CONFIG["validation"].get("max_ramachandran_outliers_pct", 2.0))
     min_hbd      = cfg.get("min_hbond_density", DEFAULT_CONFIG["validation"].get("min_hbond_density", 0.15))
     max_liab     = cfg.get("max_liabilities", DEFAULT_CONFIG["validation"].get("max_liabilities", 1))
+    max_clashes  = cfg.get("max_clashes", DEFAULT_CONFIG["validation"].get("max_clashes", 1))
 
     from optobind_ai.modules.sequencing import motif_positions_from_contigs
     contigs = cfg.get("contigs", DEFAULT_CONFIG["rfdiffusion"].get("contigs", ""))
@@ -310,6 +311,7 @@ def _score_and_build_validation_result(
         max_ramachandran_outliers_pct=max_rama,
         min_hbond_density=min_hbd,
         max_liabilities=max_liab,
+        max_clashes=max_clashes,
     )
     return result
 
@@ -2123,6 +2125,7 @@ def _dry_run_validation(
         max_ramachandran_outliers_pct=vcfg.get("max_ramachandran_outliers_pct", val_def["max_ramachandran_outliers_pct"]),
         min_hbond_density=vcfg.get("min_hbond_density", val_def["min_hbond_density"]),
         max_liabilities=vcfg.get("max_liabilities", val_def["max_liabilities"]),
+        max_clashes=vcfg.get("max_clashes", val_def.get("max_clashes", 1)),
     )
     return result
 

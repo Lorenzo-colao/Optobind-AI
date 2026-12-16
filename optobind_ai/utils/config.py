@@ -28,6 +28,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "backend"             : "boltzgen",  # "boltzgen" (défaut) | "auto" | "rfdiffusion" | "bindcraft"
         "fallback_to_rfdiffusion": True,     # Repli transparent sur RFdiffusion si BoltzGen/BindCraft absent
         "boltzgen_steps"      : ["design", "inverse_folding"],
+        "boltzgen_3d_motif"   : True,
+        "boltzgen_lock_fluorophore": True,
+        "boltzgen_allosteric_distance": 6.8,
+        "boltzgen_oversample_factor": 2.0,
+        "boltzgen_workers"    : 0,           # 0 = auto-scaling VRAM (T4:1, L4:2, A100-40:4, A100-80/H100:4–6)
+        "boltzgen_diffusion_batch_size": 0,  # 0 = auto-scaling VRAM & longueur AA (2–4, repli anti-OOM à 1)
         "model_weights"       : "weights/RFDiffusionAA_paper_weights.pt",
         "num_steps"           : 200,
         "noise_scale_ca"      : 1.0,
@@ -77,6 +83,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "motif_rmsd_threshold"      : 1.5,   # Å (RMSD Cα sur les résidus du motif fonctionnel)
         "plddt_threshold"           : 90.0,  # score AlphaFold
         "clash_vdw_cutoff"          : 0.6,   # fraction de rayon de Van der Waals
+        "max_clashes"               : 1,     # Seuil max de clashs stériques pour PASS (1 toléré avant relaxation, 0 = strict)
         "max_unpaired_cys"              : 0,     # Nombre maximal de cystéines orphelines (0 = tolérance zéro)
         "max_hydrophobic_sasa_pct"      : 35.0,  # Seuil max de surface hydrophobe (V, L, I, F, W, M en % de SASA)
         "max_coil_pct"                  : 45.0,  # Seuil max de boucles/régions non structurées (% Coil)

@@ -30,6 +30,8 @@ rfdiffusion:
   boltzgen_lock_fluorophore: true  # Verrouille le fluorophore en 3D avec le site cible (paroi partagée)
   boltzgen_allosteric_distance: 6.8 # Distance cible centroïde cible↔fluorophore (Å, couplage allostérique)
   boltzgen_oversample_factor: 2.0  # Sur-échantillonne 2× en diffusion puis retient Top-N cavités les mieux enfouies (CPU 0 ms)
+  boltzgen_workers          : 0    # 0 = auto-scaling VRAM GPU (T4:1, L4:2, A100-40:4, A100-80/H100:4–6, anti-OOM auto)
+  boltzgen_diffusion_batch_size: 0 # 0 = auto-scaling VRAM & longueur AA (2–4, repli auto à 1 en cas d'OOM)
   model_weights     : "weights/RFDiffusionAA_paper_weights.pt"
   num_steps         : 25           # Nombre de pas de diffusion (25 pour CPU rapide, 200 sur GPU)
   noise_scale_ca    : 1.0
@@ -102,6 +104,7 @@ validation:
   motif_rmsd_threshold    : 1.5    # Seuil RMSD Cα motif fonctionnel (Å) — intégrité du site de liaison
   plddt_threshold         : 90.0   # pLDDT moyen requis (sur 100)
   clash_vdw_cutoff        : 0.6    # Fraction du rayon VdW pour détecter un clash
+  max_clashes             : 1      # Nombre max de clashs stériques pour PASS (1 toléré avant relaxation, 0 = strict)
   max_unpaired_cys        : 0      # Tolérance cystéines orphelines (0 = aucune tolérée pour éviter agrégation)
   max_hydrophobic_sasa_pct: 35.0   # % max de surface hydrophobe (V,L,I,F,W,M <= 35% de la surface)
   max_coil_pct            : 45.0   # % max de boucles/régions non structurées (anti-molten globule)

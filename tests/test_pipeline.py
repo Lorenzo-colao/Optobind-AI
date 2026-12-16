@@ -2063,6 +2063,105 @@ class TestPdbBuilderAndOptimizations:
         assert len(sc_sw) > 2
         assert sc_sw[2].metadata.get("refined_from") == coupled_dim.sequence.name
 
+    def test_max_clashes_gate_and_boltzgen_vram_autoscaling_anti_oom(self, tmp_path):
+        """
+        Vérifie :
+          1. Le seuil éliminatoire ``max_clashes`` dans ValidationResult.validate() (1 toléré par défaut, >=2 FAIL, 0 strict).
+          2. L'auto-scaling VRAM multi-GPU BoltzGen (T4 / L4 / A100-40 / A100-80 / grande protéine > 250 AA / CPU).
+          3. Le garde-fou anti-OOM automatique dans run_boltzgen() : si le batch parallèle OOM,
+             bascule automatiquement en mode sûr (1 worker, --diffusion_batch_size 1) sans faire planter le run.
+        """
+        import logging
+        import os
+        import stat
+        import sys
+        from optobind_ai.modules.generators import (
+            detect_optimal_boltzgen_parallelism,
+            run_boltzgen,
+        )
+        from optobind_ai.utils.io_helpers import DesignedSequence, Scaffold, ValidationResult
+
+        # 1. ValidationResult.validate() : max_clashes
+        sc = Scaffold(index=0, pdb_path=tmp_path / "s.pdb", run_id="c", n_residues=30)
+        sq = DesignedSequence(index=1, scaffold=sc, sequence="A" * 30, fasta_path=tmp_path / "s.fa")
+        for clashes, max_c, expected in [
+            (0, 1, True),
+            (1, 1, True),
+            (2, 1, False),
+            (1, 0, False),
+            (3, None, True),
+        ]:
+            vr = ValidationResult(
+                sequence=sq, pdb_path=tmp_path / "p.pdb",
+                plddt_mean=93.5, rmsd=0.6, motif_rmsd=0.3,
+                n_clashes=clashes, n_unpaired_cys=0, n_liabilities=0,
+                hydrophobic_sasa_pct=15.0, coil_pct=20.0,
+                ramachandran_outliers_pct=0.0, delta_sasa=600.0, hbond_density=0.5,
+            )
+            vr.validate(max_clashes=max_c)
+            assert vr.passed is expected
+
+        # 2. Auto-scaling VRAM multi-GPU BoltzGen (T4 / L4 / A100-40 / A100-80 / >250 AA / CPU)
+        assert detect_optimal_boltzgen_parallelism(32, 150, min_seq_len=120, free_vram_gb_override=14.8) == (1, 2)  # T4
+        assert detect_optimal_boltzgen_parallelism(32, 150, min_seq_len=120, free_vram_gb_override=22.0) == (2, 2)  # L4
+        assert detect_optimal_boltzgen_parallelism(32, 150, min_seq_len=120, free_vram_gb_override=39.0) == (4, 3)  # A100-40
+        w80, b80 = detect_optimal_boltzgen_parallelism(48, 150, min_seq_len=120, free_vram_gb_override=78.0)        # A100-80 / H100
+        assert w80 == 6 and b80 == 4
+        # Garde-fou longueur > 250 AA et > 400 AA sur A100-40
+        w_big, b_big = detect_optimal_boltzgen_parallelism(20, 300, min_seq_len=260, free_vram_gb_override=39.0)
+        assert w_big == 2 and b_big <= 2
+        w_huge, b_huge = detect_optimal_boltzgen_parallelism(20, 450, min_seq_len=420, free_vram_gb_override=39.0)
+        assert w_huge == 2 and b_huge == 1
+        # CPU -> (1, 1)
+        assert detect_optimal_boltzgen_parallelism(32, 150, use_cuda=False) == (1, 1)
+
+        # 3. Test end-to-end du repli anti-OOM sur un faux exécutable boltzgen (POSIX / WSL)
+        if os.name != "nt":
+            fake_bg = tmp_path / "fake_boltzgen.py"
+            fake_bg.write_text(
+                f"#!{sys.executable}\n"
+                "import pathlib, sys\n"
+                "args = sys.argv[1:]\n"
+                "out_dir = pathlib.Path(args[args.index('--output') + 1])\n"
+                "n_des = int(args[args.index('--num_designs') + 1])\n"
+                "bsize = int(args[args.index('--diffusion_batch_size') + 1]) if '--diffusion_batch_size' in args else 1\n"
+                "if bsize > 1:\n"
+                "    print('torch.OutOfMemoryError: CUDA out of memory.', flush=True)\n"
+                "    sys.exit(1)\n"
+                "d = out_dir / 'intermediate_designs'\n"
+                "d.mkdir(parents=True, exist_ok=True)\n"
+                "for i in range(n_des):\n"
+                "    (d / f'design_{i:02d}.pdb').write_text(\n"
+                "        'ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 20.00           C\\n'\n"
+                "        'ATOM      2  CA  GLY A   2       3.800   0.000   0.000  1.00 20.00           C\\n'\n"
+                "        'END\\n', encoding='utf-8')\n"
+                "print('Design finished.', flush=True)\n",
+                encoding="utf-8",
+            )
+            fake_bg.chmod(fake_bg.stat().st_mode | stat.S_IEXEC)
+            tgt = Path("inputs/targets/zn2+_1a1l_auto.pdb")
+            lig = Path("inputs/ligands/DFHBI-1T.sdf")
+            scaffolds = run_boltzgen(
+                target_pdb=tgt,
+                ligand_file=lig,
+                output_dir=tmp_path / "out_bg",
+                n_variants=2,
+                backbone_len=(120, 150),
+                run_id="oom_test",
+                cfg={
+                    "boltzgen_bin": str(fake_bg),
+                    "boltzgen_workers": 2,
+                    "boltzgen_diffusion_batch_size": 2,
+                    "boltzgen_oversample_factor": 1.0,
+                    "boltzgen_steps": ["design"],
+                    "use_cuda": True,
+                },
+                logger=logging.getLogger("test_oom"),
+            )
+            assert len(scaffolds) == 2
+            assert all(s.pdb_path.is_file() for s in scaffolds)
+
+
 
 
 
