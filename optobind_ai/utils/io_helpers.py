@@ -125,6 +125,11 @@ class ValidationResult:
     boltz2_delta_g_kcal          : float | None = None  # Énergie libre estimée ΔG ≈ -1.364*(6 - y) (kcal/mol)
     boltz2_kd_um                 : float | None = None  # Constante d'affinité estimée Kd / IC50 (µM)
     boltz2_consensus_score       : float | None = None  # Score orthogonal Consensus + Affinité Boltz-2 (0–100)
+    md_holo_prot_rmsd_a          : float | None = None  # Stabilité Cα protéine en Mini-MD OpenMM Holo à 310 K (Å)
+    md_holo_lig_rmsd_a           : float | None = None  # Rétention fluorophore en Mini-MD OpenMM Holo à 310 K (Å)
+    md_holo_photo_mean           : float | None = None  # Score photophysique moyen dynamique en MD Holo à 310 K (0–100)
+    md_apo_lig_rmsd_a            : float | None = None  # Mobilité/expulsion fluorophore en Mini-MD Apo à 310 K (Å)
+    md_stability_score           : float | None = None  # Score Wet-Lab Readiness OpenMM + Mini-MD (0–100)
     composite_score          : float = 0.0          # Score global multi-critères sur 100
     passed               : bool  = False
     metadata             : dict  = field(default_factory=dict)

@@ -160,6 +160,16 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "boltz_bin"        : "",     # Chemin explicite vers CLI `boltz` (auto-détecté si vide)
         "cache_dir"        : "",     # Répertoire cache poids Boltz-2 (auto Drive sur Colab si vide)
     },
+    "md": {
+        "enabled"          : True,   # Module 4 : Relaxation OpenMM L-BFGS + Mini-MD 310 K (Holo vs Apo)
+        "top_k"            : 4,      # Top-4 meilleurs candidats évalués (évite de rater un champion #3–#4)
+        "include_all_passed": True,  # Couvre automatiquement tous les candidats PASS jusqu'à max_eval
+        "max_eval"         : 6,      # Plafond GPU max (~4–6 min total sur A100)
+        "md_ns"            : 1.0,    # Durée de production MD par état (ns, solvant implicite OBC2 à 310 K)
+        "temperature_k"    : 310.0,  # Température physiologique (37 °C)
+        "n_frames"         : 20,     # Nombre de snapshots analysés sur la trajectoire
+        "check_apo"        : True,   # Simule aussi l'état OFF (Apo) en mode biosenseur (ΔLig_RMSD & ΔPhoto)
+    },
 }
 
 

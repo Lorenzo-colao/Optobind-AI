@@ -2475,6 +2475,131 @@ class TestPdbBuilderAndOptimizations:
         assert len(sc_pol) == 2 and sc_pol[-1].index == 401
         assert len(seq_pol) > 1
 
+    def test_module4_openmm_md_selection_xml_scoring_and_real_relax(self, tmp_path):
+        """
+        Vérifie Module 4 (Wet-Lab Readiness — OpenMM Relaxation + Mini-MD 310 K Holo vs Apo) :
+          1. Sélection adaptative (select_md_candidates) : Top-4 par défaut + couvre tous les PASS jusqu'à 6.
+          2. Scoring dynamique (compute_md_stability_score) : distingue un vrai biosenseur piégé Holo /
+             relâché Apo (>= 80) d'un complexe qui perd son ligand (<= 30).
+          3. Générateur XML universel RDKit -> OpenMM (build_rdkit_ligand_openmm_xml) sur DFHBI-1T.
+          4. Exécution dry-run complète + export reports/md_validation.csv + stage tracker 'md'.
+          5. Si OpenMM est installé, exécute une VRAIE minimisation + mini-MD GBn2 sur un complexe peptide + DFHBI-1T.
+        """
+        import csv
+        import logging
+        from rdkit import Chem
+        from optobind_ai.colab_worker import JobRecord
+        from optobind_ai.modules.md_relax import (
+            build_rdkit_ligand_openmm_xml,
+            compute_md_stability_score,
+            is_openmm_available,
+            run_openmm_md_validation,
+            run_openmm_state_md,
+            select_md_candidates,
+        )
+        from optobind_ai.utils.config import DEFAULT_CONFIG
+        from optobind_ai.utils.io_helpers import DesignedSequence, Scaffold, ValidationResult
+
+        logger = logging.getLogger("test_md")
+        tgt_zn = Path("inputs/targets/zn2+_1a1l_auto.pdb")
+        lig_sdf = Path("inputs/ligands/DFHBI-1T.sdf")
+
+        # 1. Sélection adaptative : 5 PASS -> tous les 5 sélectionnés (> Top-4, <= max_eval=6)
+        cands = []
+        for i in range(7):
+            sc = Scaffold(index=i, pdb_path=tgt_zn, run_id="m4", n_residues=30)
+            sq = DesignedSequence(index=1, scaffold=sc, sequence="A" * 30, fasta_path=tmp_path / f"m{i}.fa")
+            cands.append(
+                ValidationResult(
+                    sequence=sq, pdb_path=tgt_zn, plddt_mean=93.0 - i, rmsd=0.6, motif_rmsd=0.3,
+                    n_metal_coord=4, target_reporter_dist_a=7.5, photophysics_score=65.0,
+                    boltz2_consensus_score=80.0 - i * 3, composite_score=85.0 - i,
+                    passed=(i < 5),
+                )
+            )
+        sel = select_md_candidates(cands, cfg=DEFAULT_CONFIG, target_pdb=tgt_zn)
+        assert len(sel) == 5
+        assert all(v.passed for v in sel)
+
+        # 2. Scoring dynamique MD (0–100)
+        s_great = compute_md_stability_score(
+            holo_prot_rmsd_a=1.1, holo_lig_rmsd_a=1.2, holo_photo_mean=78.0,
+            apo_lig_rmsd_a=4.5, apo_photo_mean=25.0, holo_clashes=0,
+        )
+        s_bad = compute_md_stability_score(
+            holo_prot_rmsd_a=4.2, holo_lig_rmsd_a=6.0, holo_photo_mean=15.0,
+            apo_lig_rmsd_a=2.0, apo_photo_mean=50.0, holo_clashes=2,
+        )
+        assert s_great >= 90.0 and s_bad <= 15.0
+
+        # 3. Générateur XML OpenMM universel depuis SDF (DFHBI-1T)
+        mol = Chem.AddHs(Chem.SDMolSupplier(str(lig_sdf), removeHs=False)[0], addCoords=True)
+        xml_str, anames = build_rdkit_ligand_openmm_xml(mol, resname="LIG")
+        assert "<ForceField>" in xml_str and "<HarmonicBondForce>" in xml_str and "<NonbondedForce" in xml_str
+        assert len(anames) == mol.GetNumAtoms() and len(set(anames)) == len(anames)
+
+        # 4. Dry-run complet + md_validation.csv + stage tracker
+        rep_dir = tmp_path / "reports"
+        run_openmm_md_validation(cands[:2], lig_sdf, tgt_zn, tmp_path / "pdbs", rep_dir, True, DEFAULT_CONFIG, logger)
+        assert cands[0].md_stability_score is not None and cands[0].md_holo_lig_rmsd_a is not None
+        md_csv = rep_dir / "md_validation.csv"
+        assert md_csv.is_file()
+        with md_csv.open("r", encoding="utf-8-sig") as fh:
+            rows = list(csv.DictReader(fh))
+        assert len(rows) == 2 and rows[0]["md_stability_score"] != "N/A"
+
+        job = JobRecord("test_m4")
+        job.append_log("MODULE 4 : OpenMM Relaxation & Mini-MD 310 K (Holo/Apo)")
+        assert job.stage == "md" and job.progress_pct >= 96
+
+        # 5. Vrai test physique OpenMM (si installé) : minimisation + 0.5 ps MD sur peptide + DFHBI-1T
+        if is_openmm_available():
+            mini_pdb = tmp_path / "mini_complex.pdb"
+            # Petit tripeptide ALA-GLY-ALA + coordonnées 3D de DFHBI-1T à 5 Å
+            p_lines = [
+                "ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00 90.00           N\n",
+                "ATOM      2  CA  ALA A   1       1.458   0.000   0.000  1.00 90.00           C\n",
+                "ATOM      3  C   ALA A   1       2.009   1.420   0.000  1.00 90.00           C\n",
+                "ATOM      4  O   ALA A   1       1.251   2.390   0.000  1.00 90.00           O\n",
+                "ATOM      5  CB  ALA A   1       1.986  -0.760  -1.217  1.00 90.00           C\n",
+                "ATOM      6  N   GLY A   2       3.326   1.530   0.000  1.00 90.00           N\n",
+                "ATOM      7  CA  GLY A   2       3.972   2.835   0.000  1.00 90.00           C\n",
+                "ATOM      8  C   GLY A   2       5.488   2.752   0.000  1.00 90.00           C\n",
+                "ATOM      9  O   GLY A   2       6.106   1.690   0.000  1.00 90.00           O\n",
+                "ATOM     10  N   ALA A   3       6.077   3.944   0.000  1.00 90.00           N\n",
+                "ATOM     11  CA  ALA A   3       7.520   4.055   0.000  1.00 90.00           C\n",
+                "ATOM     12  C   ALA A   3       8.100   2.650   0.000  1.00 90.00           C\n",
+                "ATOM     13  O   ALA A   3       7.400   1.640   0.000  1.00 90.00           O\n",
+                "ATOM     14  CB  ALA A   3       8.000   4.850   1.210  1.00 90.00           C\n",
+                "TER\n",
+            ]
+            mol_noh = Chem.RemoveHs(Chem.SDMolSupplier(str(lig_sdf), removeHs=False)[0])
+            c_lig = mol_noh.GetConformer()
+            ser = 15
+            for i_a, atom in enumerate(mol_noh.GetAtoms()):
+                p = c_lig.GetAtomPosition(i_a)
+                el = atom.GetSymbol().upper()
+                p_lines.append(
+                    f"HETATM{ser:5d}  {el}{i_a+1:<2d} LIG L   1    {p.x + 4.0:8.3f}{p.y + 6.5:8.3f}{p.z:8.3f}  1.00 20.00          {el:>2s}\n"
+                )
+                ser += 1
+            p_lines.append("END\n")
+            mini_pdb.write_text("".join(p_lines), encoding="utf-8")
+
+            md_res = run_openmm_state_md(
+                src_pdb=mini_pdb,
+                out_dir=tmp_path / "real_omm",
+                ligand_sdf=lig_sdf,
+                md_ns=0.0005,  # 0.5 ps = 250 pas (< 1s sur CPU)
+                n_frames=2,
+                expected_heavy=mol_noh.GetNumAtoms(),
+                logger=logger,
+            )
+            assert md_res["minimized_pdb"].is_file() and md_res["final_pdb"].is_file()
+            assert md_res["clashes_post_min"] == 0
+            assert md_res["prot_rmsd_a"] is not None and md_res["lig_rmsd_a"] is not None
+
+
 
 
 

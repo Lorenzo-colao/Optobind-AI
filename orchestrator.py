@@ -417,6 +417,24 @@ def main() -> int:
             if n_demoted > 0:
                 logger.info("  🛡️ [GATE ANTI-ILLUSION] %d faux positif(s) rétrogradé(s) PASS → FAIL.", n_demoted)
 
+        # ── MODULE 4 : Wet-Lab Readiness — Relaxation OpenMM & Mini-MD 310 K (Top-4 / tous PASS) ──
+        if validation_results and cfg.get("md", {}).get("enabled", True):
+            from optobind_ai.modules.md_relax import run_openmm_md_validation
+            logger.info("")
+            logger.info("┌─ MODULE 4 : OpenMM Relaxation & Mini-MD 310 K (Holo/Apo) ───")
+            t_md = time.time()
+            run_openmm_md_validation(
+                validation_results = validation_results,
+                ligand_file        = ligand_path,
+                target_pdb         = target_path,
+                output_dir         = out_dirs["pdbs"],
+                reports_dir        = out_dirs["reports"],
+                dry_run            = args.dry_run,
+                cfg                = cfg,
+                logger             = logger,
+            )
+            logger.info("└─ Validation dynamique OpenMM terminée en %.1fs.", time.time() - t_md)
+
         # ── Annotation de solubilité (API Protein-Sol sur le Top 3) ───────────
         if validation_results:
             from optobind_ai.modules.biophysics import annotate_top_candidates_solubility

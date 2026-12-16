@@ -184,3 +184,16 @@ boltz2:
   use_msa_server   : false         # false (msa: empty) recommandé pour les protéines de novo (zéro latence MSA)
   boltz_bin        : ""            # Chemin explicite vers CLI `boltz` (auto-détecté si vide)
   cache_dir        : ""            # Cache des poids Boltz-2 (persistant Google Drive sur Colab)
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Module 4 — Wet-Lab Readiness : Relaxation OpenMM & Mini-MD 310 K (Holo/Apo)
+# ─────────────────────────────────────────────────────────────────────────────
+md:
+  enabled          : true          # Active la relaxation OpenMM + Mini-MD 310 K sur les meilleurs candidats
+  top_k            : 4             # Top-4 candidats évalués (évite de manquer un champion classé #3–#4)
+  include_all_passed: true         # Couvre tous les candidats PASS jusqu'à max_eval
+  max_eval         : 6             # Plafond GPU max (~4–6 min total sur A100)
+  md_ns            : 1.0           # Durée de production MD par état (ns, solvant implicite OBC2 à 310 K)
+  temperature_k    : 310.0         # Température physiologique (37 °C)
+  n_frames         : 20            # Snapshots analysés pour RMSD protéine, RMSD ligand & photophysique dynamique
+  check_apo        : true          # Simule aussi l'état Apo en mode biosenseur (contraste dynamique ON/OFF)

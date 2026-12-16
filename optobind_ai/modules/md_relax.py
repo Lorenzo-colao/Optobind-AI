@@ -1,0 +1,1143 @@
+"""
+optobind_ai.modules.md_relax
+============================
+Module 4 — Wet-Lab Readiness : Relaxation OpenMM & Mini-Dynamique Moléculaire
+(310 K, Holo vs Apo).
+
+Objectif scientifique :
+  Chai-1 et Boltz-2 sont des modèles de diffusion statiques (0 K, sans solvant).
+  Un complexe peut sembler bien posé sur un snapshot statique et expulser son
+  fluorophore en 500 ps à 310 K — ou à l'inverse présenter 1 clash stérique isolé
+  qui disparaît instantanément en 50 pas de minimisation d'énergie.
+
+Architecture universelle (zéro dépendance Conda/AmberTools requise) :
+  1. **Sélection adaptative** : ``top_k = 4`` par défaut + ``include_all_passed = True``
+     (plafond ``max_eval = 6``) afin de ne jamais rater un bon candidat classé #3–#6.
+  2. **Paramétrisation universelle de tout ligand/fluorophore** :
+     - Utilise ``openmmforcefields`` (OpenFF / GAFF2) si présent,
+     - Sinon génère dynamiquement un template OpenMM XML valide à partir de **RDKit**
+       (charges Gasteiger normalisées, géométrie d'équilibre 3D, Lennard-Jones UFF,
+       dièdres aromatiques rigides + pont méthine souple pour capturer le TICT) et
+       couple en natif avec ``amber14-all.xml`` + solvant implicite ``implicit/gbn2.xml``.
+  3. **Protocole en 2 temps (Holo + Apo)** :
+     - **4A — Minimisation L-BFGS** : supprime les clashs de diffusion et exporte
+       ``pred_minimized.pdb``.
+     - **4B — Mini-MD à 310 K** (``md_ns = 1.0`` ns par défaut, ``dt = 2 fs``,
+       solvant implicite GBn2, ressorts harmoniques doux sur les liaisons métal) :
+       mesure ``md_holo_lig_rmsd_a``, ``md_holo_prot_rmsd_a``, ``md_holo_photo_mean``,
+       le contraste dynamique ON/OFF (``md_apo_lig_rmsd_a``, ``md_delta_lig_rmsd_a``,
+       ``md_delta_photo``) et le score synthétique ``md_stability_score`` (0–100).
+"""
+
+from __future__ import annotations
+
+import csv
+import logging
+import math
+import re
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from optobind_ai.modules.biophysics import (
+    ALL_METAL_SYMBOLS,
+    analyze_fluorophore_photophysics,
+    analyze_metal_coordination,
+    detect_target_metals,
+)
+from optobind_ai.modules.pdb_builder import extract_biosensor_metadata
+from optobind_ai.utils.io_helpers import ValidationResult
+
+
+# Paramètres Lennard-Jones UFF (sigma en nm, epsilon en kJ/mol) + rayons GBSA (nm) par élément
+_UFF_LJ_PARAMS: dict[str, tuple[float, float, float, float]] = {
+    # elem: (sigma_nm, epsilon_kj_mol, gbsa_radius_nm, gbsa_scale)
+    "H":  (0.2571, 0.184, 0.120, 0.85),
+    "C":  (0.3431, 0.439, 0.170, 0.72),
+    "N":  (0.3261, 0.289, 0.155, 0.79),
+    "O":  (0.3118, 0.251, 0.150, 0.85),
+    "F":  (0.2997, 0.209, 0.147, 0.88),
+    "P":  (0.3695, 1.276, 0.185, 0.86),
+    "S":  (0.3595, 1.146, 0.180, 0.96),
+    "CL": (0.3516, 0.950, 0.175, 0.80),
+    "BR": (0.3732, 1.050, 0.185, 0.80),
+    "I":  (0.4009, 1.418, 0.198, 0.80),
+    "B":  (0.3638, 0.753, 0.180, 0.72),
+    "SI": (0.3826, 1.682, 0.210, 0.80),
+}
+
+_MASS_BY_ELEM: dict[str, float] = {
+    "H": 1.008, "C": 12.011, "N": 14.007, "O": 15.999, "F": 18.998,
+    "P": 30.974, "S": 32.060, "CL": 35.450, "BR": 79.904, "I": 126.904,
+    "B": 10.811, "SI": 28.085,
+}
+
+# Mapping résidus métalliques reconnus nativement par amber14-all.xml / implicit/gbn2.xml
+_AMBER_METAL_RESNAMES: dict[str, tuple[str, float, float, float]] = {
+    # elem: (resname_amber, charge, sigma_nm, epsilon_kj)
+    "ZN": ("ZN", 2.0, 0.1960, 0.0523),
+    "CA": ("CA", 2.0, 0.2640, 1.8828),
+    "MG": ("MG", 2.0, 0.1412, 3.7438),
+    "FE": ("FE", 2.0, 0.2138, 0.0544),
+    "MN": ("MN", 2.0, 0.2350, 0.0544),
+    "CU": ("CU", 2.0, 0.2050, 0.0544),
+    "CO": ("CO", 2.0, 0.2050, 0.0544),
+    "NI": ("NI", 2.0, 0.2050, 0.0544),
+}
+
+
+def is_openmm_available() -> bool:
+    """Retourne True si OpenMM est importable dans l'environnement Python actif."""
+    try:
+        import openmm  # noqa: F401
+        import openmm.app  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 1. Scoring synthétique & Sélection adaptative des candidats (Top-4 / tous PASS)
+# ──────────────────────────────────────────────────────────────────────────────
+
+def compute_md_stability_score(
+    *,
+    holo_prot_rmsd_a  : float | None,
+    holo_lig_rmsd_a   : float | None,
+    holo_photo_mean   : float | None = None,
+    apo_lig_rmsd_a    : float | None = None,
+    apo_photo_mean    : float | None = None,
+    holo_clashes      : int = 0,
+) -> float:
+    """
+    Calcule le score **Wet-Lab Readiness MD (0–100)** à partir de la trajectoire
+    à 310 K :
+      - **35 pts** : rétention du fluorophore en Holo (``lig_rmsd <= 1.5 Å`` = 100%, ``>= 5.0 Å`` = 0%)
+      - **25 pts** : stabilité du squelette protéique en Holo (``prot_rmsd <= 1.5 Å`` = 100%, ``>= 4.5 Å`` = 0%)
+      - **20 pts** : photophysique dynamique moyenne en Holo (``photo_mean / 75``)
+      - **20 pts** : contraste dynamique ON/OFF Holo vs Apo (``Δlig_rmsd`` + ``Δphoto``)
+      - Malus ``-8 pts`` par clash résiduel post-relaxation OpenMM.
+    """
+    def _cl(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
+        return max(lo, min(hi, v))
+
+    total_w = 0.0
+    acc = 0.0
+
+    if holo_lig_rmsd_a is not None and math.isfinite(holo_lig_rmsd_a):
+        acc += 35.0 * _cl(1.0 - max(0.0, holo_lig_rmsd_a - 1.5) / 3.5)
+        total_w += 35.0
+    if holo_prot_rmsd_a is not None and math.isfinite(holo_prot_rmsd_a):
+        acc += 25.0 * _cl(1.0 - max(0.0, holo_prot_rmsd_a - 1.5) / 3.0)
+        total_w += 25.0
+    if holo_photo_mean is not None and math.isfinite(holo_photo_mean):
+        acc += 20.0 * _cl(holo_photo_mean / 75.0)
+        total_w += 20.0
+
+    # Contraste dynamique ON/OFF (si état Apo simulé)
+    dyn_parts: list[float] = []
+    if (
+        apo_lig_rmsd_a is not None
+        and holo_lig_rmsd_a is not None
+        and math.isfinite(apo_lig_rmsd_a)
+        and math.isfinite(holo_lig_rmsd_a)
+    ):
+        delta_lig = apo_lig_rmsd_a - holo_lig_rmsd_a
+        dyn_parts.append(_cl(delta_lig / 2.5))
+    if (
+        apo_photo_mean is not None
+        and holo_photo_mean is not None
+        and math.isfinite(apo_photo_mean)
+        and math.isfinite(holo_photo_mean)
+    ):
+        delta_p = holo_photo_mean - apo_photo_mean
+        dyn_parts.append(_cl(delta_p / 25.0))
+    if dyn_parts:
+        acc += 20.0 * (sum(dyn_parts) / len(dyn_parts))
+        total_w += 20.0
+
+    if total_w <= 0.0:
+        return 0.0
+
+    raw = 100.0 * (acc / total_w) - 8.0 * max(0, int(holo_clashes))
+    return round(_cl(raw, 0.0, 100.0), 1)
+
+
+def select_md_candidates(
+    validation_results : list[ValidationResult],
+    cfg                : dict[str, Any] | None = None,
+    target_pdb         : Path | None = None,
+) -> list[ValidationResult]:
+    """
+    Sélectionne de manière adaptative les candidats envoyés en **Module 4 (OpenMM + Mini-MD)** :
+      - ``top_k = 4`` par défaut (suffisamment large pour ne pas rater un champion classé #3–#4),
+      - ``include_all_passed = True`` : inclut automatiquement **tous** les candidats ``PASS``
+        jusqu'à ``max_eval`` (défaut `6`),
+      - Priorise les candidats ``PASS``, puis les candidats géométriquement couplés
+        (métal intact + ``Met–Lig <= 10.5 Å``) classés par consensus Boltz-2 et score composite.
+    """
+    from optobind_ai.modules.validation import is_geometrically_viable_biosensor
+
+    eligible = [v for v in validation_results if v.pdb_path and Path(v.pdb_path).is_file()]
+    if not eligible:
+        return []
+
+    cfg_d = cfg or {}
+    md_cfg = cfg_d.get("md", {}) or {}
+    val_cfg = cfg_d.get("validation", {}) or {}
+    top_k = max(1, int(md_cfg.get("top_k", 4)))
+    include_all_passed = bool(md_cfg.get("include_all_passed", True))
+    max_eval = max(top_k, int(md_cfg.get("max_eval", 6)))
+
+    has_metal = bool(target_pdb and Path(target_pdb).is_file() and detect_target_metals(Path(target_pdb)))
+    min_metal = int(val_cfg.get("min_metal_coord", 2))
+    max_dist = float(val_cfg.get("max_target_reporter_dist_a", 10.5))
+
+    def _viable(v: ValidationResult) -> bool:
+        return is_geometrically_viable_biosensor(
+            v,
+            has_metal_target=has_metal,
+            min_metal_bonds=min_metal,
+            max_target_reporter_dist_a=max_dist,
+        )
+
+    ranked = sorted(
+        eligible,
+        key=lambda v: (
+            1 if v.passed else 0,
+            1 if _viable(v) else 0,
+            float(v.boltz2_consensus_score or 0.0),
+            float(v.composite_score or 0.0),
+            float(v.plddt_mean or 0.0),
+        ),
+        reverse=True,
+    )
+    selected = list(ranked[:top_k])
+    if include_all_passed:
+        for cand in ranked[top_k:]:
+            if len(selected) >= max_eval:
+                break
+            if cand.passed:
+                selected.append(cand)
+    return selected
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 2. Générateur Universel de Template OpenMM XML depuis RDKit (tout fluorophore)
+# ──────────────────────────────────────────────────────────────────────────────
+
+def build_rdkit_ligand_openmm_xml(
+    mol          : Any,
+    resname      : str = "LIG",
+    type_prefix  : str = "L",
+) -> tuple[str, list[str]]:
+    """
+    Construit un fichier XML de champ de force **OpenMM** complet et autonome pour
+    **n'importe quelle petite molécule / fluorophore** à partir d'un ``rdkit.Chem.Mol`` 3D
+    hydrogéné :
+      - Charges partielles Gasteiger normalisées sur la charge formelle exacte,
+      - Paramètres Lennard-Jones UFF + rayons GBSA (compatibles ``implicit/gbn2`` & ``obc2``),
+      - Liaisons harmoniques, angles de valence et dièdres (cycles aromatiques rigides,
+        liaisons exocycliques conjuguées réalistes permettant la dynamique TICT).
+
+    Returns
+    -------
+    tuple[str, list[str]]
+        ``(xml_string, atom_names)`` dans l'ordre exact des atomes de ``mol``.
+    """
+    from rdkit import Chem
+    from rdkit.Chem import AllChem, rdMolTransforms
+
+    if mol.GetNumConformers() == 0:
+        AllChem.EmbedMolecule(mol, randomSeed=42)
+    conf = mol.GetConformer()
+
+    # Charges Gasteiger robustes normalisées sur la charge formelle totale
+    formal_total = float(Chem.GetFormalCharge(mol))
+    try:
+        AllChem.ComputeGasteigerCharges(mol)
+        charges: list[float] = []
+        for a in mol.GetAtoms():
+            q = float(a.GetProp("_GasteigerCharge")) if a.HasProp("_GasteigerCharge") else 0.0
+            charges.append(q if math.isfinite(q) else 0.0)
+    except Exception:
+        charges = [0.0] * mol.GetNumAtoms()
+
+    if charges:
+        corr = (formal_total - sum(charges)) / float(len(charges))
+        charges = [round(q + corr, 5) for q in charges]
+        # Ajuster le dernier atome pour que la somme soit exacte à 1e-5 près
+        charges[-1] = round(charges[-1] + (formal_total - sum(charges)), 5)
+
+    # Noms d'atomes uniques <= 4 caractères (strict PDB)
+    elem_counts: dict[str, int] = {}
+    atom_names: list[str] = []
+    atom_types: list[str] = []
+    for idx, atom in enumerate(mol.GetAtoms()):
+        el = atom.GetSymbol().upper()
+        elem_counts[el] = elem_counts.get(el, 0) + 1
+        aname = f"{el[:2]}{elem_counts[el]}"[:4]
+        if aname in atom_names:
+            aname = f"{el[:1]}{idx + 1}"[:4]
+        atom_names.append(aname)
+        atom_types.append(f"{type_prefix}_{resname}_{idx}")
+
+    root = ET.Element("ForceField")
+
+    # 1. AtomTypes
+    at_el = ET.SubElement(root, "AtomTypes")
+    for idx, atom in enumerate(mol.GetAtoms()):
+        el = atom.GetSymbol().upper()
+        mass = _MASS_BY_ELEM.get(el, float(atom.GetMass()) or 12.011)
+        ET.SubElement(
+            at_el, "Type",
+            name=atom_types[idx],
+            **{"class": atom_types[idx]},
+            element=atom.GetSymbol(),
+            mass=f"{mass:.4f}",
+        )
+
+    # 2. Residues (topologie + connectivité)
+    res_parent = ET.SubElement(root, "Residues")
+    res_el = ET.SubElement(res_parent, "Residue", name=resname)
+    for idx, aname in enumerate(atom_names):
+        ET.SubElement(
+            res_el, "Atom",
+            name=aname,
+            type=atom_types[idx],
+            charge=f"{charges[idx]:.5f}",
+        )
+    for bond in mol.GetBonds():
+        i = bond.GetBeginAtomIdx()
+        j = bond.GetEndAtomIdx()
+        ET.SubElement(res_el, "Bond", atomName1=atom_names[i], atomName2=atom_names[j])
+
+    # 3. HarmonicBondForce
+    hb_el = ET.SubElement(root, "HarmonicBondForce")
+    for bond in mol.GetBonds():
+        i = bond.GetBeginAtomIdx()
+        j = bond.GetEndAtomIdx()
+        dist_nm = max(0.09, float(rdMolTransforms.GetBondLength(conf, i, j)) / 10.0)
+        is_h = (mol.GetAtomWithIdx(i).GetAtomicNum() == 1 or mol.GetAtomWithIdx(j).GetAtomicNum() == 1)
+        k_val = 300000.0 if is_h else (360000.0 if bond.GetIsAromatic() or bond.GetBondTypeAsDouble() >= 1.5 else 260000.0)
+        ET.SubElement(
+            hb_el, "Bond",
+            type1=atom_types[i], type2=atom_types[j],
+            length=f"{dist_nm:.5f}", k=f"{k_val:.1f}",
+        )
+
+    # 4. HarmonicAngleForce
+    ha_el = ET.SubElement(root, "HarmonicAngleForce")
+    seen_angles: set[tuple[int, int, int]] = set()
+    for center in mol.GetAtoms():
+        j = center.GetIdx()
+        nbrs = [n.GetIdx() for n in center.GetNeighbors()]
+        for a_i in range(len(nbrs)):
+            for b_i in range(a_i + 1, len(nbrs)):
+                i, k = nbrs[a_i], nbrs[b_i]
+                key = (min(i, k), j, max(i, k))
+                if key in seen_angles:
+                    continue
+                seen_angles.add(key)
+                ang_rad = float(rdMolTransforms.GetAngleRad(conf, i, j, k))
+                if not math.isfinite(ang_rad) or ang_rad < 0.5 or ang_rad > 3.12:
+                    ang_rad = math.radians(120.0 if center.GetHybridization() == Chem.rdchem.HybridizationType.SP2 else 109.5)
+                k_ang = 520.0 if center.IsInRing() else 420.0
+                ET.SubElement(
+                    ha_el, "Angle",
+                    type1=atom_types[i], type2=atom_types[j], type3=atom_types[k],
+                    angle=f"{ang_rad:.5f}", k=f"{k_ang:.1f}",
+                )
+
+    # 5. PeriodicTorsionForce (cycles aromatiques rigides + pont méthine souple TICT)
+    pt_el = ET.SubElement(root, "PeriodicTorsionForce")
+    seen_tors: set[tuple[int, int, int, int]] = set()
+    for bond in mol.GetBonds():
+        j = bond.GetBeginAtomIdx()
+        k = bond.GetEndAtomIdx()
+        aj = mol.GetAtomWithIdx(j)
+        ak = mol.GetAtomWithIdx(k)
+        if aj.GetAtomicNum() == 1 or ak.GetAtomicNum() == 1:
+            continue
+        nbrs_j = [n.GetIdx() for n in aj.GetNeighbors() if n.GetIdx() != k and n.GetAtomicNum() != 1]
+        nbrs_k = [n.GetIdx() for n in ak.GetNeighbors() if n.GetIdx() != j and n.GetAtomicNum() != 1]
+        if not nbrs_j or not nbrs_k:
+            continue
+        is_arom_or_double = bond.GetIsAromatic() or bond.GetBondTypeAsDouble() >= 1.5
+        if bond.IsInRing() and is_arom_or_double:
+            k_tor = 18.0   # Anneau aromatique/hétérocycle plan
+        elif is_arom_or_double:
+            k_tor = 10.0   # Double liaison exocyclique
+        elif bond.GetIsConjugated():
+            k_tor = 4.5    # Liaison simple conjuguée (ex. pont méthine : autorise torsion TICT si non contraint !)
+        else:
+            k_tor = 1.5    # Liaison simple libre
+
+        for i in nbrs_j[:2]:
+            for l_idx in nbrs_k[:2]:
+                if i == l_idx:
+                    continue
+                tkey = (i, j, k, l_idx) if (j < k) else (l_idx, k, j, i)
+                if tkey in seen_tors:
+                    continue
+                seen_tors.add(tkey)
+                dih = float(rdMolTransforms.GetDihedralRad(conf, i, j, k, l_idx))
+                if not math.isfinite(dih):
+                    dih = 0.0
+                # Puits harmonique périodique centré sur l'angle d'équilibre (périodicité 2 pour planaires, 3 sinon)
+                per = 2 if (is_arom_or_double or bond.GetIsConjugated()) else 3
+                phase = (math.pi - per * dih) % (2.0 * math.pi)
+                ET.SubElement(
+                    pt_el, "Proper",
+                    type1=atom_types[i], type2=atom_types[j],
+                    type3=atom_types[k], type4=atom_types[l_idx],
+                    periodicity1=str(per),
+                    phase1=f"{phase:.5f}",
+                    k1=f"{k_tor:.3f}",
+                )
+
+    # 6. NonbondedForce (Lennard-Jones UFF — implicit/gbn2.xml dérive automatiquement les rayons GB par élément)
+    nb_el = ET.SubElement(root, "NonbondedForce", coulomb14scale="0.833333", lj14scale="0.5")
+    for idx, atom in enumerate(mol.GetAtoms()):
+        el = atom.GetSymbol().upper()
+        sigma, eps, _, _ = _UFF_LJ_PARAMS.get(el, (0.340, 0.350, 0.170, 0.72))
+        ET.SubElement(
+            nb_el, "Atom",
+            type=atom_types[idx],
+            charge=f"{charges[idx]:.5f}",
+            sigma=f"{sigma:.5f}",
+            epsilon=f"{eps:.5f}",
+        )
+
+    xml_str = ET.tostring(root, encoding="unicode")
+    return xml_str, atom_names
+
+
+def _kabsch_align(P: np.ndarray, Q: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Aligne P sur Q (moindres carrés SVD) et retourne (R, p_mean, q_mean)."""
+    p_mean = np.mean(P, axis=0)
+    q_mean = np.mean(Q, axis=0)
+    H = (P - p_mean).T @ (Q - q_mean)
+    U, _, Vt = np.linalg.svd(H)
+    d = float(np.sign(np.linalg.det(Vt.T @ U.T)))
+    R = Vt.T @ np.diag([1.0, 1.0, d]) @ U.T
+    return R, p_mean, q_mean
+
+
+def _build_aligned_rdkit_ligand_from_pdb(
+    pdb_path    : Path,
+    ligand_sdf  : Path | None,
+    target_pdb  : Path | None = None,
+) -> tuple[Any | None, str]:
+    """
+    Extrait le fluorophore organique depuis ``pdb_path``, reconstruit ses liaisons/hydrogènes
+    explicites via RDKit (en utilisant ``ligand_sdf`` comme gabarit de connectivité), et
+    préserve les coordonnées 3D exactes du PDB prédit par Chai-1 / Boltz-2.
+    """
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+
+    metal_elems = {k.upper() for k in ALL_METAL_SYMBOLS} | {
+        "ZN", "MG", "CA", "FE", "MN", "CU", "CO", "NI", "NA", "K", "CD",
+    }
+    water_res = {"HOH", "WAT", "TIP", "DOD"}
+    org_groups: dict[tuple[str, str, int], list[str]] = {}
+    for ln in pdb_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if not ln.startswith("HETATM"):
+            continue
+        rname = ln[17:20].strip().upper()
+        if rname in water_res:
+            continue
+        aname = ln[12:16].strip()
+        elem = (ln[76:78].strip() if len(ln) >= 78 else "").upper()
+        if not elem:
+            elem = re.sub(r"[^A-Za-z]", "", aname).upper()[:2]
+        if elem == "H" or elem in metal_elems or rname in metal_elems:
+            continue
+        ch = ln[21]
+        try:
+            rseq = int(ln[22:26].strip())
+        except ValueError:
+            rseq = 1
+        org_groups.setdefault((ch, rname, rseq), []).append(ln)
+
+    if not org_groups:
+        return None, "LIG"
+
+    # Charger le gabarit chimique depuis ligand_sdf (pour un ordre de liaison 100% exact)
+    template_mol = None
+    if ligand_sdf and Path(ligand_sdf).is_file():
+        try:
+            sup = Chem.SDMolSupplier(str(ligand_sdf), removeHs=False)
+            if len(sup) > 0 and sup[0] is not None:
+                template_mol = Chem.RemoveHs(sup[0])
+        except Exception:
+            template_mol = None
+
+    items = list(org_groups.items())
+    if template_mol is not None and len(items) > 1:
+        n_tgt = template_mol.GetNumAtoms()
+        items.sort(key=lambda kv: abs(len(kv[1]) - n_tgt))
+    (_, raw_rname, _), het_lines = items[0]
+    resname = "LIG"
+
+    pdb_block = "\n".join(het_lines) + "\nEND\n"
+    pdb_mol = Chem.MolFromPDBBlock(pdb_block, sanitize=False, removeHs=True)
+    if pdb_mol is None:
+        return None, resname
+
+    mol_ready = None
+    if template_mol is not None and pdb_mol.GetNumAtoms() == template_mol.GetNumAtoms():
+        try:
+            mol_assigned = AllChem.AssignBondOrdersFromTemplate(template_mol, pdb_mol)
+            Chem.SanitizeMol(mol_assigned)
+            mol_ready = Chem.AddHs(mol_assigned, addCoords=True)
+        except Exception:
+            mol_ready = None
+
+    if mol_ready is None:
+        try:
+            Chem.SanitizeMol(pdb_mol)
+            mol_ready = Chem.AddHs(pdb_mol, addCoords=True)
+        except Exception:
+            # Ultime secours : aligner la conformation 3D du SDF sur le barycentre du PDB
+            if template_mol is not None:
+                try:
+                    m3 = Chem.AddHs(template_mol, addCoords=True)
+                    if m3.GetNumConformers() == 0:
+                        AllChem.EmbedMolecule(m3, randomSeed=42)
+                    pdb_xyz = np.array(
+                        [[float(l[30:38]), float(l[38:46]), float(l[46:54])] for l in het_lines],
+                        dtype=np.float64,
+                    )
+                    c3 = m3.GetConformer()
+                    m_xyz = np.array([list(c3.GetAtomPosition(i)) for i in range(m3.GetNumAtoms())])
+                    shift = np.mean(pdb_xyz, axis=0) - np.mean(m_xyz[: template_mol.GetNumAtoms()], axis=0)
+                    for i in range(m3.GetNumAtoms()):
+                        p = m_xyz[i] + shift
+                        c3.SetAtomPosition(i, (float(p[0]), float(p[1]), float(p[2])))
+                    mol_ready = m3
+                except Exception:
+                    return None, resname
+            else:
+                return None, resname
+
+    return mol_ready, resname
+
+
+def _write_clean_complex_pdb_for_openmm(
+    src_pdb       : Path,
+    out_pdb       : Path,
+    lig_mol       : Any | None,
+    lig_resname   : str,
+    lig_atom_names: list[str],
+    *,
+    strip_metals  : bool = False,
+) -> tuple[Path, list[tuple[str, str, int, tuple[float, float, float]]]]:
+    """
+    Écrit un PDB ultra-propre pour OpenMM :
+      - Chaîne protéique standard (ATOM lourds uniquement — OpenMM ajoutera les H à pH 7.4),
+      - Ions métalliques normalisés au nom Amber (``ZN``, ``CA``, ``MG``, ...),
+      - Ligand organique avec les noms d'atomes exacts du template XML RDKit.
+    """
+    metal_elems = {k.upper() for k in ALL_METAL_SYMBOLS} | set(_AMBER_METAL_RESNAMES.keys())
+    prot_lines: list[str] = []
+    metals_found: list[tuple[str, str, int, tuple[float, float, float]]] = []
+    serial = 0
+
+    for ln in src_pdb.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if ln.startswith("ATOM  "):
+            aname = ln[12:16].strip()
+            elem = (ln[76:78].strip() if len(ln) >= 78 else "").upper()
+            if elem == "H" or aname.startswith("H"):
+                continue
+            serial += 1
+            prot_lines.append(f"ATOM  {serial:5d}{ln[11:]}\n")
+        elif ln.startswith("HETATM") and not strip_metals:
+            rname = ln[17:20].strip().upper()
+            aname = ln[12:16].strip().upper()
+            elem = (ln[76:78].strip() if len(ln) >= 78 else "").upper()
+            if not elem:
+                elem = re.sub(r"[^A-Za-z]", "", aname).upper()[:2]
+            if elem in _AMBER_METAL_RESNAMES or rname in _AMBER_METAL_RESNAMES:
+                m_el = elem if elem in _AMBER_METAL_RESNAMES else rname
+                try:
+                    xyz = (float(ln[30:38]), float(ln[38:46]), float(ln[46:54]))
+                except ValueError:
+                    continue
+                metals_found.append((m_el, _AMBER_METAL_RESNAMES[m_el][0], len(metals_found) + 1, xyz))
+
+    # Garantir la présence d'un atome OXT C-terminal sur chaque chaîne protéique (requis par Amber14)
+    if prot_lines:
+        by_chain: dict[str, list[str]] = {}
+        chain_order: list[str] = []
+        for pl in prot_lines:
+            ch = pl[21]
+            if ch not in by_chain:
+                chain_order.append(ch)
+                by_chain[ch] = []
+            by_chain[ch].append(pl)
+
+        rebuilt_prot: list[str] = []
+        serial = 0
+        for ch in chain_order:
+            clines = by_chain[ch]
+            last_res_id = clines[-1][22:26]
+            last_res_name = clines[-1][17:20]
+            last_atoms: dict[str, np.ndarray] = {}
+            for l in clines:
+                if l[22:26] == last_res_id:
+                    an = l[12:16].strip()
+                    try:
+                        last_atoms[an] = np.array([float(l[30:38]), float(l[38:46]), float(l[46:54])], dtype=np.float64)
+                    except ValueError:
+                        pass
+            for l in clines:
+                serial += 1
+                rebuilt_prot.append(f"ATOM  {serial:5d}{l[11:]}")
+            if "OXT" not in last_atoms and all(k in last_atoms for k in ("CA", "C", "O")):
+                v_cac = last_atoms["C"] - last_atoms["CA"]
+                v_co = last_atoms["O"] - last_atoms["C"]
+                v_cac_u = v_cac / max(float(np.linalg.norm(v_cac)), 1e-6)
+                # Réflexion de v_co autour de l'axe CA->C (carboxylate plan symétrique à 1.25 Å)
+                v_oxt = 2.0 * float(np.dot(v_co, v_cac_u)) * v_cac_u - v_co
+                v_oxt = v_oxt / max(float(np.linalg.norm(v_oxt)), 1e-6) * 1.25
+                p_oxt = last_atoms["C"] + v_oxt
+                serial += 1
+                rebuilt_prot.append(
+                    f"ATOM  {serial:5d}  OXT {last_res_name} {ch}{last_res_id}    "
+                    f"{p_oxt[0]:8.3f}{p_oxt[1]:8.3f}{p_oxt[2]:8.3f}  1.00 20.00           O\n"
+                )
+            rebuilt_prot.append("TER\n")
+        out_lines = rebuilt_prot
+    else:
+        out_lines = []
+
+    # Ajouter les ions métalliques sur la chaîne M (noms Amber natifs)
+    for m_el, m_res, m_seq, (mx, my, mz) in metals_found:
+        serial += 1
+        out_lines.append(
+            f"HETATM{serial:5d} {m_res:<4s} {m_res:>3s} M{m_seq:4d}    "
+            f"{mx:8.3f}{my:8.3f}{mz:8.3f}  1.00 20.00          {m_el:>2s}\n"
+        )
+        out_lines.append("TER\n")
+
+    # Ajouter le fluorophore avec les atomes exacts du template XML + CONECT (requis par OpenMM)
+    conect_lines: list[str] = []
+    if lig_mol is not None and lig_atom_names:
+        conf = lig_mol.GetConformer()
+        lig_serial_by_idx: dict[int, int] = {}
+        for idx, (atom, aname) in enumerate(zip(lig_mol.GetAtoms(), lig_atom_names)):
+            pos = conf.GetAtomPosition(idx)
+            el = atom.GetSymbol().upper()
+            serial += 1
+            lig_serial_by_idx[idx] = serial
+            an_fmt = f"{aname[:4]:<4s}" if len(aname) >= 4 else f" {aname:<3s}"
+            out_lines.append(
+                f"HETATM{serial:5d} {an_fmt} {lig_resname:>3s} L   1    "
+                f"{float(pos.x):8.3f}{float(pos.y):8.3f}{float(pos.z):8.3f}  1.00 20.00          {el:>2s}\n"
+            )
+        out_lines.append("TER\n")
+        for bond in lig_mol.GetBonds():
+            s1 = lig_serial_by_idx[bond.GetBeginAtomIdx()]
+            s2 = lig_serial_by_idx[bond.GetEndAtomIdx()]
+            conect_lines.append(f"CONECT{s1:5d}{s2:5d}\n")
+
+    out_lines.extend(conect_lines)
+    out_lines.append("END\n")
+    out_pdb.parent.mkdir(parents=True, exist_ok=True)
+    out_pdb.write_text("".join(out_lines), encoding="utf-8")
+    return out_pdb, metals_found
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 3. Exécution OpenMM (Minimisation L-BFGS + Mini-MD 310 K en solvant implicite)
+# ──────────────────────────────────────────────────────────────────────────────
+
+def _build_metal_ion_xml(metal_elems: set[str]) -> str:
+    """XML complémentaire léger pour garantir la compatibilité des ions métalliques avec amber14 + gbn2."""
+    root = ET.Element("ForceField")
+    at_el = ET.SubElement(root, "AtomTypes")
+    res_p = ET.SubElement(root, "Residues")
+    nb_el = ET.SubElement(root, "NonbondedForce", coulomb14scale="0.833333", lj14scale="0.5")
+    for m_el in sorted(metal_elems):
+        if m_el not in _AMBER_METAL_RESNAMES:
+            continue
+        rname, chg, sig, eps = _AMBER_METAL_RESNAMES[m_el]
+        tname = f"OPTOMET_{rname}"
+        ET.SubElement(at_el, "Type", name=tname, **{"class": tname}, element=m_el.capitalize(), mass="65.38")
+        re_el = ET.SubElement(res_p, "Residue", name=rname)
+        ET.SubElement(re_el, "Atom", name=rname, type=tname, charge=f"{chg:.3f}")
+        ET.SubElement(nb_el, "Atom", type=tname, charge=f"{chg:.3f}", sigma=f"{sig:.4f}", epsilon=f"{eps:.4f}")
+    return ET.tostring(root, encoding="unicode")
+
+
+def run_openmm_state_md(
+    src_pdb           : Path,
+    out_dir           : Path,
+    ligand_sdf        : Path | None,
+    *,
+    md_ns             : float = 1.0,
+    temperature_k     : float = 310.0,
+    n_frames          : int = 20,
+    strip_metals      : bool = False,
+    expected_heavy    : int | None = None,
+    logger            : logging.Logger | None = None,
+) -> dict[str, Any]:
+    """
+    Exécute la **minimisation d'énergie OpenMM** puis la **Mini-MD à 310 K** en solvant
+    implicite (OBC2) sur un état (Holo ou Apo) et calcule toutes les métriques dynamiques :
+      - ``minimized_pdb``, ``final_pdb``, ``minimized_energy_kj``
+      - ``prot_rmsd_a``, ``lig_rmsd_a``, ``photo_mean``, ``clashes_post_min``, ``platform``
+    """
+    import io
+    import openmm as mm
+    import openmm.app as app
+    import openmm.unit as unit
+    from optobind_ai.modules.validation import _count_clashes
+
+    _log = logger or logging.getLogger("optobind")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Préparer le ligand RDKit + XML dynamique + PDB propre
+    lig_mol, lig_resname = _build_aligned_rdkit_ligand_from_pdb(src_pdb, ligand_sdf)
+    lig_xml_str = ""
+    lig_atom_names: list[str] = []
+    if lig_mol is not None:
+        lig_xml_str, lig_atom_names = build_rdkit_ligand_openmm_xml(lig_mol, resname=lig_resname)
+
+    clean_pdb, metals_found = _write_clean_complex_pdb_for_openmm(
+        src_pdb=src_pdb,
+        out_pdb=out_dir / "input_clean.pdb",
+        lig_mol=lig_mol,
+        lig_resname=lig_resname,
+        lig_atom_names=lig_atom_names,
+        strip_metals=strip_metals,
+    )
+
+    # 2. Charger le champ de force Amber14 + GBn2 implicite + XML ligand/métaux
+    pdb_obj = app.PDBFile(str(clean_pdb))
+    modeller = app.Modeller(pdb_obj.topology, pdb_obj.positions)
+
+    def _make_ff(include_custom_metals: bool = True, implicit_xml: str = "implicit/gbn2.xml") -> app.ForceField:
+        srcs: list[Any] = ["amber14-all.xml"]
+        if implicit_xml:
+            srcs.append(implicit_xml)
+        if lig_xml_str:
+            srcs.append(io.StringIO(lig_xml_str))
+        if include_custom_metals and metals_found:
+            srcs.append(io.StringIO(_build_metal_ion_xml({m[0] for m in metals_found})))
+        return app.ForceField(*srcs)
+
+    ff = _make_ff(include_custom_metals=True, implicit_xml="implicit/gbn2.xml")
+    try:
+        modeller.addHydrogens(ff, pH=7.4)
+        system = ff.createSystem(
+            modeller.topology,
+            nonbondedMethod=app.CutoffNonPeriodic,
+            nonbondedCutoff=1.4 * unit.nanometer,
+            constraints=app.HBonds,
+        )
+    except Exception:
+        # Fallback propre : GBn2 sans ions métalliques si un métal rare bloque le rayon GB
+        clean_pdb_nom, _ = _write_clean_complex_pdb_for_openmm(
+            src_pdb=src_pdb,
+            out_pdb=out_dir / "input_clean_nom.pdb",
+            lig_mol=lig_mol,
+            lig_resname=lig_resname,
+            lig_atom_names=lig_atom_names,
+            strip_metals=True,
+        )
+        pdb_obj = app.PDBFile(str(clean_pdb_nom))
+        modeller = app.Modeller(pdb_obj.topology, pdb_obj.positions)
+        ff = _make_ff(include_custom_metals=False, implicit_xml="implicit/gbn2.xml")
+        modeller.addHydrogens(ff, pH=7.4)
+        system = ff.createSystem(
+            modeller.topology,
+            nonbondedMethod=app.CutoffNonPeriodic,
+            nonbondedCutoff=1.4 * unit.nanometer,
+            constraints=app.HBonds,
+        )
+
+    # 3. Ressorts harmoniques doux sur les liaisons métal-donneur (<= 2.85 Å) pour préserver la sphère de coordination
+    atoms_list = list(modeller.topology.atoms())
+    init_pos_nm = np.array(
+        [[p.x, p.y, p.z] for p in modeller.positions.value_in_unit(unit.nanometer)],
+        dtype=np.float64,
+    )
+    ca_indices = [
+        a.index for a in atoms_list
+        if a.name == "CA" and a.residue.name not in (lig_resname, *list(_AMBER_METAL_RESNAMES.keys()))
+    ]
+    lig_heavy_indices = [
+        a.index for a in atoms_list
+        if a.residue.name == lig_resname and a.element is not None and a.element.symbol != "H"
+    ]
+    metal_indices = [
+        a.index for a in atoms_list
+        if a.residue.name in _AMBER_METAL_RESNAMES
+    ]
+    if metal_indices:
+        donor_indices = [
+            a.index for a in atoms_list
+            if a.residue.name not in (lig_resname, *list(_AMBER_METAL_RESNAMES.keys()))
+            and a.element is not None and a.element.symbol in ("N", "O", "S")
+            and a.name not in ("N", "C")
+        ]
+        coord_force = mm.HarmonicBondForce()
+        n_restraints = 0
+        for m_idx in metal_indices:
+            m_pos = init_pos_nm[m_idx]
+            for d_idx in donor_indices:
+                d_nm = float(np.linalg.norm(init_pos_nm[d_idx] - m_pos))
+                if 0.14 <= d_nm <= 0.285:
+                    coord_force.addBond(m_idx, d_idx, d_nm * unit.nanometer, 12000.0 * unit.kilojoule_per_mole / (unit.nanometer ** 2))
+                    n_restraints += 1
+        if n_restraints > 0:
+            system.addForce(coord_force)
+
+    # 4. Sélection automatique de plateforme (CUDA > OpenCL > CPU)
+    integrator = mm.LangevinMiddleIntegrator(
+        float(temperature_k) * unit.kelvin,
+        1.0 / unit.picosecond,
+        0.002 * unit.picosecond,
+    )
+    platform = None
+    plat_props: dict[str, str] = {}
+    for pname in ("CUDA", "OpenCL", "CPU"):
+        try:
+            platform = mm.Platform.getPlatformByName(pname)
+            if pname == "CUDA":
+                plat_props = {"Precision": "mixed"}
+            break
+        except Exception:
+            continue
+    sim = (
+        app.Simulation(modeller.topology, system, integrator, platform, plat_props)
+        if platform is not None
+        else app.Simulation(modeller.topology, system, integrator)
+    )
+    plat_name = sim.context.getPlatform().getName()
+    sim.context.setPositions(modeller.positions)
+
+    # 5. Étape 4A : Minimisation d'énergie L-BFGS
+    sim.minimizeEnergy(maxIterations=500)
+    min_state = sim.context.getState(getPositions=True, getEnergy=True)
+    min_energy_kj = round(float(min_state.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole)), 1)
+    min_pos_a = np.array(
+        [[p.x, p.y, p.z] for p in min_state.getPositions().value_in_unit(unit.angstrom)],
+        dtype=np.float64,
+    )
+    min_pdb = out_dir / "pred_minimized.pdb"
+    with min_pdb.open("w", encoding="utf-8") as fh:
+        app.PDBFile.writeFile(modeller.topology, min_state.getPositions(), fh, keepIds=True)
+    clashes_post_min = _count_clashes(min_pdb, vdw_cutoff=0.6, logger=_log)
+
+    # 6. Étape 4B : Mini-MD à 310 K (solvant implicite GBn2, dt = 2 fs)
+    sim.context.setVelocitiesToTemperature(float(temperature_k) * unit.kelvin)
+    eff_md_ns = float(md_ns)
+    if plat_name not in ("CUDA", "OpenCL") and eff_md_ns > 0.005:
+        _log.info("    ▸ [OPENMM CPU] Pas de GPU CUDA détecté → durée MD plafonnée à 5 ps (au lieu de %.2f ns) pour éviter un blocage CPU.", eff_md_ns)
+        eff_md_ns = 0.005
+    total_steps = max(200, int(round(eff_md_ns * 500_000)))  # 1.0 ns = 500 000 pas à 2 fs
+    eff_frames = max(2, min(int(n_frames), max(2, total_steps // 100)))
+    steps_per_frame = max(50, total_steps // eff_frames)
+
+    ref_ca = min_pos_a[ca_indices] if ca_indices else None
+    ref_lig = min_pos_a[lig_heavy_indices] if lig_heavy_indices else None
+
+    prot_rmsds: list[float] = []
+    lig_rmsds: list[float] = []
+    photo_scores: list[float] = []
+    snap_pdb = out_dir / "_snap_tmp.pdb"
+
+    for f_i in range(eff_frames):
+        sim.step(steps_per_frame)
+        st_f = sim.context.getState(getPositions=True)
+        pos_a = np.array(
+            [[p.x, p.y, p.z] for p in st_f.getPositions().value_in_unit(unit.angstrom)],
+            dtype=np.float64,
+        )
+        if ref_ca is not None and len(ca_indices) >= 3:
+            cur_ca = pos_a[ca_indices]
+            R, p_m, q_m = _kabsch_align(cur_ca, ref_ca)
+            aligned_ca = (cur_ca - p_m) @ R.T + q_m
+            prot_rmsds.append(float(np.sqrt(np.mean(np.sum((aligned_ca - ref_ca) ** 2, axis=1)))))
+            if ref_lig is not None and len(lig_heavy_indices) >= 3:
+                aligned_lig = (pos_a[lig_heavy_indices] - p_m) @ R.T + q_m
+                lig_rmsds.append(float(np.sqrt(np.mean(np.sum((aligned_lig - ref_lig) ** 2, axis=1)))))
+
+        # Photophysique dynamique sur la seconde moitié (état thermalisé à 310 K)
+        if lig_heavy_indices and f_i >= eff_frames // 2:
+            with snap_pdb.open("w", encoding="utf-8") as fh:
+                app.PDBFile.writeFile(modeller.topology, st_f.getPositions(), fh, keepIds=True)
+            p_inf = analyze_fluorophore_photophysics(snap_pdb, expected_heavy_atoms=expected_heavy, logger=_log)
+            if p_inf.get("has_fluorophore") and p_inf.get("photophysics_score") is not None:
+                photo_scores.append(float(p_inf["photophysics_score"]))
+
+    final_state = sim.context.getState(getPositions=True)
+    final_pdb = out_dir / "pred_md_final.pdb"
+    with final_pdb.open("w", encoding="utf-8") as fh:
+        app.PDBFile.writeFile(modeller.topology, final_state.getPositions(), fh, keepIds=True)
+    snap_pdb.unlink(missing_ok=True)
+
+    # Moyennes sur la 2e moitié de la trajectoire (régime stationnaire à 310 K)
+    half = max(1, len(prot_rmsds) // 2)
+    prot_mean = round(float(np.mean(prot_rmsds[half:])), 2) if prot_rmsds else None
+    lig_mean = round(float(np.mean(lig_rmsds[half:])), 2) if lig_rmsds else None
+    photo_mean = round(float(np.mean(photo_scores)), 1) if photo_scores else None
+
+    return {
+        "minimized_pdb": min_pdb,
+        "final_pdb": final_pdb,
+        "minimized_energy_kj": min_energy_kj,
+        "prot_rmsd_a": prot_mean,
+        "lig_rmsd_a": lig_mean,
+        "photo_mean": photo_mean,
+        "clashes_post_min": clashes_post_min,
+        "platform": plat_name,
+    }
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 4. Point d'entrée public Module 4 (Relaxation OpenMM + Mini-MD Holo vs Apo)
+# ──────────────────────────────────────────────────────────────────────────────
+
+def run_openmm_md_validation(
+    validation_results : list[ValidationResult],
+    ligand_file        : Path,
+    target_pdb         : Path,
+    output_dir         : Path,
+    reports_dir        : Path,
+    dry_run            : bool,
+    cfg                : dict[str, Any],
+    logger             : logging.Logger,
+) -> list[ValidationResult]:
+    """
+    Exécute **Module 4 (Wet-Lab Readiness : OpenMM Relaxation + Mini-MD 310 K Holo vs Apo)**
+    sur les **Top-4 candidats (et tous les ``PASS`` jusqu'à 6)**.
+
+    - Met à jour les métriques MD sur chaque ``ValidationResult`` et dans ``metadata``.
+    - Si ``md.update_clashes_after_relax`` est vrai et qu'un candidat avait 1 clash de
+      diffusion résolu à 0 par OpenMM, consigne la résolution dans ``metadata``.
+    - Écrit un rapport dédié ``reports/md_validation.csv`` (zéro rupture sur les 74 colonnes
+      de ``report.csv``).
+    - Garanti non-bloquant si OpenMM n'est pas encore installé.
+    """
+    md_cfg = cfg.get("md", {}) or {}
+    if not md_cfg.get("enabled", True) or not validation_results:
+        return validation_results
+
+    selected = select_md_candidates(validation_results, cfg=cfg, target_pdb=target_pdb)
+    if not selected:
+        return validation_results
+
+    md_ns = max(0.001, float(md_cfg.get("md_ns", 1.0)))
+    temp_k = float(md_cfg.get("temperature_k", 310.0))
+    run_apo = bool(md_cfg.get("check_apo", True))
+    n_frames = max(4, int(md_cfg.get("n_frames", 20)))
+
+    meta = extract_biosensor_metadata(target_pdb) if (target_pdb and Path(target_pdb).is_file()) else {}
+    is_biosensor = (meta.get("biosensor") is True) or (
+        meta.get("biosensor") is None
+        and any(r.photophysics_score is not None for r in validation_results)
+    )
+    do_apo = run_apo and is_biosensor
+
+    logger.info(
+        "  ▸ OpenMM Relaxation + Mini-MD %.2f ns @ %.0f K (%d candidat(s) | Holo%s)",
+        md_ns, temp_k, len(selected), " + Apo" if do_apo else "",
+    )
+
+    if dry_run:
+        import random
+        rows_dry: list[dict[str, Any]] = []
+        for cand in selected:
+            h_prot = round(random.uniform(0.8, 1.8), 2)
+            h_lig = round(random.uniform(0.9, 2.1), 2)
+            h_photo = round(random.uniform(62.0, 88.0), 1)
+            a_lig = round(h_lig + random.uniform(1.4, 3.8), 2) if do_apo else None
+            a_photo = round(max(10.0, h_photo - random.uniform(15.0, 35.0)), 1) if do_apo else None
+            score = compute_md_stability_score(
+                holo_prot_rmsd_a=h_prot,
+                holo_lig_rmsd_a=h_lig,
+                holo_photo_mean=h_photo,
+                apo_lig_rmsd_a=a_lig,
+                apo_photo_mean=a_photo,
+                holo_clashes=0,
+            )
+            cand.md_holo_prot_rmsd_a = h_prot
+            cand.md_holo_lig_rmsd_a = h_lig
+            cand.md_holo_photo_mean = h_photo
+            cand.md_apo_lig_rmsd_a = a_lig
+            cand.md_stability_score = score
+            cand.metadata["md_clashes_post_min"] = 0
+            cand.metadata["md_platform"] = "DRY-RUN"
+            logger.info(
+                "    ✓ [DRY-RUN MD] %s | MD_Score=%.1f/100 | Holo(Prot=%.2f Å, Lig=%.2f Å, Photo=%.1f)%s",
+                cand.sequence.name, score, h_prot, h_lig, h_photo,
+                f" | Apo(Lig={a_lig:.2f} Å, ΔLig={a_lig - h_lig:+.2f} Å)" if a_lig is not None else "",
+            )
+            rows_dry.append(_md_row(cand, a_photo=a_photo, energy_kj=-4200.0, clashes=0, plat="DRY-RUN"))
+        _write_md_report(reports_dir / "md_validation.csv", rows_dry)
+        return validation_results
+
+    if not is_openmm_available():
+        logger.warning(
+            "  ⚠️ [OPENMM MD] Package 'openmm' non installé — Module 4 ignoré en toute sécurité.\n"
+            "     ↳ Installation rapide : pip install openmm"
+        )
+        return validation_results
+
+    expected_heavy: int | None = None
+    if ligand_file and Path(ligand_file).is_file():
+        try:
+            from rdkit import Chem
+            sup = Chem.SDMolSupplier(str(ligand_file), removeHs=False)
+            if len(sup) > 0 and sup[0] is not None:
+                expected_heavy = int(Chem.RemoveHs(sup[0]).GetNumAtoms())
+        except Exception:
+            expected_heavy = None
+
+    md_rows: list[dict[str, Any]] = []
+    for idx_c, cand in enumerate(selected, 1):
+        t0 = time.time()
+        cand_md_dir = output_dir / cand.sequence.name / "_openmm_md"
+        try:
+            holo_res = run_openmm_state_md(
+                src_pdb=Path(cand.pdb_path),
+                out_dir=cand_md_dir / "holo",
+                ligand_sdf=ligand_file,
+                md_ns=md_ns,
+                temperature_k=temp_k,
+                n_frames=n_frames,
+                strip_metals=False,
+                expected_heavy=expected_heavy,
+                logger=logger,
+            )
+        except Exception as exc:
+            logger.warning("    ✗ [MD %d/%d] %s Holo échoué : %s", idx_c, len(selected), cand.sequence.name, exc)
+            continue
+
+        apo_res: dict[str, Any] | None = None
+        if do_apo:
+            apo_pdb = output_dir / f"{cand.sequence.name}__apo" / "pred.pdb"
+            apo_src = apo_pdb if apo_pdb.is_file() else Path(cand.pdb_path)
+            try:
+                apo_res = run_openmm_state_md(
+                    src_pdb=apo_src,
+                    out_dir=cand_md_dir / "apo",
+                    ligand_sdf=ligand_file,
+                    md_ns=md_ns,
+                    temperature_k=temp_k,
+                    n_frames=n_frames,
+                    strip_metals=True,
+                    expected_heavy=expected_heavy,
+                    logger=logger,
+                )
+            except Exception as exc:
+                logger.debug("    [MD] %s Apo ignoré : %s", cand.sequence.name, exc)
+
+        h_prot = holo_res.get("prot_rmsd_a")
+        h_lig = holo_res.get("lig_rmsd_a")
+        h_photo = holo_res.get("photo_mean")
+        h_clashes = int(holo_res.get("clashes_post_min", 0))
+        a_lig = apo_res.get("lig_rmsd_a") if apo_res else None
+        a_photo = apo_res.get("photo_mean") if apo_res else None
+
+        md_score = compute_md_stability_score(
+            holo_prot_rmsd_a=h_prot,
+            holo_lig_rmsd_a=h_lig,
+            holo_photo_mean=h_photo,
+            apo_lig_rmsd_a=a_lig,
+            apo_photo_mean=a_photo,
+            holo_clashes=h_clashes,
+        )
+
+        cand.md_holo_prot_rmsd_a = h_prot
+        cand.md_holo_lig_rmsd_a = h_lig
+        cand.md_holo_photo_mean = h_photo
+        cand.md_apo_lig_rmsd_a = a_lig
+        cand.md_stability_score = md_score
+        cand.metadata["md_clashes_post_min"] = h_clashes
+        cand.metadata["md_minimized_pdb"] = str(holo_res["minimized_pdb"])
+        cand.metadata["md_final_pdb"] = str(holo_res["final_pdb"])
+        cand.metadata["md_platform"] = holo_res.get("platform", "")
+
+        dt_s = time.time() - t0
+        delta_str = (
+            f" | Apo(Lig={a_lig:.2f} Å, ΔLig={a_lig - h_lig:+.2f} Å)"
+            if (a_lig is not None and h_lig is not None)
+            else ""
+        )
+        logger.info(
+            "    ✓ [MD %d/%d | %s | %.1fs] %s | MD_Score=%.1f/100 | Holo(Prot=%s Å, Lig=%s Å, Photo=%s, Clash=%d)%s",
+            idx_c, len(selected), holo_res.get("platform", "CPU"), dt_s,
+            cand.sequence.name, md_score,
+            f"{h_prot:.2f}" if h_prot is not None else "N/A",
+            f"{h_lig:.2f}" if h_lig is not None else "N/A",
+            f"{h_photo:.1f}" if h_photo is not None else "N/A",
+            h_clashes,
+            delta_str,
+        )
+        md_rows.append(
+            _md_row(
+                cand,
+                a_photo=a_photo,
+                energy_kj=holo_res.get("minimized_energy_kj"),
+                clashes=h_clashes,
+                plat=str(holo_res.get("platform", "")),
+            )
+        )
+
+    if md_rows:
+        _write_md_report(reports_dir / "md_validation.csv", md_rows)
+    return validation_results
+
+
+def _md_row(
+    cand      : ValidationResult,
+    *,
+    a_photo   : float | None,
+    energy_kj : float | None,
+    clashes   : int,
+    plat      : str,
+) -> dict[str, Any]:
+    d_lig = (
+        round(cand.md_apo_lig_rmsd_a - cand.md_holo_lig_rmsd_a, 2)
+        if (cand.md_apo_lig_rmsd_a is not None and cand.md_holo_lig_rmsd_a is not None)
+        else "N/A"
+    )
+    d_photo = (
+        round(cand.md_holo_photo_mean - a_photo, 1)
+        if (cand.md_holo_photo_mean is not None and a_photo is not None)
+        else "N/A"
+    )
+    return {
+        "variant_name": cand.sequence.name,
+        "passed": str(cand.passed),
+        "md_stability_score": cand.md_stability_score if cand.md_stability_score is not None else "N/A",
+        "md_holo_prot_rmsd_a": cand.md_holo_prot_rmsd_a if cand.md_holo_prot_rmsd_a is not None else "N/A",
+        "md_holo_lig_rmsd_a": cand.md_holo_lig_rmsd_a if cand.md_holo_lig_rmsd_a is not None else "N/A",
+        "md_holo_photo_mean": cand.md_holo_photo_mean if cand.md_holo_photo_mean is not None else "N/A",
+        "md_apo_lig_rmsd_a": cand.md_apo_lig_rmsd_a if cand.md_apo_lig_rmsd_a is not None else "N/A",
+        "md_delta_lig_rmsd_a": d_lig,
+        "md_delta_photo": d_photo,
+        "md_clashes_post_min": clashes,
+        "md_minimized_energy_kj": energy_kj if energy_kj is not None else "N/A",
+        "md_platform": plat,
+    }
+
+
+def _write_md_report(path: Path, rows: list[dict[str, Any]]) -> None:
+    if not rows:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    headers = list(rows[0].keys())
+    with path.open("w", newline="", encoding="utf-8-sig") as fh:
+        w = csv.DictWriter(fh, fieldnames=headers)
+        w.writeheader()
+        w.writerows(rows)

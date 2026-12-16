@@ -512,6 +512,8 @@ def _stage_from_log_line(line: str, cur_stage: str, cur_pct: int) -> tuple[str, 
         return "prefilter", max(cur_pct, 55)
     if "MODULE 3-Refine" in line or "AUTO-REFINE" in line:
         return "refinement", max(cur_pct, 80)
+    if "MODULE 4" in line or "OpenMM Relaxation" in line:
+        return "md", max(cur_pct, 96)
     if "MODULE 3quater" in line or "BOLTZ-2 MATURATION" in line:
         return "boltz2", max(cur_pct, 93)
     if "MODULE 3ter" in line or "BOLTZ-2 BATCH" in line or "Validation Orthogonale & Affinité Boltz-2" in line:
