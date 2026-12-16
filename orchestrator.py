@@ -362,6 +362,31 @@ def main() -> int:
             )
             logger.info("└─ Validation Boltz-2 terminée en %.1fs.", time.time() - t_b2)
 
+            # ── MODULE 3quater : Maturation d'Affinité & Photophysique guidée par Boltz-2 ──
+            if (
+                cfg.get("refinement", {}).get("enabled", True)
+                and cfg.get("refinement", {}).get("boltz2_maturation", True)
+            ):
+                from optobind_ai.modules.refinement import run_boltz2_pocket_maturation
+                logger.info("")
+                logger.info("┌─ MODULE 3quater : Maturation Poche guidée par Boltz-2 ──────")
+                t_mat = time.time()
+                scaffolds, sequences, validation_results = run_boltz2_pocket_maturation(
+                    validation_results = validation_results,
+                    scaffolds          = scaffolds,
+                    sequences          = sequences,
+                    target_pdb         = target_path,
+                    ligand_file        = ligand_path,
+                    pdbs_dir           = out_dirs["pdbs"],
+                    fasta_dir          = out_dirs["fasta"],
+                    resolved_contigs   = resolved_contigs,
+                    run_id             = run_id,
+                    dry_run            = args.dry_run,
+                    cfg                = cfg,
+                    logger             = logger,
+                )
+                logger.info("└─ Maturation Boltz-2 terminée en %.1fs.", time.time() - t_mat)
+
         # ── Garde-fou final anti-illusion (Métal + Boltz-2 LigΔ/MetΔ/P(bind) + Couplage 3D) ──
         if validation_results and not args.dry_run:
             from optobind_ai.modules.validation import apply_post_validation_biosensor_gate

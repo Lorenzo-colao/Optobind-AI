@@ -72,6 +72,9 @@ class JobRecord:
         elif "MODULE 3bis-Switch" in line or "MULTI-STATE SWITCH" in line:
             self.stage = "allostery"
             self.progress_pct = max(self.progress_pct, 88)
+        elif "MODULE 3quater" in line or "BOLTZ-2 MATURATION" in line:
+            self.stage = "boltz2"
+            self.progress_pct = max(self.progress_pct, 93)
         elif "MODULE 3ter" in line or "BOLTZ-2 BATCH" in line or "Validation Orthogonale & Affinité Boltz-2" in line:
             self.stage = "boltz2"
             self.progress_pct = max(self.progress_pct, 90)

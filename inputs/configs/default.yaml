@@ -138,6 +138,16 @@ refinement:
   switch_top_k        : 2          # Nombre de champions ré-optimisés en design multi-états ON/OFF
   switch_sampling_temp: 0.08       # Température LigandMPNN pour le pont allostérique ON/OFF
   switch_top_k_per_scaffold: 2     # Meilleures séquences ON/OFF re-validées (Holo + Apo)
+  differential_negative_design: true  # Design négatif multi-états Holo − α·Apo − β·OffTarget (LigandMPNN/score.py)
+  negative_design_alpha_apo: 0.50     # Poids de contre-sélection Apo (OFF)
+  negative_design_beta_offtarget: 0.30 # Poids de contre-sélection Compétiteur (ex. Mg2+)
+  photophysics_pocket_bias: true      # Biais géométrique universel (étau aromatique π-π + pont H phénolate)
+  boltz2_maturation   : true       # Module 3quater : maturation locale poche (coquille ≤5.5 Å → Boltz-2 batch → Chai-1+Apo)
+  maturation_top_k    : 2          # Nombre de champions consensus maturés
+  maturation_sampling_temp: 0.14   # Température LigandMPNN sur les 4–12 résidus de la poche fluo
+  maturation_num_seq_per_parent: 12 # Mutants locaux générés par parent
+  maturation_batch_per_parent: 6   # Mutants uniques criblés par parent en Boltz-2 batch
+  maturation_promote_top_k: 2      # Top mutants promus en validation complète Chai-1 + Allostérie ON/OFF
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Validation Différentielle Allostérique (Apo vs Holo ON/OFF & Sélectivité)

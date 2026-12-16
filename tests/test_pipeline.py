@@ -2161,6 +2161,155 @@ class TestPdbBuilderAndOptimizations:
             assert len(scaffolds) == 2
             assert all(s.pdb_path.is_file() for s in scaffolds)
 
+    def test_multistate_negative_design_photophysics_bias_and_boltz2_maturation(self, tmp_path):
+        """
+        Vérifie les améliorations majeures #1 et #2 (100 % universelles) :
+          1. Design négatif multi-états (compute_negative_design_bias_from_logprobs) :
+             pénalise les AA favorisés en Apo / Off-Target, exclut motif & omit_aa, borne à ±max_bias.
+          2. Biais photophysique 3D (build_photophysics_pocket_bias) :
+             détecte automatiquement l'étau π-π face au plan SVD du chromophore et les ancres H-bond face aux O/N.
+          3. Maturation d'affinité & photophysique guidée par Boltz-2 (Module 3quater, run_boltz2_pocket_maturation) :
+             - saute si les champions sont déjà élites (P(bind)>=0.55, Photo>=50, LigΔ<=3.5),
+             - sinon génère scaffold_301, ouvre uniquement la coquille fluo, crible en Boltz-2 et promeut en Chai-1 + Allostérie.
+        """
+        import logging
+        import numpy as np
+        from optobind_ai.colab_worker import JobRecord
+        from optobind_ai.modules.refinement import (
+            build_photophysics_pocket_bias,
+            build_pocket_maturation_fixed_positions,
+            compute_negative_design_bias_from_logprobs,
+            merge_aa_biases,
+            run_boltz2_pocket_maturation,
+        )
+        from optobind_ai.utils.config import DEFAULT_CONFIG
+        from optobind_ai.utils.io_helpers import DesignedSequence, Scaffold, ValidationResult
+
+        logger = logging.getLogger("test_maturation")
+        alphabet = "ACDEFGHIKLMNPQRSTVWYX"
+
+        # 1. Design négatif multi-états : pos 2 (mutable) favorise fortement 'A' en Apo et 'L' en Off-Target
+        apo_lp = np.full((5, 21), -3.5, dtype=np.float64)
+        apo_lp[1, alphabet.index("A")] = -0.1   # très favorable en Apo -> doit être pénalisé (< 0)
+        apo_lp[1, alphabet.index("W")] = -7.0   # défavorable en Apo -> doit être encouragé (> 0)
+        off_lp = np.full((5, 21), -3.5, dtype=np.float64)
+        off_lp[1, alphabet.index("L")] = -0.1   # très favorable en Off-Target -> pénalisé (< 0)
+        res_names = {i: f"A{i + 1}" for i in range(5)}
+
+        neg_bias = compute_negative_design_bias_from_logprobs(
+            apo_score_data={"log_probs": apo_lp, "residue_names": res_names, "alphabet": alphabet},
+            offtarget_score_data={"log_probs": off_lp, "residue_names": res_names, "alphabet": alphabet},
+            redesign_positions=[2, 4],
+            alpha_apo=0.50,
+            beta_offtarget=0.30,
+            max_abs_bias=2.0,
+            omit_aa="C",
+        )
+        assert "A2" in neg_bias and "A1" not in neg_bias and "A3" not in neg_bias
+        assert "C" not in neg_bias["A2"]
+        assert neg_bias["A2"]["A"] < -1.0
+        assert neg_bias["A2"]["W"] > 1.0
+        assert neg_bias["A2"]["L"] < -0.5
+        assert all(-2.0 <= v <= 2.0 for v in neg_bias["A2"].values())
+
+        # 2. Biais photophysique 3D : chromophore plan dans XY + phénolate O en (2.8, 0, 0)
+        complex_pdb = tmp_path / "flr_complex.pdb"
+        lines = [
+            # Res 1 : face au plan π (z = +3.8 Å) -> doit déclencher étau π-π (W/Y/F > 0, G < 0)
+            "ATOM      1  CA  ALA A   1       0.000   0.000   4.200  1.00 92.00           C\n",
+            "ATOM      2  CB  ALA A   1       0.000   0.000   3.600  1.00 92.00           C\n",
+            # Res 2 : dans le plan XY face à l'oxygène O1 (x=2.8) -> doit déclencher H-bond (R/H/Q > 0)
+            "ATOM      3  CA  ALA A   2       6.000   0.000   0.200  1.00 92.00           C\n",
+            "ATOM      4  CB  ALA A   2       5.600   0.000   0.100  1.00 92.00           C\n",
+            # Res 3 : loin (x=25) -> aucun biais
+            "ATOM      5  CA  ALA A   3      25.000   0.000   0.000  1.00 92.00           C\n",
+            # Chromophore plan dans le plan Z=0 (5 atomes C + 1 oxygène phénolate O1)
+            "HETATM    6  C1  LIG L   1      -1.400   0.000   0.000  1.00 20.00           C\n",
+            "HETATM    7  C2  LIG L   1       0.000   1.200   0.000  1.00 20.00           C\n",
+            "HETATM    8  C3  LIG L   1       0.000  -1.200   0.000  1.00 20.00           C\n",
+            "HETATM    9  C4  LIG L   1       1.400   0.000   0.000  1.00 20.00           C\n",
+            "HETATM   10  O1  LIG L   1       2.800   0.000   0.000  1.00 20.00           O\n",
+            "END\n",
+        ]
+        complex_pdb.write_text("".join(lines), encoding="utf-8")
+
+        photo_bias, p_stats = build_photophysics_pocket_bias(complex_pdb, [1, 2, 3], omit_aa="C")
+        assert 1 in p_stats["pi_stack_positions"]
+        assert 2 in p_stats["hbond_positions"]
+        assert "A3" not in photo_bias
+        assert photo_bias["A1"]["W"] > 0.5 and photo_bias["A1"]["G"] < -0.3
+        assert photo_bias["A2"]["R"] > 0.5 and photo_bias["A2"]["H"] > 0.5
+
+        merged = merge_aa_biases(neg_bias, photo_bias, max_abs_bias=2.5)
+        assert "A1" in merged and "A2" in merged
+        assert all(-2.5 <= v <= 2.5 for d in merged.values() for v in d.values())
+
+        fixed_m, open_m = build_pocket_maturation_fixed_positions(
+            complex_pdb, n_res=3, motif_positions=[3], shell_cutoff=5.5, min_open=1, max_open=2
+        )
+        assert 3 in fixed_m and set(open_m) == {1, 2}
+
+        # 3. Module 3quater (run_boltz2_pocket_maturation) en dry-run : skip si élites, sinon maturation + promotion
+        tgt = Path("inputs/targets/zn2+_1a1l_auto.pdb")
+        lig = Path("inputs/ligands/DFHBI-1T.sdf")
+        sc_m = Scaffold(index=101, pdb_path=complex_pdb, run_id="mat", n_residues=30)
+        sq_m = DesignedSequence(index=8, scaffold=sc_m, sequence="A" * 30, fasta_path=tmp_path / "m8.fa", mpnn_score=0.45)
+
+        # Cas A : quasi-champion consensus (P(bind)=0.44, Photo=22) -> DOIT déclencher Module 3quater
+        vr_near = ValidationResult(
+            sequence=sq_m, pdb_path=complex_pdb, plddt_mean=95.0, rmsd=0.4, motif_rmsd=0.2,
+            n_metal_coord=4, target_reporter_dist_a=7.5, photophysics_score=22.0,
+            boltz2_plddt=94.0, boltz2_iptm=0.82, boltz2_chai_rmsd=0.4,
+            boltz2_ligand_shift_a=2.5, boltz2_metal_shift_a=0.4, boltz2_bind_prob=0.44,
+            boltz2_delta_g_kcal=-7.2, boltz2_kd_um=4.8, boltz2_consensus_score=67.0,
+            composite_score=86.0, passed=True,
+        )
+        cfg_mat = {
+            **DEFAULT_CONFIG,
+            "refinement": {
+                **DEFAULT_CONFIG["refinement"],
+                "enabled": True, "boltz2_maturation": True, "maturation_top_k": 1,
+                "maturation_num_seq_per_parent": 4, "maturation_batch_per_parent": 2,
+                "maturation_promote_top_k": 1, "target_min_pass": 1,
+            },
+        }
+        sc_out, seq_out, val_out = run_boltz2_pocket_maturation(
+            validation_results=[vr_near], scaffolds=[sc_m], sequences=[sq_m],
+            target_pdb=tgt, ligand_file=lig,
+            pdbs_dir=tmp_path / "mat_pdbs", fasta_dir=tmp_path / "mat_fa",
+            resolved_contigs="auto", run_id="mat", dry_run=True, cfg=cfg_mat, logger=logger,
+        )
+        assert len(sc_out) == 2 and sc_out[-1].index == 301
+        assert sc_out[-1].metadata.get("refinement_mode") == "boltz2_maturation"
+        assert sc_out[-1].metadata.get("use_side_chain_context") is True
+        assert len(val_out) == 2
+        promoted = val_out[-1]
+        assert promoted.boltz2_consensus_score is not None
+        assert promoted.allosteric_switch_score is not None
+
+        # Cas B : déjà élite (P(bind)=0.82, Photo=75, LigΔ=1.8) -> DOIT sauter 3quater
+        vr_elite = ValidationResult(
+            sequence=sq_m, pdb_path=complex_pdb, plddt_mean=95.0, rmsd=0.4, motif_rmsd=0.2,
+            n_metal_coord=4, target_reporter_dist_a=7.2, photophysics_score=75.0,
+            boltz2_plddt=95.0, boltz2_iptm=0.88, boltz2_chai_rmsd=0.4,
+            boltz2_ligand_shift_a=1.8, boltz2_metal_shift_a=0.4, boltz2_bind_prob=0.82,
+            boltz2_delta_g_kcal=-9.6, boltz2_kd_um=0.09, boltz2_consensus_score=88.0,
+            composite_score=91.0, passed=True,
+        )
+        sc_skip, _, val_skip = run_boltz2_pocket_maturation(
+            validation_results=[vr_elite], scaffolds=[sc_m], sequences=[sq_m],
+            target_pdb=tgt, ligand_file=lig,
+            pdbs_dir=tmp_path / "mat_pdbs2", fasta_dir=tmp_path / "mat_fa2",
+            resolved_contigs="auto", run_id="mat2", dry_run=True, cfg=cfg_mat, logger=logger,
+        )
+        assert len(sc_skip) == 1 and len(val_skip) == 1
+
+        # Stage tracker Studio/Colab
+        job = JobRecord("test_3q")
+        job.append_log("MODULE 3quater : Maturation Poche guidée par Boltz-2")
+        assert job.stage == "boltz2" and job.progress_pct >= 93
+
+
 
 
 

@@ -204,8 +204,11 @@ def run_proteinmpnn(
         return all_sequences
 
     # Pré-calcul des positions exactes du motif par squelette (.trb + géométrie 3D + contigs),
-    # ou masque personnalisé fourni par Module 3-Refine (custom_fixed_positions)
+    # ou masque personnalisé fourni par Module 3-Refine (custom_fixed_positions),
+    # ainsi que les biais par résidu (design négatif multi-états Holo-Apo / étau photophysique π-π)
     fixed_by_scaffold: dict[str, list[int]] = {}
+    bias_by_scaffold: dict[str, dict[str, dict[str, float]]] = {}
+    sc_ctx_any = bool(cfg.get("use_side_chain_context", False))
     for scaffold in scaffolds:
         custom_fixed = (scaffold.metadata or {}).get("custom_fixed_positions")
         if custom_fixed is not None:
@@ -221,28 +224,41 @@ def run_proteinmpnn(
                 )
                 if fix_motif else []
             )
+        custom_bias = (scaffold.metadata or {}).get("custom_aa_bias")
+        if isinstance(custom_bias, dict) and custom_bias:
+            bias_by_scaffold[scaffold.name] = custom_bias
+        if (scaffold.metadata or {}).get("use_side_chain_context"):
+            sc_ctx_any = True
 
     # Optimisation Batch GPU : Chargement unique de LigandMPNN en VRAM si > 1 squelette
     omit_aa = str(cfg.get("omit_aa", "C")).strip().upper()
     if omit_aa:
         logger.info("  ▸ Acides aminés omis (hors motif) : %s", omit_aa)
+    if bias_by_scaffold:
+        n_biased_res = sum(len(v) for v in bias_by_scaffold.values())
+        logger.info(
+            "  ▸ Biais AA par résidu actifs (LigandMPNN) : %d position(s) biaisée(s) sur %d squelette(s)",
+            n_biased_res, len(bias_by_scaffold),
+        )
 
     if selected_model == "ligandmpnn" and len(scaffolds) > 1:
         try:
             batch_seqs = _invoke_ligandmpnn_batch(
-                scaffolds         = scaffolds,
-                output_dir        = output_dir,
-                num_seq           = num_seq,
-                sampling_temp     = sampling_temp,
-                model_weights     = ligandmpnn_weights,
-                use_cuda          = use_cuda,
-                seed              = seed,
-                logger            = logger,
-                fixed_by_scaffold = fixed_by_scaffold,
-                target_pdb        = target_pdb,
-                ligand_cutoff     = ligand_cutoff,
-                pack_side_chains  = bool(cfg.get("pack_side_chains", False)),
-                omit_aa           = omit_aa,
+                scaffolds              = scaffolds,
+                output_dir             = output_dir,
+                num_seq                = num_seq,
+                sampling_temp          = sampling_temp,
+                model_weights          = ligandmpnn_weights,
+                use_cuda               = use_cuda,
+                seed                   = seed,
+                logger                 = logger,
+                fixed_by_scaffold      = fixed_by_scaffold,
+                target_pdb             = target_pdb,
+                ligand_cutoff          = ligand_cutoff,
+                pack_side_chains       = bool(cfg.get("pack_side_chains", False)),
+                omit_aa                = omit_aa,
+                bias_by_scaffold       = bias_by_scaffold or None,
+                use_side_chain_context = sc_ctx_any,
             )
             for s in batch_seqs:
                 s.metadata["mpnn_model"] = "ligandmpnn"
@@ -278,18 +294,20 @@ def run_proteinmpnn(
         if selected_model == "ligandmpnn":
             try:
                 seqs = _invoke_ligandmpnn(
-                    scaffold        = scaffold,
-                    output_dir      = output_dir,
-                    num_seq         = num_seq,
-                    sampling_temp   = sampling_temp,
-                    model_weights   = ligandmpnn_weights,
-                    use_cuda        = use_cuda,
-                    seed            = seed,
-                    logger          = logger,
-                    fixed_positions = fixed_positions,
-                    target_pdb      = target_pdb,
-                    ligand_cutoff   = ligand_cutoff,
-                    omit_aa         = omit_aa,
+                    scaffold               = scaffold,
+                    output_dir             = output_dir,
+                    num_seq                = num_seq,
+                    sampling_temp          = sampling_temp,
+                    model_weights          = ligandmpnn_weights,
+                    use_cuda               = use_cuda,
+                    seed                   = seed,
+                    logger                 = logger,
+                    fixed_positions        = fixed_positions,
+                    target_pdb             = target_pdb,
+                    ligand_cutoff          = ligand_cutoff,
+                    omit_aa                = omit_aa,
+                    aa_bias_per_residue    = bias_by_scaffold.get(scaffold.name),
+                    use_side_chain_context = bool((scaffold.metadata or {}).get("use_side_chain_context", sc_ctx_any)),
                 )
             except Exception as exc:
                 logger.warning(
@@ -831,23 +849,26 @@ def _prepare_scaffold_for_ligandmpnn(
 
 
 def _invoke_ligandmpnn_batch(
-    scaffolds         : list[Scaffold],
-    output_dir        : Path,
-    num_seq           : int,
-    sampling_temp     : float,
-    model_weights     : str,
-    use_cuda          : bool,
-    seed              : int,
-    logger            : logging.Logger,
-    fixed_by_scaffold : dict[str, list[int]],
-    target_pdb        : Path | str | None = None,
-    ligand_cutoff     : float = 8.0,
-    pack_side_chains  : bool = False,
-    omit_aa           : str = "C",
+    scaffolds              : list[Scaffold],
+    output_dir             : Path,
+    num_seq                : int,
+    sampling_temp          : float,
+    model_weights          : str,
+    use_cuda               : bool,
+    seed                   : int,
+    logger                 : logging.Logger,
+    fixed_by_scaffold      : dict[str, list[int]],
+    target_pdb             : Path | str | None = None,
+    ligand_cutoff          : float = 8.0,
+    pack_side_chains       : bool = False,
+    omit_aa                : str = "C",
+    bias_by_scaffold       : dict[str, dict[str, dict[str, float]]] | None = None,
+    use_side_chain_context : bool = False,
 ) -> list[DesignedSequence]:
     """
-    Exécute LigandMPNN en session GPU unique (``--pdb_path_multi`` + ``--fixed_residues_multi``)
-    sur l'ensemble des squelettes simultanément, divisant le temps d'initialisation par N.
+    Exécute LigandMPNN en session GPU unique (``--pdb_path_multi`` + ``--fixed_residues_multi``
+    + optionnellement ``--bias_AA_per_residue_multi``) sur l'ensemble des squelettes
+    simultanément, divisant le temps d'initialisation par N.
     """
     ligand_script = _find_or_clone_ligandmpnn(logger)
     weights_path = _resolve_ligandmpnn_weights(model_weights, ligand_script, logger)
@@ -859,6 +880,7 @@ def _invoke_ligandmpnn_batch(
 
     pdb_multi: dict[str, str] = {}
     fixed_multi: dict[str, str] = {}
+    bias_multi: dict[str, dict[str, dict[str, float]]] = {}
     stem_by_scaffold: dict[str, str] = {}
 
     for sc in scaffolds:
@@ -868,19 +890,32 @@ def _invoke_ligandmpnn_batch(
         pdb_multi[pdb_key] = ""
         stem_by_scaffold[sc.name] = input_pdb.stem
 
+        chain_id = "A"
+        try:
+            with input_pdb.open("r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    if line.startswith("ATOM"):
+                        chain_id = line[21].strip() or "A"
+                        break
+        except Exception:
+            pass
+
         if f_pos:
-            chain_id = "A"
-            try:
-                with input_pdb.open("r", encoding="utf-8", errors="ignore") as f:
-                    for line in f:
-                        if line.startswith("ATOM"):
-                            chain_id = line[21].strip() or "A"
-                            break
-            except Exception:
-                pass
             fixed_multi[pdb_key] = " ".join(f"{chain_id}{p}" for p in f_pos)
         else:
             fixed_multi[pdb_key] = ""
+
+        if bias_by_scaffold is not None:
+            sc_bias = bias_by_scaffold.get(sc.name) or {}
+            # Normaliser les clés (ex. "42" ou "A42" → f"{chain_id}42")
+            norm_bias: dict[str, dict[str, float]] = {}
+            for rk, aa_map in sc_bias.items():
+                rk_str = str(rk).strip()
+                if rk_str.isdigit():
+                    rk_str = f"{chain_id}{rk_str}"
+                if aa_map:
+                    norm_bias[rk_str] = {str(aa): round(float(val), 4) for aa, val in aa_map.items()}
+            bias_multi[pdb_key] = norm_bias
 
     pdb_json_path = batch_dir / "pdb_path_multi.json"
     fixed_json_path = batch_dir / "fixed_residues_multi.json"
@@ -905,6 +940,12 @@ def _invoke_ligandmpnn_batch(
         "--ligand_mpnn_use_atom_context", "1",
         "--ligand_mpnn_cutoff_for_score", str(ligand_cutoff),
     ]
+    if use_side_chain_context:
+        cmd += ["--ligand_mpnn_use_side_chain_context", "1"]
+    if bias_multi and any(bias_multi.values()):
+        bias_json_path = batch_dir / "bias_AA_per_residue_multi.json"
+        bias_json_path.write_text(json.dumps(bias_multi, indent=2), encoding="utf-8")
+        cmd += ["--bias_AA_per_residue_multi", str(bias_json_path)]
     if omit_aa:
         cmd += ["--omit_AA", omit_aa]
 
@@ -974,20 +1015,22 @@ def _invoke_ligandmpnn_batch(
 
 
 def _invoke_ligandmpnn(
-    scaffold        : Scaffold,
-    output_dir      : Path,
-    num_seq         : int,
-    sampling_temp   : float,
-    model_weights   : str,
-    use_cuda        : bool,
-    seed            : int,
-    logger          : logging.Logger,
-    fixed_positions : list[int] | None = None,
-    target_pdb      : Path | str | None = None,
-    ligand_cutoff   : float = 8.0,
-    omit_aa         : str = "C",
+    scaffold               : Scaffold,
+    output_dir             : Path,
+    num_seq                : int,
+    sampling_temp          : float,
+    model_weights          : str,
+    use_cuda               : bool,
+    seed                   : int,
+    logger                 : logging.Logger,
+    fixed_positions        : list[int] | None = None,
+    target_pdb             : Path | str | None = None,
+    ligand_cutoff          : float = 8.0,
+    omit_aa                : str = "C",
+    aa_bias_per_residue    : dict[str, dict[str, float]] | None = None,
+    use_side_chain_context : bool = False,
 ) -> list[DesignedSequence]:
-    """Exécute LigandMPNN en mode atom-context-aware et parse les séquences."""
+    """Exécute LigandMPNN en mode atom-context-aware (+ biais par résidu optionnel) et parse les séquences."""
     ligand_script = _find_or_clone_ligandmpnn(logger)
     weights_path = _resolve_ligandmpnn_weights(model_weights, ligand_script, logger)
 
@@ -1003,6 +1046,16 @@ def _invoke_ligandmpnn(
     batch_size = min(num_seq, 8)
     number_of_batches = max(1, (num_seq + batch_size - 1) // batch_size)
 
+    chain_id = "A"
+    try:
+        with open(input_pdb, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if line.startswith("ATOM"):
+                    chain_id = line[21].strip() or "A"
+                    break
+    except Exception:
+        pass
+
     cmd = [
         sys.executable, str(runner_script), str(ligand_script),
         "--model_type",                   "ligand_mpnn",
@@ -1016,19 +1069,24 @@ def _invoke_ligandmpnn(
         "--ligand_mpnn_use_atom_context", "1",
         "--ligand_mpnn_cutoff_for_score", str(ligand_cutoff),
     ]
+    if use_side_chain_context:
+        cmd += ["--ligand_mpnn_use_side_chain_context", "1"]
+    if aa_bias_per_residue:
+        norm_bias: dict[str, dict[str, float]] = {}
+        for rk, aa_map in aa_bias_per_residue.items():
+            rk_str = str(rk).strip()
+            if rk_str.isdigit():
+                rk_str = f"{chain_id}{rk_str}"
+            if aa_map:
+                norm_bias[rk_str] = {str(aa): round(float(val), 4) for aa, val in aa_map.items()}
+        if norm_bias:
+            bias_json_path = tmp_dir / "bias_AA_per_residue.json"
+            bias_json_path.write_text(json.dumps(norm_bias, indent=2), encoding="utf-8")
+            cmd += ["--bias_AA_per_residue", str(bias_json_path)]
     if omit_aa:
         cmd += ["--omit_AA", omit_aa]
 
     if fixed_positions:
-        chain_id = "A"
-        try:
-            with open(input_pdb, "r", encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    if line.startswith("ATOM"):
-                        chain_id = line[21].strip() or "A"
-                        break
-        except Exception:
-            pass
         fixed_str = " ".join(f"{chain_id}{p}" for p in fixed_positions)
         cmd += ["--fixed_residues", fixed_str]
         logger.info("  ▸ Résidus verrouillés (LigandMPNN) : %s", fixed_str)
@@ -1233,6 +1291,108 @@ def _collect_sequences(
             break
 
     return designed
+
+
+def score_ligandmpnn_logprobs_batch(
+    pdb_paths     : list[Path],
+    output_dir    : Path,
+    model_weights : str,
+    logger        : logging.Logger,
+    *,
+    ligand_cutoff : float = 8.0,
+    seed          : int = 42,
+) -> dict[Path, dict[str, Any]]:
+    """
+    Exécute ``LigandMPNN/score.py`` en **une seule session GPU** (``--pdb_path_multi``
+    + ``--single_aa_score 1 --use_sequence 1``) sur une liste de structures (ex. états
+    **Apo** et **Off-Target**) afin d'extraire les ``log_probs`` exacts par résidu et
+    alimenter le design négatif multi-états ``logits(Holo) − α·logP(Apo) − β·logP(Off)``.
+
+    Chaque PDB est mis en scène sous un nom unique ``state_XX.pdb`` pour éviter toute
+    collision de nom de fichier (ex. plusieurs ``pred.pdb`` dans des dossiers distincts).
+    Garanti non-bloquant : retourne ``{}`` si ``score.py`` ou les poids sont indisponibles.
+    """
+    valid_pdbs = [Path(p) for p in pdb_paths if p and Path(p).is_file()]
+    if not valid_pdbs:
+        return {}
+
+    try:
+        ligand_script = _find_or_clone_ligandmpnn(logger)
+        score_script = ligand_script.parent / "score.py"
+        if not score_script.is_file():
+            logger.debug("  [MPNN-SCORE] score.py introuvable (%s) — design négatif ignoré.", score_script)
+            return {}
+        weights_path = _resolve_ligandmpnn_weights(model_weights, ligand_script, logger)
+        if not weights_path.exists() or weights_path.stat().st_size < 1_000_000:
+            return {}
+
+        score_dir = output_dir / "_mpnn_multistate_score"
+        if score_dir.exists():
+            shutil.rmtree(score_dir, ignore_errors=True)
+        score_dir.mkdir(parents=True, exist_ok=True)
+
+        pdb_multi: dict[str, str] = {}
+        orig_by_stem: dict[str, Path] = {}
+        for idx, orig_p in enumerate(valid_pdbs):
+            stem = f"state_{idx:02d}"
+            staged_p = score_dir / f"{stem}.pdb"
+            shutil.copy2(orig_p, staged_p)
+            pdb_multi[staged_p.resolve().as_posix()] = ""
+            orig_by_stem[stem] = orig_p
+
+        pdb_json = score_dir / "pdb_path_multi.json"
+        pdb_json.write_text(json.dumps(pdb_multi, indent=2), encoding="utf-8")
+
+        runner_script = (Path(__file__).resolve().parent.parent / "utils" / "runner.py").resolve()
+        cmd = [
+            sys.executable, str(runner_script), str(score_script),
+            "--model_type",                   "ligand_mpnn",
+            "--checkpoint_ligand_mpnn",       str(weights_path),
+            "--pdb_path_multi",               str(pdb_json),
+            "--out_folder",                   str(score_dir),
+            "--single_aa_score",              "1",
+            "--use_sequence",                 "1",
+            "--batch_size",                   "1",
+            "--number_of_batches",            "1",
+            "--seed",                         str(seed),
+            "--ligand_mpnn_use_atom_context", "1",
+            "--ligand_mpnn_cutoff_for_score", str(ligand_cutoff),
+            "--verbose",                      "0",
+        ]
+        env = os.environ.copy()
+        mpnn_root = ligand_script.parent
+        current_pp = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = os.pathsep.join([str(mpnn_root)] + ([current_pp] if current_pp else []))
+
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False, env=env, timeout=180)
+        if res.returncode != 0:
+            logger.debug("  [MPNN-SCORE] Échec score.py (code=%d) : %s", res.returncode, res.stderr.strip()[:200])
+            return {}
+
+        import numpy as _np
+        import torch as _torch
+
+        out_map: dict[Path, dict[str, Any]] = {}
+        for stem, orig_p in orig_by_stem.items():
+            pt_file = score_dir / f"{stem}.pt"
+            if not pt_file.is_file():
+                continue
+            try:
+                data = _torch.load(str(pt_file), map_location="cpu", weights_only=False)
+            except TypeError:
+                data = _torch.load(str(pt_file), map_location="cpu")
+            lp = _np.asarray(data.get("log_probs"), dtype=_np.float64)
+            if lp.ndim == 3:
+                lp = lp.mean(axis=0)  # (L, 21)
+            out_map[orig_p] = {
+                "log_probs": lp,
+                "residue_names": data.get("residue_names") or {},
+                "alphabet": str(data.get("alphabet") or "ACDEFGHIKLMNPQRSTVWYX"),
+            }
+        return out_map
+    except Exception as exc:
+        logger.debug("  [MPNN-SCORE] Scoring différentiel indisponible (%s).", exc)
+        return {}
 
 
 def _parse_global_score(header: str) -> float:

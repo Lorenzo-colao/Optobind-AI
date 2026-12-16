@@ -115,6 +115,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "switch_top_k"         : 2,      # Top-K champions ré-optimisés pour le contraste ON/OFF
         "switch_sampling_temp" : 0.08,   # Température LigandMPNN pour le pont allostérique ON/OFF
         "switch_top_k_per_scaffold": 2,  # Séquences ON/OFF validées par Chai-1 (Holo + Apo)
+        "differential_negative_design": True,  # Biais logits différentiel Holo − α·Apo − β·OffTarget via LigandMPNN/score.py
+        "negative_design_alpha_apo": 0.50,     # Poids de contre-sélection sur l'état Apo (OFF)
+        "negative_design_beta_offtarget": 0.30,# Poids de contre-sélection sur le compétiteur (ex. Mg2+)
+        "photophysics_pocket_bias": True,      # Biais géométrique universel (étau π-π + pont H phénolate)
+        "boltz2_maturation"    : True,   # Module 3quater : évolution dirigée locale poche (Top-2 consensus -> Boltz-2 batch)
+        "maturation_top_k"     : 2,      # Champions consensus matures par run
+        "maturation_sampling_temp": 0.14,# Température LigandMPNN pour la coquille fluo (4–12 AA)
+        "maturation_num_seq_per_parent": 12, # Mutants générés par parent
+        "maturation_batch_per_parent": 6,    # Mutants uniques criblés par parent en Boltz-2 batch
+        "maturation_promote_top_k": 2,       # Meilleurs mutants promus en validation complète Chai-1 + Allostérie
+        "maturation_target_bind_prob": 0.55, # Seuil P(bind) déjà atteint pour sauter 3quater
+        "maturation_target_photo": 50.0,     # Seuil photophysique Holo déjà atteint pour sauter 3quater
     },
     "allostery": {
         "enabled"          : True,   # Validation différentielle Apo vs Holo (ON/OFF) & sélectivité
