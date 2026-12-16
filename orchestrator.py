@@ -307,6 +307,24 @@ def main() -> int:
             )
             logger.info("└─ Affinement itératif terminé en %.1fs.", time.time() - t_ref)
 
+            # Polissage ciblé SolubleMPNN uniquement si un champion présente un patch hydrophobe SAP >= 0.45
+            if cfg.get("refinement", {}).get("surface_soluble_polish", True):
+                from optobind_ai.modules.refinement import run_surface_soluble_polish
+                scaffolds, sequences, validation_results = run_surface_soluble_polish(
+                    validation_results = validation_results,
+                    scaffolds          = scaffolds,
+                    sequences          = sequences,
+                    target_pdb         = target_path,
+                    ligand_file        = ligand_path,
+                    pdbs_dir           = out_dirs["pdbs"],
+                    fasta_dir          = out_dirs["fasta"],
+                    resolved_contigs   = resolved_contigs,
+                    run_id             = run_id,
+                    dry_run            = args.dry_run,
+                    cfg                = cfg,
+                    logger             = logger,
+                )
+
         # ── MODULE 3bis : Validation Différentielle Apo/Holo (ON/OFF) & Sélectivité ──
         if validation_results and cfg.get("allostery", {}).get("enabled", True):
             logger.info("")

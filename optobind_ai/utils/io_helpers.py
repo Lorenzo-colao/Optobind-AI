@@ -97,6 +97,8 @@ class ValidationResult:
     liabilities_details      : str   = ""           # Détail des vulnérabilités de séquence
     n_buns                   : int   = 0            # Atomes polaires enfouis non satisfaits (Buried Unsatisfied Polars)
     buns_details             : str   = ""           # Détail des atomes BUNS (ex: ASN42:ND2, LIG1:O3)
+    sap_max                  : float = 0.0          # Score 3D SAP max (Spatial Aggregation Propensity, idéal < 0.35)
+    sap_hotspots             : str   = ""           # Points chauds hydrophobes de surface (ex: LEU14(0.52))
     fluorophore_planarity_rmsd   : float | None = None  # RMSD hors-plan SVD du cœur conjugué du fluorophore (Å)
     fluorophore_twist_deg        : float | None = None  # Angle de torsion inter-cycles du fluorophore (0-90°)
     fluorophore_phenolate_hbonds : int   = 0            # Liaisons H protéine → O/N terminal (stabilisation phénolate)
@@ -150,6 +152,7 @@ class ValidationResult:
             + 10.0 * self.n_unpaired_cys
             + 5.0 * self.n_liabilities
             + 2.0 * max(0, self.n_buns - 2)
+            + min(6.0, 12.0 * max(0.0, self.sap_max - 0.45))
         )
         raw = s_plddt + s_pocket + s_rmsd + s_inter + s_hydro + s_rama + s_coil - penalties
         self.composite_score = round(_clamp(raw, 0.0, 100.0), 1)
@@ -170,6 +173,7 @@ class ValidationResult:
         min_hbond_density: float | None = None,
         max_liabilities: int | None = 0,
         max_clashes: int | None = 1,
+        max_sap_score: float | None = 0.70,
     ) -> bool:
         """Applique les critères de succès et met à jour ``passed``."""
         r_thresh = rmsd_threshold if rmsd_threshold is not None else rmsd_thresh
@@ -183,6 +187,7 @@ class ValidationResult:
         hb_ok    = (self.hbond_density >= min_hbond_density) if (min_hbond_density is not None and self.delta_sasa > 0) else True
         liab_ok  = (self.n_liabilities <= max_liabilities) if max_liabilities is not None else True
         clash_ok = (self.n_clashes <= max_clashes) if max_clashes is not None else True
+        sap_ok   = (self.sap_max <= max_sap_score) if (max_sap_score is not None and self.sap_max > 0.0) else True
         self.passed = (
             self.rmsd             < r_thresh   and
             self.plddt_mean       > p_thresh   and
@@ -193,7 +198,8 @@ class ValidationResult:
             rama_ok                            and
             hb_ok                              and
             liab_ok                            and
-            clash_ok
+            clash_ok                           and
+            sap_ok
         )
         self.compute_composite_score()
         return self.passed

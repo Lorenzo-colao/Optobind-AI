@@ -91,6 +91,15 @@ def _parse_defect_residue_indices(result: ValidationResult, n_res: int) -> set[i
         if 1 <= idx <= n_res:
             defects.add(idx)
 
+    # 5. Patchs hydrophobes locaux de surface (SAP 3D hotspots, ex: LEU14(0.52), ILE18(0.41))
+    sap_str = str(getattr(result, "sap_hotspots", "") or "")
+    for tok in re.split(r"[,;\s]+", sap_str):
+        m = re.match(r"[A-Z]{3}(\d+)\(", tok.upper())
+        if m:
+            idx = int(m.group(1))
+            if 1 <= idx <= n_res:
+                defects.add(idx)
+
     return defects
 
 
@@ -2021,3 +2030,169 @@ def run_boltz2_pocket_maturation(
         all_val_results.extend(mat_val)
 
     return all_scaffolds, all_sequences, all_val_results
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 5. Polissage de Surface Anti-Agrégation (SAP 3D + SolubleMPNN)
+# ──────────────────────────────────────────────────────────────────────────────
+
+def build_surface_polish_fixed_positions(
+    result             : ValidationResult,
+    motif_positions    : list[int],
+    *,
+    pocket_guard_dist  : float = 7.5,
+    sap_threshold      : float = 0.35,
+    max_polish_res     : int = 10,
+    logger             : logging.Logger | None = None,
+) -> tuple[list[int], list[int]]:
+    """
+    Construit le masque ultra-conservateur de **polissage de surface SolubleMPNN** :
+      - Verrouille strictement le motif, toute la **poche fluorophore (≤ 7.5 Å)**
+        et tout le cœur enfoui ;
+      - N'ouvre **QUE** les résidus de surface exposés identifiés comme points chauds
+        d'agrégation 3D (``SAP >= sap_threshold``), plafonné à ``max_polish_res``.
+    """
+    from optobind_ai.modules.biophysics import analyze_spatial_aggregation_propensity
+
+    n_res = len(result.sequence.sequence)
+    if n_res <= 0:
+        return [], []
+    valid_range = set(range(1, n_res + 1))
+    motif_set = {int(p) for p in motif_positions if 1 <= int(p) <= n_res}
+    pocket_guard = _find_fluorophore_shell_residues(result.pdb_path, max_dist=pocket_guard_dist) & valid_range
+    protected = motif_set | pocket_guard
+
+    sap_info = analyze_spatial_aggregation_propensity(
+        result.pdb_path,
+        hotspot_threshold=sap_threshold,
+        logger=logger,
+    )
+    hotspots = [p for p in sap_info.get("hotspot_residues", []) if p in valid_range and p not in protected]
+    open_list = hotspots[:max(1, int(max_polish_res))]
+    open_set = set(open_list)
+    return sorted(valid_range - open_set), sorted(open_set)
+
+
+def run_surface_soluble_polish(
+    validation_results : list[ValidationResult],
+    scaffolds          : list[Scaffold],
+    sequences          : list[DesignedSequence],
+    target_pdb         : Path,
+    ligand_file        : Path,
+    pdbs_dir           : Path,
+    fasta_dir          : Path,
+    resolved_contigs   : str,
+    run_id             : str,
+    dry_run            : bool,
+    cfg                : dict[str, Any],
+    logger             : logging.Logger,
+) -> tuple[list[Scaffold], list[DesignedSequence], list[ValidationResult]]:
+    """
+    Polit la surface exposée au solvant des candidats ``PASS`` (ou Top-1) présentant un
+    patch hydrophobe SAP élevé (``sap_max >= surface_polish_sap_threshold``, défaut `0.45`)
+    à l'aide de **SolubleMPNN**, en gardant 100 % du motif, du cœur et de la poche verrouillés.
+    Non-bloquant : ne fait rien si aucun candidat ne présente de patch hydrophobe ou si
+    SolubleMPNN est désactivé/absent.
+    """
+    from optobind_ai.modules.sequencing import run_solublempnn_surface_polish
+
+    ref_cfg = cfg.get("refinement", {}) or {}
+    if not ref_cfg.get("surface_soluble_polish", True) or not validation_results:
+        return scaffolds, sequences, validation_results
+
+    sap_trigger = float(ref_cfg.get("surface_polish_sap_threshold", 0.45))
+    candidates = [
+        v for v in validation_results
+        if v.pdb_path and v.pdb_path.is_file()
+        and float(v.sap_max or 0.0) >= sap_trigger
+        and float(v.plddt_mean or 0.0) >= 85.0
+    ]
+    if not candidates:
+        return scaffolds, sequences, validation_results
+
+    candidates.sort(key=lambda v: (1 if v.passed else 0, float(v.composite_score or 0.0)), reverse=True)
+    parent = candidates[0]
+    n_res = count_pdb_residues(parent.pdb_path) or len(parent.sequence.sequence)
+    orig_motif_ref = str(
+        parent.sequence.scaffold.metadata.get("motif_reference_pdb")
+        or parent.sequence.scaffold.pdb_path
+    )
+    motif_pos = motif_positions_from_contigs(
+        resolved_contigs, n_res, logger,
+        scaffold_pdb=Path(orig_motif_ref), target_pdb=target_pdb,
+    )
+    fixed_pos, open_pos = build_surface_polish_fixed_positions(
+        parent, motif_pos, logger=logger
+    )
+    if not open_pos:
+        return scaffolds, sequences, validation_results
+
+    pdbs_dir.mkdir(parents=True, exist_ok=True)
+    fasta_dir.mkdir(parents=True, exist_ok=True)
+    pol_idx = 401
+    pol_pdb = pdbs_dir / f"{run_id}_scaffold_{pol_idx:03d}.pdb"
+    shutil.copy2(parent.pdb_path, pol_pdb)
+    pol_scaf = Scaffold(
+        index=pol_idx,
+        pdb_path=pol_pdb,
+        run_id=run_id,
+        n_residues=n_res,
+        metadata={
+            "refinement_cycle": 4,
+            "refinement_mode": "soluble_surface_polish",
+            "refined_from": parent.sequence.name,
+            "motif_reference_pdb": orig_motif_ref,
+            "custom_fixed_positions": fixed_pos,
+            "redesign_positions": open_pos,
+        },
+    )
+    logger.info(
+        "  🧴 [SOLUBLE-MPNN POLISH] Patch hydrophobe détecté sur %s (SAP_max=%.2f >= %.2f) → polissage de %d résidu(s) de surface...",
+        parent.sequence.name, float(parent.sap_max or 0.0), sap_trigger, len(open_pos),
+    )
+    pol_seqs = run_solublempnn_surface_polish(
+        scaffold=pol_scaf,
+        output_dir=fasta_dir,
+        fixed_positions=fixed_pos,
+        num_seq=4,
+        sampling_temp=0.08,
+        model_weights=str(cfg.get("proteinmpnn", {}).get("solublempnn_weights", "weights/solublempnn_v_48_020.pt")),
+        omit_aa=str(cfg.get("proteinmpnn", {}).get("omit_aa", "C")),
+        seed=int(cfg.get("proteinmpnn", {}).get("seed", 42)) + 400,
+        dry_run=dry_run,
+        logger=logger,
+    )
+    if not pol_seqs:
+        return scaffolds, sequences, validation_results
+
+    existing_seqs = {str(v.sequence.sequence).strip().upper() for v in validation_results}
+    pf_cfg = {
+        **cfg,
+        "pre_filter": {
+            **cfg.get("pre_filter", {}),
+            "top_k_per_scaffold": 1,
+            "existing_sequences": existing_seqs,
+        },
+    }
+    pol_qual, _ = smart_pre_filter_sequences(pol_seqs, target_pdb, pf_cfg, logger=logger)
+    if not pol_qual:
+        return list(scaffolds) + [pol_scaf], list(sequences) + pol_seqs, validation_results
+
+    val_cfg = {
+        **cfg.get("validation", {}),
+        **cfg.get("alphafold", {}),
+        "contigs": resolved_contigs,
+    }
+    pol_val = run_alphafold(
+        sequences=pol_qual,
+        ligand_file=ligand_file,
+        target_pdb=target_pdb,
+        output_dir=pdbs_dir,
+        dry_run=dry_run,
+        cfg=val_cfg,
+        logger=logger,
+    )
+    for rv in pol_val:
+        rv.metadata["refinement_cycle"] = 4
+        rv.metadata["refinement_mode"] = "soluble_surface_polish"
+    return list(scaffolds) + [pol_scaf], list(sequences) + pol_seqs, list(validation_results) + pol_val

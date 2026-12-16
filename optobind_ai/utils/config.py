@@ -49,6 +49,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "model"               : "auto",      # "auto" | "ligandmpnn" | "proteinmpnn"
         "model_weights"       : "weights/ProteinMPNN_v_48_020.pt",
         "ligandmpnn_weights"  : "weights/ligandmpnn_v_32_010_25.pt",
+        "solublempnn_weights" : "weights/solublempnn_v_48_020.pt",
         "sampling_temp"       : 0.1,
         "num_seq_per_target"  : 8,
         "backbone_noise"      : 0.00,
@@ -63,6 +64,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "model_dir"           : "weights/chai-1/",
         "num_trunk_recycles"  : 1,
         "num_diffn_samples"   : 3,
+        "num_diffn_timesteps" : 200,
+        "express_funnel"      : True,    # Entonnoir 2 vitesses : Passe 1 Express (1 sample, 60 pas) -> Passe 2 HQ Top-K
+        "express_top_k"       : 8,       # Nombre de survivants promus en Haute Précision (3 samples, 200 pas)
+        "express_diffn_samples": 1,
+        "express_diffn_timesteps": 60,
+        "express_min_plddt"   : 75.0,
         "use_esm_embeddings"  : True,
         "filter_native"       : True,
         "top_k_per_scaffold"  : 0,
@@ -86,6 +93,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_clashes"               : 1,     # Seuil max de clashs stériques pour PASS (1 toléré avant relaxation, 0 = strict)
         "max_unpaired_cys"              : 0,     # Nombre maximal de cystéines orphelines (0 = tolérance zéro)
         "max_hydrophobic_sasa_pct"      : 35.0,  # Seuil max de surface hydrophobe (V, L, I, F, W, M en % de SASA)
+        "max_sap_score"                 : 0.70,  # Score 3D SAP max (Spatial Aggregation Propensity — anti-patch hydrophobe)
         "max_coil_pct"                  : 45.0,  # Seuil max de boucles/régions non structurées (% Coil)
         "max_ramachandran_outliers_pct" : 2.0,   # Seuil max d'angles dièdres interdits (% Ramachandran outliers)
         "min_hbond_density"             : 0.15,  # Densité min de liaisons H (H-bonds / 100 Å² de ΔSASA)
@@ -127,6 +135,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "maturation_promote_top_k": 2,       # Meilleurs mutants promus en validation complète Chai-1 + Allostérie
         "maturation_target_bind_prob": 0.55, # Seuil P(bind) déjà atteint pour sauter 3quater
         "maturation_target_photo": 50.0,     # Seuil photophysique Holo déjà atteint pour sauter 3quater
+        "surface_soluble_polish": True,      # Polissage ciblé SolubleMPNN des patchs hydrophobes SAP >= 0.45
+        "surface_polish_sap_threshold": 0.45,
     },
     "allostery": {
         "enabled"          : True,   # Validation différentielle Apo vs Holo (ON/OFF) & sélectivité
@@ -142,6 +152,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "top_k"            : 5,      # Top-K minimal candidats Chai-1 évalués en une session batch GPU unique
         "include_all_passed": True,  # Inclut automatiquement tous les PASS géométriquement couplés (jusqu'à max_passed_eval)
         "max_passed_eval"  : 12,     # Plafond GPU max si un run génère de nombreux PASS couplés
+        "workers"          : 0,      # 0 = auto-scaling VRAM (T4:1, L4:2, A100-40:3, A100-80/H100:4 + anti-OOM auto)
         "recycling_steps"  : 3,      # Recycles PairFormer Boltz-2
         "sampling_steps"   : 100,    # Pas de diffusion Boltz-2 (100 = rapide & précis, 200 = production max)
         "diffusion_samples": 1,      # Échantillons par candidat

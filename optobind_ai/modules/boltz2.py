@@ -530,6 +530,64 @@ def _resolve_safe_boltz2_cache(b2_cfg: dict[str, Any], logger: logging.Logger) -
     return str(ssd_dir)
 
 
+def detect_optimal_boltz2_parallelism(
+    n_jobs                 : int,
+    max_seq_len            : int,
+    *,
+    use_cuda               : bool = True,
+    cfg                    : dict[str, Any] | None = None,
+    free_vram_gb_override  : float | None = None,
+    total_vram_gb_override : float | None = None,
+) -> int:
+    """
+    Détermine automatiquement le nombre optimal de workers **Boltz-2** concurrents
+    selon la VRAM GPU disponible et la longueur de protéine (T4 / L4 / A100-40 / A100-80 / H100) :
+      - **A100 80 Go / H100 (≥ 65 Go)** : jusqu'à 4 workers (~24 Go / 80 Go, ×3,5–4)
+      - **A100 40 Go (≥ 34 Go)**        : jusqu'à 3 workers (~16–20 Go / 40 Go, ×2,5–3)
+      - **L4 (≥ 19 Go)**                : jusqu'à 2 workers (~10–12 Go / 22,5 Go, ×1,8–2)
+      - **T4 (< 19 Go) ou CPU**         : 1 worker (sûr, 0 OOM)
+    """
+    if n_jobs <= 1 or not use_cuda:
+        return 1
+
+    cfg_d = cfg or {}
+    exp_w = cfg_d.get("workers", cfg_d.get("boltz2_workers"))
+    if exp_w is not None and str(exp_w).strip().lower() not in ("", "0", "auto", "none"):
+        try:
+            iv = int(exp_w)
+            if iv > 0:
+                return max(1, min(iv, n_jobs))
+        except (TypeError, ValueError):
+            pass
+
+    if free_vram_gb_override is not None or total_vram_gb_override is not None:
+        free_gb = float(free_vram_gb_override or 0.0)
+        total_gb = float(total_vram_gb_override or free_gb)
+    else:
+        from optobind_ai.modules.generators import detect_gpu_vram_gb
+        free_gb, total_gb, _ = detect_gpu_vram_gb()
+
+    avail_gb = free_gb if free_gb > 0.0 else total_gb
+    if avail_gb >= 65.0:
+        workers = 4
+    elif avail_gb >= 34.0:
+        workers = 3
+    elif avail_gb >= 19.0:
+        workers = 2
+    else:
+        workers = 1
+
+    # Garde-fou longueur protéine
+    if max_seq_len > 400:
+        workers = 1
+    elif max_seq_len > 250:
+        workers = max(1, workers // 2)
+
+    # Chaque worker doit traiter au moins 2 candidats pour amortir le chargement des poids
+    max_useful = max(1, n_jobs // 2) if n_jobs >= 2 else 1
+    return max(1, min(workers, max_useful))
+
+
 def run_boltz2_orthogonal_validation(
     validation_results: list[ValidationResult],
     ligand_file       : Path,
@@ -652,16 +710,24 @@ def run_boltz2_orthogonal_validation(
         )
         return validation_results
 
-    # ── Préparation du répertoire batch YAML (poids chargés 1 seule fois) ────
+    # ── Préparation des répertoires batch YAML (sharding multi-workers auto-VRAM) ──
+    import queue as _queue
+    import threading as _threading
+    import time as _time
+    from optobind_ai.modules.generators import detect_gpu_vram_gb
+
     batch_in_dir = output_dir / "_boltz2_inputs"
     batch_out_dir = output_dir / "_boltz2_outputs"
     if batch_in_dir.exists():
         shutil.rmtree(batch_in_dir, ignore_errors=True)
+    if batch_out_dir.exists():
+        shutil.rmtree(batch_out_dir, ignore_errors=True)
     batch_in_dir.mkdir(parents=True, exist_ok=True)
     batch_out_dir.mkdir(parents=True, exist_ok=True)
 
     use_msa = bool(b2_cfg.get("use_msa_server", False))
     cand_by_job: dict[str, ValidationResult] = {}
+    yaml_by_job: dict[str, Path] = {}
 
     for cand in top_candidates:
         job_name = cand.sequence.name
@@ -675,86 +741,186 @@ def run_boltz2_orthogonal_validation(
             logger=logger,
         )
         cand_by_job[job_name] = cand
+        yaml_by_job[job_name] = yaml_p
 
     recycles = max(1, int(b2_cfg.get("recycling_steps", 3)))
     sampling_steps = max(25, int(b2_cfg.get("sampling_steps", 100)))
     diff_samples = max(1, int(b2_cfg.get("diffusion_samples", 1)))
 
-    # Détection accélérateur (gpu si CUDA disponible, sinon cpu)
-    accelerator = "gpu"
-    try:
-        import torch
-        if not torch.cuda.is_available():
-            accelerator = "cpu"
-    except Exception:
-        if not shutil.which("nvidia-smi"):
-            accelerator = "cpu"
+    # Détection accélérateur + auto-scaling multi-workers VRAM
+    free_vram, total_vram, gpu_name = detect_gpu_vram_gb()
+    has_gpu = total_vram > 0.0
+    if not has_gpu:
+        try:
+            import torch
+            has_gpu = bool(torch.cuda.is_available())
+        except Exception:
+            has_gpu = bool(shutil.which("nvidia-smi"))
+    accelerator = "gpu" if has_gpu else "cpu"
 
-    cmd = [
-        boltz_bin, "predict", str(batch_in_dir.resolve()),
-        "--out_dir", str(batch_out_dir.resolve()),
-        "--model", "boltz2",
-        "--recycling_steps", str(recycles),
-        "--sampling_steps", str(sampling_steps),
-        "--diffusion_samples", str(diff_samples),
-        "--accelerator", accelerator,
-        "--devices", "1",
-        "--num_workers", "2",
-        "--output_format", "mmcif",
-        "--override",
-    ]
-    if use_msa:
-        cmd.append("--use_msa_server")
+    max_seq_len = max((len(c.sequence.sequence) for c in top_candidates), default=120)
+    n_b2_workers = detect_optimal_boltz2_parallelism(
+        n_jobs=len(cand_by_job),
+        max_seq_len=max_seq_len,
+        use_cuda=has_gpu,
+        cfg=b2_cfg,
+        free_vram_gb_override=free_vram if has_gpu else 0.0,
+        total_vram_gb_override=total_vram if has_gpu else 0.0,
+    )
 
     cache_dir = _resolve_safe_boltz2_cache(b2_cfg, logger)
-    if cache_dir:
-        cmd += ["--cache", str(cache_dir)]
+    base_env = _build_boltz2_env()
+    threads_per_w = max(1, min(8, (os.cpu_count() or 4) // max(1, n_b2_workers)))
+    base_env["OMP_NUM_THREADS"] = str(threads_per_w)
+    base_env["MKL_NUM_THREADS"] = str(threads_per_w)
 
+    def _build_b2_cmd(in_dir: Path, out_dir: Path) -> list[str]:
+        c = [
+            boltz_bin, "predict", str(in_dir.resolve()),
+            "--out_dir", str(out_dir.resolve()),
+            "--model", "boltz2",
+            "--recycling_steps", str(recycles),
+            "--sampling_steps", str(sampling_steps),
+            "--diffusion_samples", str(diff_samples),
+            "--accelerator", accelerator,
+            "--devices", "1",
+            "--num_workers", str(1 if n_b2_workers > 1 else 2),
+            "--output_format", "mmcif",
+            "--override",
+        ]
+        if use_msa:
+            c.append("--use_msa_server")
+        if cache_dir:
+            c += ["--cache", str(cache_dir)]
+        return c
+
+    def _is_b2_oom(lines: list[str], rc: int) -> bool:
+        if rc in (-9, 137):
+            return True
+        joined = "\n".join(lines[-40:]).lower()
+        return any(
+            tok in joined
+            for tok in ("out of memory", "cuda out of memory", "cublas_status_alloc_failed", "cannot allocate memory")
+        )
+
+    def _run_b2_shards(shards: list[list[str]], prefix: str) -> tuple[dict[str, Path], bool]:
+        k = len(shards)
+        procs: list[subprocess.Popen] = []
+        w_out_dirs: list[Path] = []
+        log_q: _queue.Queue = _queue.Queue()
+        w_lines: dict[int, list[str]] = {i: [] for i in range(k)}
+        job_out_map: dict[str, Path] = {}
+
+        def _reader(w_i: int, p_obj: subprocess.Popen) -> None:
+            if p_obj.stdout:
+                for ln in iter(p_obj.stdout.readline, ""):
+                    log_q.put((w_i, ln))
+                p_obj.stdout.close()
+            log_q.put((w_i, None))
+
+        for i, job_names in enumerate(shards):
+            if k == 1 and prefix == "single":
+                in_i = batch_in_dir
+                out_i = batch_out_dir
+            else:
+                in_i = batch_in_dir / f"{prefix}_w{i:02d}"
+                out_i = batch_out_dir / f"{prefix}_w{i:02d}"
+                if in_i.exists():
+                    shutil.rmtree(in_i, ignore_errors=True)
+                in_i.mkdir(parents=True, exist_ok=True)
+                out_i.mkdir(parents=True, exist_ok=True)
+                for jn in job_names:
+                    shutil.copy2(yaml_by_job[jn], in_i / f"{jn}.yaml")
+            w_out_dirs.append(out_i)
+            for jn in job_names:
+                job_out_map[jn] = out_i
+            cmd_i = _build_b2_cmd(in_i, out_i)
+            logger.debug("  [BOLTZ-2 CMD W%d/%d] %s", i + 1, k, " ".join(cmd_i))
+            p_i = subprocess.Popen(
+                cmd_i,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                env=base_env,
+            )
+            procs.append(p_i)
+            _threading.Thread(target=_reader, args=(i, p_i), daemon=True).start()
+            if k > 1 and i + 1 < k:
+                _time.sleep(0.4)
+
+        alive = k
+        while alive > 0:
+            w_i, raw_ln = log_q.get()
+            if raw_ln is None:
+                alive -= 1
+                continue
+            clean = raw_ln.strip()
+            if not clean:
+                continue
+            w_lines[w_i].append(clean)
+            if len(w_lines[w_i]) > 40:
+                w_lines[w_i].pop(0)
+            low = clean.lower()
+            if any(tok in low for tok in ("predict", "affinity", "saving", "processing", "error", "warning", "100%", "memory")):
+                tag = f"Boltz-2 W{w_i + 1}/{k}" if k > 1 else "Boltz-2"
+                logger.info("     [%s] %s", tag, clean[:140])
+
+        rets = [p.wait() for p in procs]
+        any_oom = False
+        for i, rc in enumerate(rets):
+            if rc != 0:
+                if _is_b2_oom(w_lines[i], rc):
+                    any_oom = True
+                logger.warning(
+                    "  ⚠️ [BOLTZ-2 W%d/%d] Terminé avec code=%d : %s",
+                    i + 1, k, rc, " | ".join(w_lines[i][-3:])[:220],
+                )
+        return job_out_map, any_oom
+
+    # Répartir les jobs équilibrés sur n_b2_workers
+    all_job_names = list(cand_by_job.keys())
+    shards: list[list[str]] = [[] for _ in range(n_b2_workers)]
+    for idx_j, jn in enumerate(all_job_names):
+        shards[idx_j % n_b2_workers].append(jn)
+    shards = [sh for sh in shards if sh]
+
+    gpu_tag = f"{gpu_name} ({free_vram:.1f}/{total_vram:.1f} Go)" if total_vram > 0 else accelerator.upper()
     logger.info(
-        "  ⚡ [BOLTZ-2 BATCH] Session GPU unique (%d candidats | recycles=%d | steps=%d | msa=%s)...",
+        "  ⚡ [BOLTZ-2 BATCH] %d worker(s) GPU (%d candidats | recycles=%d | steps=%d | msa=%s | %s)...",
+        len(shards),
         len(cand_by_job),
         recycles,
         sampling_steps,
         "server" if use_msa else "empty (de novo)",
+        gpu_tag,
     )
-    logger.debug("  [BOLTZ-2 CMD] %s", " ".join(cmd))
+    out_root_by_job, any_oom = _run_b2_shards(shards, prefix="single" if len(shards) == 1 else "par")
 
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-        env=_build_boltz2_env(),
-    )
-    tail_lines: list[str] = []
-    if proc.stdout:
-        for raw_line in iter(proc.stdout.readline, ""):
-            clean = raw_line.strip()
-            if not clean:
-                continue
-            tail_lines.append(clean)
-            if len(tail_lines) > 20:
-                tail_lines.pop(0)
-            low = clean.lower()
-            if any(k in low for k in ("predict", "affinity", "saving", "processing", "error", "warning", "100%")):
-                logger.info("     [Boltz-2] %s", clean[:140])
-        proc.stdout.close()
-
-    ret = proc.wait()
-    if ret != 0:
-        logger.warning(
-            "  ⚠️ [BOLTZ-2] Session terminée avec code=%d : %s",
-            ret,
-            " | ".join(tail_lines[-3:])[:260],
-        )
+    # Garde-fou anti-OOM automatique : si des jobs n'ont pas produit de sortie en parallèle,
+    # relancer uniquement les manquants en 1 seul worker séquentiel sûr.
+    if len(shards) > 1:
+        missing_jobs = [
+            jn for jn in all_job_names
+            if parse_boltz2_outputs(out_root_by_job[jn], jn)["structure_path"] is None
+            and parse_boltz2_outputs(out_root_by_job[jn], jn)["boltz2_bind_prob"] is None
+        ]
+        if missing_jobs and (any_oom or len(missing_jobs) > 0):
+            logger.warning(
+                "  ⚠ [BOLTZ-2 ANTI-OOM] %d/%d candidat(s) manquant(s) (%s) → repli séquentiel sûr (1 worker)...",
+                len(missing_jobs),
+                len(all_job_names),
+                "OOM détecté" if any_oom else "worker incomplet",
+            )
+            fb_map, _ = _run_b2_shards([missing_jobs], prefix="oom_fallback")
+            out_root_by_job.update(fb_map)
 
     # ── Collecte, conversion CIF→PDB parallèle et calcul du consensus RMSD ───
     from optobind_ai.modules.validation import _compute_rmsd
 
     def _eval_candidate(item: tuple[str, ValidationResult]) -> None:
         job_name, cand = item
-        parsed = parse_boltz2_outputs(batch_out_dir, job_name)
+        parsed = parse_boltz2_outputs(out_root_by_job.get(job_name, batch_out_dir), job_name)
         struct_p = parsed["structure_path"]
 
         b2_pdb_out: Path | None = None

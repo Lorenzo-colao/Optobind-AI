@@ -2021,4 +2021,140 @@ def measure_target_reporter_distance(
         return None
 
 
+# Échelle d'hydrophobicité Black & Mould normalisée (centrée sur GLY = 0.0, Chennamsetty et al. PNAS)
+_SAP_HYDROPHOBICITY: dict[str, float] = {
+    "PHE":  0.500, "ILE":  0.443, "LEU":  0.443, "TRP":  0.378, "TYR":  0.380,
+    "VAL":  0.325, "MET":  0.238, "PRO":  0.211, "CYS":  0.180, "ALA":  0.116,
+    "HIS":  0.065, "GLY":  0.000, "THR": -0.050, "SER": -0.141, "LYS": -0.217,
+    "GLN": -0.249, "ASN": -0.264, "GLU": -0.457, "ASP": -0.472, "ARG": -0.500,
+}
+
+# SASA maximale de référence par résidu (Å², Tien et al. 2013)
+_SAP_MAX_SASA: dict[str, float] = {
+    "ALA": 129.0, "ARG": 274.0, "ASN": 195.0, "ASP": 193.0, "CYS": 167.0,
+    "GLN": 225.0, "GLU": 223.0, "GLY": 104.0, "HIS": 224.0, "ILE": 197.0,
+    "LEU": 201.0, "LYS": 236.0, "MET": 224.0, "PHE": 240.0, "PRO": 159.0,
+    "SER": 155.0, "THR": 172.0, "TRP": 285.0, "TYR": 263.0, "VAL": 174.0,
+}
+
+
+def analyze_spatial_aggregation_propensity(
+    pdb_path          : Path | str | None = None,
+    *,
+    radius            : float = 5.0,
+    hotspot_threshold : float = 0.35,
+    structure         : Any = None,
+    logger            : logging.Logger | None = None,
+) -> dict[str, Any]:
+    """
+    Calcule le score 3D **SAP (*Spatial Aggregation Propensity*, Chennamsetty et al. PNAS)**
+    sur la surface exposée au solvant en réutilisant la passe SASA unique déjà attachée à
+    ``structure`` (~2 ms CPU, zéro API externe).
+
+    Détecte les **patchs hydrophobes locaux collants** que ``%Hydro SASA`` global masque :
+      - ``sap_max < 0.35`` : surface propre, faible risque d'agrégation en *E. coli*,
+      - ``sap_max 0.35–0.55`` : patch local modéré (ouvert en priorité dans Auto-Refine),
+      - ``sap_max > 0.65`` : point chaud d'agrégation sévère.
+    """
+    default: dict[str, Any] = {
+        "sap_max": 0.0,
+        "sap_pos_sum": 0.0,
+        "n_sap_hotspots": 0,
+        "hotspot_residues": [],
+        "hotspot_details": "",
+        "per_residue_sap": {},
+    }
+    st = _load_structure_if_needed(pdb_path, structure)
+    if st is None or len(st) == 0:
+        return default
+
+    try:
+        import numpy as np
+
+        if not ensure_atom_and_residue_sasa(st):
+            return default
+
+        model = st[0]
+        atom_coords: list[np.ndarray] = []
+        atom_contrib: list[float] = []
+        res_atom_indices: dict[int, list[int]] = {}
+        res_meta: dict[int, tuple[str, int, float]] = {}  # idx1 -> (resname, resseq, rel_sasa)
+
+        idx1 = 0
+        for chain in model:
+            for res in chain:
+                if res.id[0] != " ":
+                    continue
+                rname = res.resname.strip().upper()
+                if rname not in _SAP_HYDROPHOBICITY:
+                    continue
+                idx1 += 1
+                h_val = _SAP_HYDROPHOBICITY[rname]
+                max_sasa = _SAP_MAX_SASA[rname]
+                res_sasa = float(getattr(res, "sasa", 0.0) or 0.0)
+                rel_sasa = min(1.0, res_sasa / max_sasa) if max_sasa > 0 else 0.0
+                res_meta[idx1] = (rname, int(res.id[1]), rel_sasa)
+
+                a_indices: list[int] = []
+                for atom in res:
+                    if _atom_element(atom) == "H":
+                        continue
+                    a_sasa = float(getattr(atom, "sasa", 0.0) or 0.0)
+                    a_idx = len(atom_coords)
+                    atom_coords.append(np.asarray(atom.coord, dtype=np.float64))
+                    atom_contrib.append((a_sasa / max_sasa) * h_val)
+                    # Ancres de chaîne latérale (ou CA pour GLY) pour centrer la sphère SAP
+                    aname = atom.name.strip().upper()
+                    if aname not in ("N", "C", "O", "OXT") or rname == "GLY":
+                        a_indices.append(a_idx)
+                if a_indices:
+                    res_atom_indices[idx1] = a_indices
+
+        if not atom_coords or not res_atom_indices:
+            return default
+
+        coords_arr = np.vstack(atom_coords)
+        contrib_arr = np.asarray(atom_contrib, dtype=np.float64)
+        # Matrice booléenne de voisinage <= radius (Å)
+        diff = coords_arr[:, None, :] - coords_arr[None, :, :]
+        dist2 = np.sum(diff * diff, axis=-1)
+        nbr_mask = dist2 <= (float(radius) ** 2)
+        atom_sap = nbr_mask @ contrib_arr  # (N_atoms,)
+
+        per_res_sap: dict[int, float] = {}
+        hotspots: list[tuple[float, int, str]] = []
+        sap_pos_sum = 0.0
+        sap_max = 0.0
+
+        for r_idx, a_idxs in res_atom_indices.items():
+            rname, _, rel_sasa = res_meta[r_idx]
+            if rel_sasa < 0.10:
+                # Résidu enfoui dans le cœur : ne contribue pas à l'agrégation de surface
+                per_res_sap[r_idx] = 0.0
+                continue
+            r_sap = float(np.max(atom_sap[a_idxs]))
+            per_res_sap[r_idx] = round(r_sap, 3)
+            if r_sap > 0.0:
+                sap_pos_sum += r_sap
+            if r_sap > sap_max:
+                sap_max = r_sap
+            if r_sap >= float(hotspot_threshold):
+                hotspots.append((r_sap, r_idx, f"{rname}{r_idx}({r_sap:.2f})"))
+
+        hotspots.sort(key=lambda x: (-x[0], x[1]))
+        return {
+            "sap_max": round(sap_max, 3),
+            "sap_pos_sum": round(sap_pos_sum, 2),
+            "n_sap_hotspots": len(hotspots),
+            "hotspot_residues": [h[1] for h in hotspots],
+            "hotspot_details": ", ".join(h[2] for h in hotspots[:8]),
+            "per_residue_sap": per_res_sap,
+        }
+    except Exception as exc:
+        if logger:
+            logger.debug("[SAP] Calcul ignoré : %s", exc)
+        return default
+
+
+
 

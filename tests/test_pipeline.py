@@ -2309,6 +2309,173 @@ class TestPdbBuilderAndOptimizations:
         job.append_log("MODULE 3quater : Maturation Poche guidée par Boltz-2")
         assert job.stage == "boltz2" and job.progress_pct >= 93
 
+    def test_chai_funnel_boltz2_multiworker_and_sap_soluble_polish(self, tmp_path):
+        """
+        Vérifie les 3 améliorations (#1, #2, #3) sans aucune régression :
+          1. Entonnoir Chai-1 Express -> HQ (select_chai_funnel_survivors : couplage + diversité scaffolds).
+          2. Auto-scaling VRAM multi-workers Boltz-2 (T4/L4/A100-40/A100-80/>250AA/CPU) + repli anti-OOM réel.
+          3. Score 3D SAP (patch hydrophobe collant vs surface soluble), gate max_sap_score,
+             et polissage de surface SolubleMPNN (verrouille motif + poche <= 7.5 Å, ouvre hotspots SAP).
+        """
+        import json
+        import logging
+        import os
+        import stat
+        import sys
+        from optobind_ai.modules.biophysics import analyze_spatial_aggregation_propensity
+        from optobind_ai.modules.boltz2 import (
+            detect_optimal_boltz2_parallelism,
+            run_boltz2_orthogonal_validation,
+        )
+        from optobind_ai.modules.refinement import (
+            build_surface_polish_fixed_positions,
+            run_surface_soluble_polish,
+        )
+        from optobind_ai.modules.validation import select_chai_funnel_survivors
+        from optobind_ai.utils.config import DEFAULT_CONFIG
+        from optobind_ai.utils.io_helpers import DesignedSequence, Scaffold, ValidationResult
+
+        logger = logging.getLogger("test_123")
+        tgt_zn = Path("inputs/targets/zn2+_1a1l_auto.pdb")
+        lig = Path("inputs/ligands/DFHBI-1T.sdf")
+
+        # ── 1. Entonnoir Chai-1 Express -> HQ ────────────────────────────────
+        def _mk_exp(sc_i: int, sq_i: int, score: float, dist: float, plddt: float = 90.0) -> ValidationResult:
+            sc = Scaffold(index=sc_i, pdb_path=tgt_zn, run_id="f", n_residues=30)
+            sq = DesignedSequence(index=sq_i, scaffold=sc, sequence="A" * 30, fasta_path=tmp_path / f"f{sc_i}_{sq_i}.fa")
+            return ValidationResult(
+                sequence=sq, pdb_path=tgt_zn, plddt_mean=plddt, rmsd=0.8, motif_rmsd=0.3,
+                n_metal_coord=4, target_reporter_dist_a=dist, composite_score=score,
+            )
+
+        e_far = _mk_exp(1, 1, score=89.0, dist=26.0)    # leurre découplé
+        e_s2a = _mk_exp(2, 1, score=82.0, dist=7.5)     # scaffold 2 meilleur
+        e_s2b = _mk_exp(2, 2, score=81.0, dist=7.8)     # scaffold 2 second
+        e_s3a = _mk_exp(3, 1, score=76.0, dist=11.5)    # scaffold 3 (marge souple Express <= 12.5 Å)
+        surv = select_chai_funnel_survivors([e_far, e_s2a, e_s2b, e_s3a], top_k=2, target_pdb=tgt_zn, cfg=DEFAULT_CONFIG)
+        assert [v.sequence.scaffold.index for v in surv] == [2, 3]  # diversité + pas le leurre 26 Å !
+
+        # ── 2. Boltz-2 multi-workers auto-VRAM + repli anti-OOM réel ─────────
+        assert detect_optimal_boltz2_parallelism(12, 150, free_vram_gb_override=15.0) == 1  # T4
+        assert detect_optimal_boltz2_parallelism(12, 150, free_vram_gb_override=22.0) == 2  # L4
+        assert detect_optimal_boltz2_parallelism(12, 150, free_vram_gb_override=39.0) == 3  # A100-40
+        assert detect_optimal_boltz2_parallelism(12, 150, free_vram_gb_override=78.0) == 4  # A100-80 / H100
+        assert detect_optimal_boltz2_parallelism(12, 300, free_vram_gb_override=78.0) == 2  # >250 AA
+        assert detect_optimal_boltz2_parallelism(12, 450, free_vram_gb_override=78.0) == 1  # >400 AA
+        assert detect_optimal_boltz2_parallelism(12, 150, use_cuda=False) == 1
+
+        if os.name != "nt":
+            fake_boltz = tmp_path / "fake_boltz.py"
+            fake_boltz.write_text(
+                f"#!{sys.executable}\n"
+                "import json, pathlib, sys\n"
+                "args = sys.argv[1:]\n"
+                "in_dir = pathlib.Path(args[1])\n"
+                "out_dir = pathlib.Path(args[args.index('--out_dir') + 1])\n"
+                "if out_dir.name == 'par_w01':\n"
+                "    print('torch.OutOfMemoryError: CUDA out of memory.', flush=True)\n"
+                "    sys.exit(1)\n"
+                "for yf in sorted(in_dir.glob('*.yaml')):\n"
+                "    jname = yf.stem\n"
+                "    pdir = out_dir / 'boltz_results_in' / 'predictions' / jname\n"
+                "    pdir.mkdir(parents=True, exist_ok=True)\n"
+                "    (pdir / f'{jname}_model_0.pdb').write_text('ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 92.00           C\\nEND\\n')\n"
+                "    (pdir / f'confidence_{jname}_model_0.json').write_text(json.dumps({'complex_plddt': 0.93, 'ligand_iptm': 0.85, 'ptm': 0.90}))\n"
+                "    (pdir / f'affinity_{jname}.json').write_text(json.dumps({'affinity_probability_binary': 0.84, 'affinity_pred_value': -1.2}))\n"
+                "print('100% done', flush=True)\n",
+                encoding="utf-8",
+            )
+            fake_boltz.chmod(fake_boltz.stat().st_mode | stat.S_IEXEC)
+            cands_b2 = [_mk_exp(i, 1, score=85.0 - i, dist=7.5) for i in range(4)]
+            for c in cands_b2:
+                c.passed = True
+            b2_cfg = {
+                **DEFAULT_CONFIG,
+                "boltz2": {
+                    **DEFAULT_CONFIG["boltz2"],
+                    "boltz_bin": str(fake_boltz),
+                    "workers": 2,
+                    "top_k": 4,
+                    "include_all_passed": True,
+                },
+            }
+            run_boltz2_orthogonal_validation(cands_b2, lig, tgt_zn, tmp_path / "b2_oom", False, b2_cfg, logger)
+            # Tous les 4 candidats (y compris ceux du worker par_w01 OOM repêchés par oom_fallback) doivent avoir Boltz-2 !
+            assert all(c.boltz2_bind_prob == 0.84 for c in cands_b2)
+            assert all(c.boltz2_consensus_score is not None for c in cands_b2)
+
+        # ── 3. Score 3D SAP + max_sap_score + Polissage SolubleMPNN ──────────
+        def _write_patch_pdb(path: Path, resnames: list[str], with_lig: bool = False) -> None:
+            lines: list[str] = []
+            serial = 1
+            for i, rn in enumerate(resnames, 1):
+                x = (i - 1) * 3.8
+                for an, el, dx, dy, dz in (
+                    ("N", "N", -0.5, 0.0, 0.0),
+                    ("CA", "C", 0.0, 0.0, 0.0),
+                    ("C", "C", 0.6, 0.0, 0.0),
+                    ("O", "O", 0.6, 1.1, 0.0),
+                    ("CB", "C", 0.0, -1.4, 0.0),
+                    ("CG", "C", 0.0, -2.5, 0.5),
+                    ("CD1", "C", 0.8, -3.3, 0.8),
+                    ("CD2", "C", -0.8, -3.3, 0.8),
+                ):
+                    lines.append(
+                        f"ATOM  {serial:5d}  {an:<3s} {rn:>3s} A{i:4d}    {x + dx:8.3f}{dy:8.3f}{dz:8.3f}  1.00 92.00           {el:>2s}\n"
+                    )
+                    serial += 1
+            if with_lig:
+                # Fluorophore placé près du résidu 1 (x=0), loin des résidus 4–5 (x=11.4–15.2)
+                for k in range(5):
+                    lines.append(
+                        f"HETATM{serial:5d}  C{k+1:<2d} LIG L   1    {0.0 + k * 0.5:8.3f}{3.2:8.3f}{0.0:8.3f}  1.00 20.00           C\n"
+                    )
+                    serial += 1
+            lines.append("END\n")
+            path.write_text("".join(lines), encoding="utf-8")
+
+        pdb_sticky = tmp_path / "sticky_patch.pdb"
+        pdb_soluble = tmp_path / "soluble_surface.pdb"
+        _write_patch_pdb(pdb_sticky, ["PHE", "ILE", "LEU", "PHE", "ILE"], with_lig=True)
+        _write_patch_pdb(pdb_soluble, ["GLU", "ARG", "ASP", "LYS", "GLU"], with_lig=False)
+
+        sap_sticky = analyze_spatial_aggregation_propensity(pdb_sticky)
+        sap_sol = analyze_spatial_aggregation_propensity(pdb_soluble)
+        assert sap_sticky["sap_max"] > 0.50 and sap_sticky["n_sap_hotspots"] >= 3
+        assert sap_sol["sap_max"] == 0.0 and sap_sol["n_sap_hotspots"] == 0
+
+        # Gate max_sap_score dans ValidationResult.validate()
+        sc_p = Scaffold(index=10, pdb_path=pdb_sticky, run_id="sap", n_residues=5)
+        sq_p = DesignedSequence(index=1, scaffold=sc_p, sequence="FILFI", fasta_path=tmp_path / "sap.fa")
+        vr_sap = ValidationResult(
+            sequence=sq_p, pdb_path=pdb_sticky, plddt_mean=94.0, rmsd=0.6, motif_rmsd=0.3,
+            n_clashes=0, n_unpaired_cys=0, n_liabilities=0, hydrophobic_sasa_pct=20.0,
+            coil_pct=15.0, ramachandran_outliers_pct=0.0, delta_sasa=500.0, hbond_density=0.5,
+            sap_max=0.85, sap_hotspots="PHE4(0.85), ILE5(0.72)",
+        )
+        vr_sap.validate(max_sap_score=0.70)
+        assert vr_sap.passed is False
+        vr_sap.sap_max = 0.30
+        vr_sap.validate(max_sap_score=0.70)
+        assert vr_sap.passed is True
+
+        # Polissage SolubleMPNN : protège motif (pos 2) ET poche fluo <= 7.5 Å (pos 1, 2), ouvre les hotspots SAP lointains (pos 4, 5)
+        fixed_p, open_p = build_surface_polish_fixed_positions(vr_sap, motif_positions=[2], pocket_guard_dist=7.5)
+        assert 1 in fixed_p and 2 in fixed_p
+        assert len(open_p) >= 1 and all(p >= 3 for p in open_p)
+
+        # Exécution complète dry_run de run_surface_soluble_polish
+        vr_sap.sap_max = 0.60
+        sc_pol, seq_pol, val_pol = run_surface_soluble_polish(
+            validation_results=[vr_sap], scaffolds=[sc_p], sequences=[sq_p],
+            target_pdb=tgt_zn, ligand_file=lig,
+            pdbs_dir=tmp_path / "pol_pdbs", fasta_dir=tmp_path / "pol_fa",
+            resolved_contigs="1-5", run_id="pol", dry_run=True, cfg=DEFAULT_CONFIG, logger=logger,
+        )
+        assert len(sc_pol) == 2 and sc_pol[-1].index == 401
+        assert len(seq_pol) > 1
+
+
 
 
 

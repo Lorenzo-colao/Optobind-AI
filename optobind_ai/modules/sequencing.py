@@ -1293,6 +1293,123 @@ def _collect_sequences(
     return designed
 
 
+def _resolve_solublempnn_weights(
+    model_weights : str,
+    ligand_script : Path,
+    logger        : logging.Logger,
+    *,
+    allow_download: bool = True,
+) -> Path | None:
+    """Résout (ou télécharge si autorisé) les poids officiels SolubleMPNN (~6 Mo)."""
+    candidates: list[Path] = []
+    if model_weights:
+        candidates.append(Path(model_weights))
+    candidates.extend([
+        Path("weights/solublempnn_v_48_020.pt"),
+        ligand_script.parent / "model_params" / "solublempnn_v_48_020.pt",
+        Path("/content/drive/MyDrive/optobind_weights_cache/weights/solublempnn_v_48_020.pt"),
+    ])
+    for c in candidates:
+        if c.exists() and c.stat().st_size > 1_000_000:
+            return c.resolve()
+
+    if not allow_download:
+        return None
+
+    target = Path("weights/solublempnn_v_48_020.pt")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    logger.info("  [AUTO-SETUP] Téléchargement des poids SolubleMPNN (~6 Mo)...")
+    url = "https://files.ipd.uw.edu/pub/ligandmpnn/solublempnn_v_48_020.pt"
+    try:
+        import urllib.request
+        urllib.request.urlretrieve(url, str(target))
+        if target.exists() and target.stat().st_size > 1_000_000:
+            return target.resolve()
+    except Exception as exc:
+        logger.debug("  [SOLUBLEMPNN] Téléchargement ignoré (%s).", exc)
+    return None
+
+
+def run_solublempnn_surface_polish(
+    scaffold        : Scaffold,
+    output_dir      : Path,
+    fixed_positions : list[int],
+    *,
+    num_seq         : int = 4,
+    sampling_temp   : float = 0.08,
+    model_weights   : str = "weights/solublempnn_v_48_020.pt",
+    omit_aa         : str = "C",
+    seed            : int = 42,
+    dry_run         : bool = False,
+    logger          : logging.Logger | None = None,
+) -> list[DesignedSequence]:
+    """
+    Exécute **SolubleMPNN** (via ``LigandMPNN/run.py --model_type soluble_mpnn``) en
+    verrouillant strictement le cœur, le motif et toute la poche afin de polir uniquement
+    les patchs hydrophobes de surface (SAP hotspots) et maximiser l'expression soluble.
+    Non-bloquant : retourne ``[]`` si SolubleMPNN est indisponible.
+    """
+    _log = logger or logging.getLogger("optobind")
+    if dry_run:
+        seqs = _dry_run_sequences(scaffold, num_seq, output_dir)
+        for s in seqs:
+            s.metadata["mpnn_model"] = "soluble_mpnn"
+        return seqs
+
+    try:
+        ligand_script = _find_or_clone_ligandmpnn(_log)
+        weights_path = _resolve_solublempnn_weights(model_weights, ligand_script, _log)
+        if weights_path is None or not weights_path.is_file():
+            _log.info("  [SOLUBLEMPNN] Poids introuvables — polissage de surface ignoré.")
+            return []
+
+        tmp_dir = output_dir / f"{scaffold.name}_soluble"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        runner_script = (Path(__file__).resolve().parent.parent / "utils" / "runner.py").resolve()
+
+        chain_id = "A"
+        with scaffold.pdb_path.open("r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if line.startswith("ATOM"):
+                    chain_id = line[21].strip() or "A"
+                    break
+
+        batch_size = min(num_seq, 8)
+        number_of_batches = max(1, (num_seq + batch_size - 1) // batch_size)
+        cmd = [
+            sys.executable, str(runner_script), str(ligand_script),
+            "--model_type",              "soluble_mpnn",
+            "--checkpoint_soluble_mpnn", str(weights_path),
+            "--pdb_path",                str(scaffold.pdb_path.resolve()),
+            "--out_folder",              str(tmp_dir),
+            "--temperature",             str(sampling_temp),
+            "--batch_size",              str(batch_size),
+            "--number_of_batches",       str(number_of_batches),
+            "--seed",                    str(seed),
+        ]
+        if omit_aa:
+            cmd += ["--omit_AA", omit_aa]
+        if fixed_positions:
+            cmd += ["--fixed_residues", " ".join(f"{chain_id}{p}" for p in fixed_positions)]
+
+        env = os.environ.copy()
+        mpnn_root = ligand_script.parent
+        current_pp = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = os.pathsep.join([str(mpnn_root)] + ([current_pp] if current_pp else []))
+
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False, env=env, timeout=180)
+        if res.returncode != 0:
+            _log.debug("  [SOLUBLEMPNN] Échec (code=%d) : %s", res.returncode, res.stderr.strip()[:200])
+            return []
+        seqs = _collect_sequences(scaffold, tmp_dir, num_seq, output_dir)
+        for s in seqs:
+            s.metadata["mpnn_model"] = "soluble_mpnn"
+        return seqs
+    except Exception as exc:
+        _log.debug("  [SOLUBLEMPNN] Polissage ignoré (%s).", exc)
+        return []
+
+
 def score_ligandmpnn_logprobs_batch(
     pdb_paths     : list[Path],
     output_dir    : Path,

@@ -57,6 +57,7 @@ proteinmpnn:
   model             : "auto"
   model_weights     : "weights/ProteinMPNN_v_48_020.pt"
   ligandmpnn_weights: "weights/ligandmpnn_v_32_010_25.pt"
+  solublempnn_weights: "weights/solublempnn_v_48_020.pt"
   # Température d'échantillonnage : 0.1 (conservateur) à 0.5 (diversité)
   sampling_temp     : 0.1
   num_seq_per_target: 8            # Séquences générées par squelette
@@ -80,6 +81,10 @@ alphafold:
   model_dir         : "weights/chai-1/"
   num_trunk_recycles: 1
   num_diffn_samples : 3
+  num_diffn_timesteps: 200
+  express_funnel    : true         # Entonnoir 2 vitesses : Express (1 sample, 60 pas) -> HQ Top-8 (3 samples, 200 pas)
+  express_top_k     : 8            # Nombre de survivants Express promus en Haute Précision
+  express_diffn_timesteps: 60      # Pas de diffusion en Passe 1 Express (~5× plus rapide)
   use_esm_embeddings: true
   use_cuda          : true
 
@@ -107,6 +112,7 @@ validation:
   max_clashes             : 1      # Nombre max de clashs stériques pour PASS (1 toléré avant relaxation, 0 = strict)
   max_unpaired_cys        : 0      # Tolérance cystéines orphelines (0 = aucune tolérée pour éviter agrégation)
   max_hydrophobic_sasa_pct: 35.0   # % max de surface hydrophobe (V,L,I,F,W,M <= 35% de la surface)
+  max_sap_score           : 0.70   # Score 3D SAP max (Spatial Aggregation Propensity — anti-patch hydrophobe local)
   max_coil_pct            : 45.0   # % max de boucles/régions non structurées (anti-molten globule)
   max_ramachandran_outliers_pct: 2.0 # % max de résidus hors zones autorisées du diagramme de Ramachandran
   min_hbond_density       : 0.15   # Densité minimale de liaisons H (H-bonds / 100 Å² de surface enfouie ΔSASA)
@@ -148,6 +154,8 @@ refinement:
   maturation_num_seq_per_parent: 12 # Mutants locaux générés par parent
   maturation_batch_per_parent: 6   # Mutants uniques criblés par parent en Boltz-2 batch
   maturation_promote_top_k: 2      # Top mutants promus en validation complète Chai-1 + Allostérie ON/OFF
+  surface_soluble_polish: true     # Polissage SolubleMPNN des patchs hydrophobes de surface (SAP >= 0.45)
+  surface_polish_sap_threshold: 0.45
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Validation Différentielle Allostérique (Apo vs Holo ON/OFF & Sélectivité)
@@ -169,6 +177,7 @@ boltz2:
   top_k            : 5             # Nombre minimal de meilleurs candidats ré-évalués en session batch GPU unique
   include_all_passed: true         # Couvre tous les candidats PASS géométriquement couplés (max_passed_eval)
   max_passed_eval  : 12            # Plafond GPU de sécurité pour Boltz-2
+  workers          : 0             # 0 = auto-scaling VRAM (T4:1, L4:2, A100-40:3, A100-80/H100:4 + anti-OOM auto)
   recycling_steps  : 3             # Recycles PairFormer Boltz-2
   sampling_steps   : 100           # Pas de diffusion Boltz-2 (100 = rapide/précis, 200 = production max)
   diffusion_samples: 1             # Nombre de poses échantillonnées par candidat

@@ -40,6 +40,7 @@ from optobind_ai.modules.biophysics import (
     analyze_metal_coordination,
     analyze_secondary_structure_and_ramachandran,
     analyze_sequence_liabilities,
+    analyze_spatial_aggregation_propensity,
     detect_target_metals,
     ensure_atom_and_residue_sasa,
     ensure_metal_coordination_conect,
@@ -90,8 +91,76 @@ def run_alphafold(
 
     results: list[ValidationResult] = []
 
-    # ── Optimisation VRAM Chai-1 : Exécution en session persistante (Batch) ────
+    # ── Optimisation VRAM Chai-1 : Entonnoir 2 vitesses (Express → Haute Précision) ──
     if backend == "chai-1" and not dry_run and sequences:
+        use_funnel = bool(cfg.get("express_funnel", True))
+        express_top_k = max(2, int(cfg.get("express_top_k", 8)))
+        express_samples = max(1, int(cfg.get("express_diffn_samples", 1)))
+        express_steps = max(30, int(cfg.get("express_diffn_timesteps", 60)))
+        hq_samples = max(1, int(cfg.get("num_diffn_samples", 3)))
+        hq_steps = max(50, int(cfg.get("num_diffn_timesteps", 200)))
+
+        if use_funnel and len(sequences) > express_top_k and (hq_samples > express_samples or hq_steps > express_steps):
+            logger.info(
+                "  🚀 [CHAI-1 FUNNEL] Passe 1 Express (%d séq | %d sample, %d pas) → Passe 2 Haute Précision (Top-%d | %d samples, %d pas)",
+                len(sequences), express_samples, express_steps, express_top_k, hq_samples, hq_steps,
+            )
+            express_cfg = {
+                **cfg,
+                "num_diffn_samples": express_samples,
+                "num_diffn_timesteps": express_steps,
+            }
+            express_map = _run_chai1_batch(
+                sequences   = sequences,
+                ligand_file = ligand_file,
+                target_pdb  = target_pdb,
+                output_dir  = output_dir / "_chai_express",
+                model_dir   = model_dir,
+                use_cuda    = use_cuda,
+                cfg         = express_cfg,
+                logger      = logger,
+                stage_label = "Chai-1 Express",
+            )
+            express_list = [express_map[s.name] for s in sequences if s.name in express_map]
+            survivors = select_chai_funnel_survivors(
+                express_list,
+                top_k=express_top_k,
+                target_pdb=target_pdb,
+                cfg=cfg,
+            )
+            survivor_seqs = [v.sequence for v in survivors]
+            logger.info(
+                "  🎯 [CHAI-1 FUNNEL] %d/%d survivant(s) promu(s) en Haute Précision (%d samples, %d pas) : %s",
+                len(survivor_seqs),
+                len(sequences),
+                hq_samples,
+                hq_steps,
+                ", ".join(s.name for s in survivor_seqs[:4]) + ("..." if len(survivor_seqs) > 4 else ""),
+            )
+            hq_map = _run_chai1_batch(
+                sequences   = survivor_seqs,
+                ligand_file = ligand_file,
+                target_pdb  = target_pdb,
+                output_dir  = output_dir,
+                model_dir   = model_dir,
+                use_cuda    = use_cuda,
+                cfg         = cfg,
+                logger      = logger,
+                stage_label = "Chai-1 HQ",
+            )
+            for seq in sequences:
+                if seq.name in hq_map:
+                    res = hq_map[seq.name]
+                    res.metadata["chai_stage"] = "hq"
+                    results.append(res)
+                elif seq.name in express_map:
+                    res = express_map[seq.name]
+                    # Jamais de PASS issu d'un criblage Express non re-validé en Haute Précision
+                    res.passed = False
+                    res.metadata["chai_stage"] = "express_filtered"
+                    results.append(res)
+            return results
+
         batch_results = _run_chai1_batch(
             sequences   = sequences,
             ligand_file = ligand_file,
@@ -198,6 +267,7 @@ def _score_and_build_validation_result(
     min_hbd      = cfg.get("min_hbond_density", DEFAULT_CONFIG["validation"].get("min_hbond_density", 0.15))
     max_liab     = cfg.get("max_liabilities", DEFAULT_CONFIG["validation"].get("max_liabilities", 1))
     max_clashes  = cfg.get("max_clashes", DEFAULT_CONFIG["validation"].get("max_clashes", 1))
+    max_sap      = cfg.get("max_sap_score", DEFAULT_CONFIG["validation"].get("max_sap_score", 0.70))
 
     from optobind_ai.modules.sequencing import motif_positions_from_contigs
     contigs = cfg.get("contigs", DEFAULT_CONFIG["rfdiffusion"].get("contigs", ""))
@@ -250,6 +320,7 @@ def _score_and_build_validation_result(
 
     cys_info = analyze_cysteines(predicted_pdb, logger=logger, structure=struct)
     buns_info = analyze_buns(predicted_pdb, structure=struct, logger=logger)
+    sap_info = analyze_spatial_aggregation_propensity(predicted_pdb, structure=struct, logger=logger)
     photo_info = analyze_fluorophore_photophysics(
         predicted_pdb, structure=struct, expected_heavy_atoms=expected_fluo_heavy, logger=logger
     )
@@ -296,6 +367,8 @@ def _score_and_build_validation_result(
         liabilities_details       = liab_info["details"],
         n_buns                    = buns_info["n_buns"],
         buns_details              = buns_info["buns_details"],
+        sap_max                   = sap_info["sap_max"],
+        sap_hotspots              = sap_info["hotspot_details"],
         fluorophore_planarity_rmsd   = photo_info["planarity_rmsd"],
         fluorophore_twist_deg        = photo_info["methine_twist_deg"],
         fluorophore_phenolate_hbonds = photo_info["n_phenolate_hbonds"],
@@ -312,6 +385,7 @@ def _score_and_build_validation_result(
         min_hbond_density=min_hbd,
         max_liabilities=max_liab,
         max_clashes=max_clashes,
+        max_sap_score=max_sap,
     )
     return result
 
@@ -578,6 +652,61 @@ except Exception:
 """
 
 
+def select_chai_funnel_survivors(
+    express_results : list[ValidationResult],
+    top_k           : int = 8,
+    *,
+    target_pdb      : Path | None = None,
+    cfg             : dict[str, Any] | None = None,
+) -> list[ValidationResult]:
+    """
+    Sélectionne les Top-K survivants issus de la passe **Chai-1 Express** (1 sample, 60 pas)
+    à promouvoir en **Chai-1 Haute Précision** (3 samples, 200 pas) :
+      - Priorise les candidats géométriquement viables (métal intact + distance cible↔fluo
+        avec marge souple ``+2.0 Å`` en Express) et ``pLDDT >= express_min_plddt`` (75.0),
+      - Garantit la **diversité topologique** en prenant d'abord le meilleur variant de chaque
+        squelette avant d'ajouter un 2e variant du même squelette.
+    """
+    if not express_results:
+        return []
+    k = max(1, min(int(top_k), len(express_results)))
+    cfg_d = cfg or {}
+    val_d = cfg_d.get("validation", cfg_d) or {}
+    has_metal = bool(target_pdb and Path(target_pdb).is_file() and detect_target_metals(Path(target_pdb)))
+    min_metal = int(val_d.get("min_metal_coord", 2))
+    max_dist_express = float(val_d.get("max_target_reporter_dist_a", 10.5)) + 2.0
+    min_plddt = float(cfg_d.get("express_min_plddt", 75.0))
+
+    def _rank_key(v: ValidationResult) -> tuple[int, int, float, float]:
+        viable = 1 if is_geometrically_viable_biosensor(
+            v,
+            has_metal_target=has_metal,
+            min_metal_bonds=min_metal,
+            max_target_reporter_dist_a=max_dist_express,
+        ) else 0
+        plddt_ok = 1 if float(v.plddt_mean or 0.0) >= min_plddt else 0
+        return (viable, plddt_ok, float(v.composite_score or 0.0), float(v.plddt_mean or 0.0))
+
+    ranked = sorted(express_results, key=_rank_key, reverse=True)
+    chosen: list[ValidationResult] = []
+    seen_scaf: set[int] = set()
+    # Passe 1 : 1 champion par squelette (diversité 3D maximale)
+    for cand in ranked:
+        sc_idx = cand.sequence.scaffold.index
+        if sc_idx not in seen_scaf:
+            chosen.append(cand)
+            seen_scaf.add(sc_idx)
+            if len(chosen) >= k:
+                return chosen
+    # Passe 2 : compléter jusqu'à top_k si moins de k squelettes distincts
+    for cand in ranked:
+        if cand not in chosen:
+            chosen.append(cand)
+            if len(chosen) >= k:
+                break
+    return chosen
+
+
 def _run_chai1_batch(
     sequences   : list[DesignedSequence],
     ligand_file : Path,
@@ -587,6 +716,7 @@ def _run_chai1_batch(
     use_cuda    : bool,
     cfg         : dict[str, Any],
     logger      : logging.Logger,
+    stage_label : str = "Chai-1",
 ) -> dict[str, ValidationResult]:
     """
     Exécute l'inférence Chai-1 en une seule session persistante pour toutes
@@ -657,6 +787,7 @@ def _run_chai1_batch(
     max_seq_len = max((len(s.sequence) for s in sequences), default=100)
     recycles = int(cfg.get("num_trunk_recycles", 1))
     samples  = int(cfg.get("num_diffn_samples", 1))
+    diffn_steps = max(30, int(cfg.get("num_diffn_timesteps", 200)))
     use_esm  = bool(cfg.get("use_esm_embeddings", True))
 
     n_workers = _detect_optimal_chai_workers(len(tasks), max_seq_len, use_cuda=use_cuda, cfg=cfg)
@@ -708,6 +839,7 @@ for i, t in enumerate(task_list, 1):
                 device=chai_device,
                 constraint_path=constraint_p if (constraint_p and constraint_p.exists()) else None,
                 num_trunk_recycles={recycles},
+                num_diffn_timesteps={diffn_steps},
                 num_diffn_samples={samples},
                 use_esm_embeddings={use_esm},
                 low_memory=not is_high_vram,
@@ -743,9 +875,9 @@ sys.exit(0)
 """
 
     if n_active > 1:
-        logger.info("  ⚡ [CHAI-1 BATCH] Parallélisme GPU actif : %d workers VRAM persistants pour %d séquences...", n_active, len(tasks))
+        logger.info("  ⚡ [%s BATCH] Parallélisme GPU actif : %d workers VRAM persistants pour %d séquences (%d sample(s), %d pas)...", stage_label.upper(), n_active, len(tasks), samples, diffn_steps)
     else:
-        logger.info("  [CHAI-1 BATCH] Lancement de la session d'inférence persistante (modèle conservé en VRAM)...")
+        logger.info("  [%s BATCH] Lancement de la session d'inférence persistante (%d sample(s), %d pas)...", stage_label.upper(), samples, diffn_steps)
 
     procs: list[subprocess.Popen] = []
     worker_logs: list[list[str]] = [[] for _ in range(n_active)]
