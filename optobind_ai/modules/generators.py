@@ -1283,12 +1283,16 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
     depth_pts = 20.0 * max(0.0, min(1.0, (1.55 - r_over_rg) / 1.05))
     score = encl_pts + contact_pts + shell_pts + depth_pts
 
-    # Pénalités strictes universelles anti-effondrement & anti-ligand posé en surface :
-    # 0. Fluorophore exposé en surface externe (Cα <= 8 Å < 6 ou < 4 demi-axes couverts)
+    # Pénalités strictes universelles anti-effondrement & anti-ligand posé en surface / demi-ouvert :
+    # 0. Fluorophore exposé en surface externe ou poche demi-ouverte (cible : Cα <= 8 Å >= 9, enceinte = 6/6)
     if ca_within_8a < 6:
-        score -= 22.0
+        score -= 28.0
+    elif ca_within_8a < 9:
+        score -= 12.0
     if enclosure_axes < 4:
-        score -= 15.0
+        score -= 22.0
+    elif enclosure_axes < 6:
+        score -= 8.0
     # 1. Clashs protéine↔ligand (< 2.2 Å) : un squelette qui écrase le fluorophore s'effondre en Chai-1
     if n_clashes > 0:
         score -= (8.0 * n_clashes + 15.0 * n_severe_clashes)

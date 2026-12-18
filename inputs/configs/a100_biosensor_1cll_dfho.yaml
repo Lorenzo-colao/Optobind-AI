@@ -13,7 +13,7 @@ inputs:
   ligand      : "inputs/ligands/DFHO_fluorogen.sdf"
 
 design:
-  n_variants  : 16
+  n_variants  : 12
   min_length  : 120
   max_length  : 150
   pH          : 7.4
@@ -25,7 +25,7 @@ rfdiffusion:
   boltzgen_3d_motif            : true
   boltzgen_lock_fluorophore    : true
   boltzgen_allosteric_distance : 6.8
-  boltzgen_oversample_factor   : 2.5
+  boltzgen_oversample_factor   : 4.0
   boltzgen_workers             : 0
   boltzgen_diffusion_batch_size: 0
   model_weights                : "weights/RFDiffusionAA_paper_weights.pt"
@@ -37,7 +37,7 @@ rfdiffusion:
   auto_hotspots                : true
   num_workers                  : 0
   use_cuda                     : true
-  seed                         : 2027
+  seed                         : 2028
 
 proteinmpnn:
   model              : "auto"
@@ -48,7 +48,7 @@ proteinmpnn:
   num_seq_per_target : 12
   backbone_noise     : 0.00
   use_cuda           : true
-  seed               : 2027
+  seed               : 2028
   fix_motif          : true
   ligand_cutoff      : 8.0
   omit_aa            : "C"
@@ -119,9 +119,10 @@ refinement:
   boltz2_maturation              : true
   maturation_top_k               : 2
   maturation_sampling_temp       : 0.14
-  maturation_num_seq_per_parent  : 12
-  maturation_batch_per_parent    : 6
-  maturation_promote_top_k       : 2
+  maturation_num_seq_per_parent  : 20
+  maturation_batch_per_parent    : 12
+  maturation_promote_top_k       : 3
+  maturation_photo_bias_strength : 1.45
   surface_soluble_polish         : true
   surface_polish_sap_threshold   : 0.45
 

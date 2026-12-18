@@ -1326,6 +1326,11 @@ def run_multistate_switch_refinement(
             apo_pdb=apo_pdb if apo_pdb.is_file() else None,
             logger=logger,
         )
+        # Nettoyer aussi automatiquement toute liability/défaut hors motif pendant Switch
+        sw_defects = _parse_defect_residue_indices(parent, n_res) - set(motif_pos)
+        if sw_defects:
+            redesign_pos = sorted(set(redesign_pos) | sw_defects)
+            fixed_pos = sorted(set(fixed_pos) - sw_defects)
 
         # Combiner biais différentiel négatif (Holo − α·Apo − β·OffTarget) + biais photophysique (π-π / H-bond)
         neg_bias = compute_negative_design_bias_from_logprobs(
@@ -1736,11 +1741,11 @@ def run_boltz2_pocket_maturation(
             extra_defects=defects,
         )
 
-        # Biais photophysique (étau π-π + pont H phénolate) + biais négatif Apo éventuel
+        # Biais photophysique renforcé (étau π-π + pont H phénolate) + biais négatif Apo éventuel
         photo_bias, p_stats = build_photophysics_pocket_bias(
             mat_pdb,
             redesign_pos,
-            strength=float(ref_cfg.get("maturation_photo_bias_strength", 1.05)),
+            strength=float(ref_cfg.get("maturation_photo_bias_strength", 1.45)),
             omit_aa=omit_aa_mat,
         )
         apo_p = pdbs_dir / f"{parent.sequence.name}__apo" / "pred.pdb"
@@ -1908,7 +1913,7 @@ def run_boltz2_pocket_maturation(
         logger=logger,
     )
 
-    # Évaluer la photophysique directe sur chaque boltz2_pred.pdb généré pour classer les mutants
+    # Évaluer la photophysique directe (score, torsion TICT, ponts H phénolate) sur chaque boltz2_pred.pdb
     for stub in b2_stubs:
         b2_pred_p = pdbs_dir / stub.sequence.name / "boltz2_pred.pdb"
         if b2_pred_p.is_file():
@@ -1917,15 +1922,30 @@ def run_boltz2_pocket_maturation(
             )
             if p_info.get("has_fluorophore") and p_info.get("photophysics_score") is not None:
                 stub.photophysics_score = float(p_info["photophysics_score"])
+                if p_info.get("twist_angle_deg") is not None:
+                    stub.fluorophore_twist_deg = float(p_info["twist_angle_deg"])
+                stub.fluorophore_phenolate_hbonds = int(p_info.get("phenolate_hbonds", 0))
         elif dry_run:
             stub.photophysics_score = 72.0
+            stub.fluorophore_twist_deg = 12.0
+            stub.fluorophore_phenolate_hbonds = 1
 
     def _mutant_score(st: ValidationResult) -> float:
         prob = float(st.boltz2_bind_prob or 0.0)
         cons = float(st.boltz2_consensus_score or 0.0)
         photo = float(st.photophysics_score or 0.0)
+        twist = float(st.fluorophore_twist_deg) if st.fluorophore_twist_deg is not None else 45.0
+        ph_hb = int(st.fluorophore_phenolate_hbonds or 0)
+        lig_d = float(st.boltz2_ligand_shift_a) if st.boltz2_ligand_shift_a is not None else 9.9
         dg_bonus = max(0.0, min(15.0, (-(float(st.boltz2_delta_g_kcal or -6.0)) - 6.0) * 3.0))
-        return round(45.0 * prob + 0.35 * cons + 0.25 * photo + dg_bonus, 2)
+        # Priorité forte : poche plane fluorescente (Photo >= 45, Twist <= 25°, PhHB >= 1)
+        # + pose consensus (LigΔ <= 3.5 Å) + affinité réelle (P(bind) >= 0.45)
+        photo_bonus = 0.55 * photo + (12.0 if (photo >= 45.0 and twist <= 25.0) else 0.0) + (6.0 if ph_hb >= 1 else 0.0)
+        if photo < 35.0:
+            photo_bonus -= 22.0
+        pose_bonus = 10.0 if lig_d <= 3.5 else (-12.0 if lig_d > 5.0 else 0.0)
+        bind_bonus = 45.0 * prob + (8.0 if prob >= 0.45 else 0.0)
+        return round(bind_bonus + 0.30 * cons + photo_bonus + pose_bonus + dg_bonus, 2)
 
     b2_stubs.sort(key=_mutant_score, reverse=True)
     promoted_stubs = b2_stubs[:mat_promote_top_k]
