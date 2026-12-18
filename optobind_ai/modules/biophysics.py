@@ -185,18 +185,28 @@ def compute_physicochemical_properties(sequence: str) -> dict[str, float]:
 def analyze_sequence_liabilities(
     sequence: str,
     exempt_positions: set[int] | list[int] | None = None,
+    *,
+    check_n_glyco: bool = False,
+    include_weak_motifs: bool = False,
+    helix_positions: set[int] | None = None,
+    residue_sasa: dict[int, float] | None = None,
+    met_sasa_threshold: float = 25.0,
 ) -> dict[str, Any]:
     """
-    Analyse les motifs de vulnérabilité chimique et d'instabilité de séquence (Sequence Liabilities) :
-      - Déamidation spontanée : 'NG', 'NS'
-      - Isomérisation de l'aspartate : 'DG', 'DS'
-      - Clivage acide spontané : 'DP'
-      - Motifs de N-glycosylation non désirés : 'N[^P][ST]'
-      - Répétitions de faible complexité : >= 4 résidus identiques consécutifs
-
-    Si ``exempt_positions`` (indices 1-based du motif fonctionnel verrouillé, ex. boucle
-    EF-hand Ca²⁺ ``D-K-D-G-D-G``) est fourni, tout motif chimique chevauchant une position
-    du motif conservé est exempté afin de ne pas rejeter un site actif naturel.
+    Analyse les motifs de vulnérabilité chimique et d'instabilité de séquence (Sequence Liabilities)
+    en mode **1D rapide** (Pre-Filter) ou **3D-conscient** (Module 3 avec structure secondaire + SASA) :
+      - Déamidation spontanée : ``NG`` toujours ; ``NS`` en 3D exposé hors hélice α.
+      - Isomérisation de l'aspartate : ``DG`` toujours ; ``DS`` en 3D exposé hors hélice α.
+      - Protection structurale 3D : les motifs succinimide (``NG/NS/DG/DS``) situés en
+        **hélice α rigide** (``helix_positions``) ou **enfouis** (``SASA < 15 Å²``) sont
+        exemptés car la cyclisation succinimide y est stériquement bloquée.
+      - Clivage acide spontané : ``DP`` (actif partout hors motif verrouillé).
+      - Homopolymères : ``>= 5`` résidus identiques consécutifs.
+      - N-glycosylation ``N[^P][ST]`` : optionnel (``check_n_glyco=False`` par défaut car
+        absent en *E. coli* / cytosol ; dédupliqué sur la position Asn pour éviter tout
+        double comptage sur ``NGS/NGT/NSS/NST``).
+      - Oxydation 3D des Méthionines exposées en surface (``SASA >= 25 Å²``, hors Met1)
+        lorsque ``residue_sasa`` est fourni.
 
     Returns
     -------
@@ -204,41 +214,69 @@ def analyze_sequence_liabilities(
     """
     clean_seq = "".join(aa for aa in sequence.upper() if aa in _STANDARD_AAS)
     exempt_set: set[int] = {int(p) for p in exempt_positions} if exempt_positions else set()
+    helix_set: set[int] = {int(p) for p in helix_positions} if helix_positions else set()
     liabilities: list[str] = []
     exempted: list[str] = []
+    seen_asn_pos: set[int] = set()
 
-    def _record(label: str, start_1: int, span_len: int) -> None:
+    def _is_3d_succinimide_protected(pos_1: int) -> str | None:
+        if helix_set and pos_1 in helix_set:
+            return "helix_protected"
+        if residue_sasa is not None and pos_1 in residue_sasa and float(residue_sasa[pos_1]) < 15.0:
+            return "buried_protected"
+        return None
+
+    def _record(label: str, start_1: int, span_len: int, *, succinimide: bool = False) -> bool:
         span_pos = set(range(start_1, start_1 + span_len))
         if exempt_set and (span_pos & exempt_set):
             exempted.append(label)
-        else:
-            liabilities.append(label)
+            return False
+        if succinimide:
+            prot = _is_3d_succinimide_protected(start_1)
+            if prot is not None:
+                exempted.append(f"{label}:{prot}")
+                return False
+        liabilities.append(label)
+        return True
 
-    # 1. Déamidation spontanée
-    for match in re.finditer(r"N[GS]", clean_seq):
+    # 1. Déamidation spontanée (NG fort ; NS seulement en 3D exposé hors hélice)
+    deam_pat = r"N[GS]" if include_weak_motifs else r"NG"
+    for match in re.finditer(deam_pat, clean_seq):
         pos = match.start() + 1
-        _record(f"{match.group()}(pos:{pos}:deamidation)", pos, 2)
+        if _record(f"{match.group()}(pos:{pos}:deamidation)", pos, 2, succinimide=True):
+            seen_asn_pos.add(pos)
 
-    # 2. Isomérisation
-    for match in re.finditer(r"D[GS]", clean_seq):
+    # 2. Isomérisation de l'aspartate (DG fort ; DS seulement en 3D exposé hors hélice)
+    iso_pat = r"D[GS]" if include_weak_motifs else r"DG"
+    for match in re.finditer(iso_pat, clean_seq):
         pos = match.start() + 1
-        _record(f"{match.group()}(pos:{pos}:isomerization)", pos, 2)
+        _record(f"{match.group()}(pos:{pos}:isomerization)", pos, 2, succinimide=True)
 
-    # 3. Clivage acide
+    # 3. Clivage acide spontané (vrai même en structure secondaire)
     for match in re.finditer(r"DP", clean_seq):
         pos = match.start() + 1
         _record(f"DP(pos:{pos}:acid_cleavage)", pos, 2)
 
-    # 4. N-glycosylation consensus N-X-S/T (où X != P)
-    for match in re.finditer(r"N[^P][ST]", clean_seq):
-        pos = match.start() + 1
-        _record(f"{match.group()}(pos:{pos}:n_glyco)", pos, 3)
+    # 4. N-glycosylation consensus N-X-S/T (optionnel, dédupliqué sur la position Asn)
+    if check_n_glyco:
+        for match in re.finditer(r"N[^P][ST]", clean_seq):
+            pos = match.start() + 1
+            if pos in seen_asn_pos:
+                continue  # Évite le double comptage sur NGS/NGT/NSS/NST
+            _record(f"{match.group()}(pos:{pos}:n_glyco)", pos, 3)
 
     # 5. Homopolymères consécutifs (>= 5 du même acide aminé ; 4 Ala/Glu en hélice α sont bénins)
     for match in re.finditer(r"([A-Z])\1{4,}", clean_seq):
         pos = match.start() + 1
         motif = match.group()
         _record(f"{motif}(pos:{pos}:poly_{motif[0]})", pos, len(motif))
+
+    # 6. Oxydation 3D des Méthionines exposées en surface (hors Met1 initiatrice)
+    if residue_sasa is not None:
+        for idx0, aa in enumerate(clean_seq):
+            pos = idx0 + 1
+            if aa == "M" and pos > 1 and float(residue_sasa.get(pos, 0.0)) >= met_sasa_threshold:
+                _record(f"M(pos:{pos}:oxidation)", pos, 1)
 
     details = ", ".join(liabilities) if liabilities else "-"
     return {
@@ -397,9 +435,15 @@ def smart_pre_filter_sequences(
         raw_seq = getattr(seq, "sequence", "")
         mpnn_sc = getattr(seq, "mpnn_score", 0.0)
 
-        # 1. Pièges chimiques de séquence (avec exemption sur le motif cristallin verrouillé)
+        # 1. Pièges chimiques de séquence (1D fort : NG/DG/DP/poly>=5 ; N-glyco optionnel)
         exempt_pos = _get_motif_exempt_positions(seq)
-        liab_info = analyze_sequence_liabilities(raw_seq, exempt_positions=exempt_pos)
+        check_n_glyco = bool(pref_cfg.get("check_n_glyco", False))
+        liab_info = analyze_sequence_liabilities(
+            raw_seq,
+            exempt_positions=exempt_pos,
+            check_n_glyco=check_n_glyco,
+            include_weak_motifs=False,
+        )
         is_soft_liab = False
         soft_liab_reason = ""
         if liab_info["n_liabilities"] > max_liab:
@@ -1134,6 +1178,7 @@ def analyze_secondary_structure_and_ramachandran(
 
         details = ", ".join(outliers[:3]) if outliers else "-"
 
+        helix_positions = {idx + 1 for idx, s in enumerate(filtered_ss) if s == "H"}
         return {
             "helix_pct": helix_pct,
             "beta_pct": beta_pct,
@@ -1141,6 +1186,7 @@ def analyze_secondary_structure_and_ramachandran(
             "n_helix": n_h,
             "n_beta": n_e,
             "n_coil": n_c,
+            "helix_positions": helix_positions,
             "ramachandran_outliers_pct": outlier_pct,
             "n_ramachandran_outliers": len(outliers),
             "ramachandran_details": details,

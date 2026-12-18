@@ -2918,6 +2918,52 @@ class TestPdbBuilderAndOptimizations:
         cw_txt = Path("optobind_ai/colab_worker.py").read_text(encoding="utf-8")
         assert "https://api.trycloudflare.com" in cw_txt
 
+    def test_scientific_liability_detector_1d_and_3d_aware(self):
+        """
+        Vérifie la cohérence biochimique du détecteur de liabilities (1D + 3D) :
+          1. Pas de double comptage sur NGS/NGT/NSS/NST même avec check_n_glyco=True.
+          2. N-X-S/T (N-glycosylation) et NS/DS faibles désactivés par défaut en 1D.
+          3. Protection 3D succinimide : NG/DG/NS/DS en hélice α ou enfouis (<15 Å²) exemptés,
+             mais pénalisés en boucle exposée ; DP reste toujours pénalisé.
+          4. Oxydation 3D des Méthionines exposées en surface (>= 25 Å²), hors Met1 initiatrice.
+        """
+        from optobind_ai.modules.biophysics import analyze_sequence_liabilities
+
+        # 1. Pas de double comptage sur NGS/NST avec check_n_glyco=True
+        r_ngs = analyze_sequence_liabilities("AAANGSAAA", check_n_glyco=True)
+        assert r_ngs["n_liabilities"] == 1
+        assert "NG(pos:4:deamidation)" in r_ngs["liabilities"]
+
+        # 2. N-X-S/T et NS/DS faibles non bloquants en 1D par défaut (biosenseur cytosolique / E. coli)
+        r_1d = analyze_sequence_liabilities("AAANATAAANSAAADSAAA")
+        assert r_1d["n_liabilities"] == 0
+        r_sec = analyze_sequence_liabilities("AAANATAAA", check_n_glyco=True)
+        assert r_sec["n_liabilities"] == 1 and "NAT(pos:4:n_glyco)" in r_sec["liabilities"]
+
+        # 3. Protection 3D en hélice α et enfouissement vs boucle exposée + DP partout
+        # seq: pos 4-5 = NG (hélice), pos 9-10 = DG (enfoui), pos 14-15 = NS (boucle exposée), pos 19-20 = DP (hélice)
+        seq3d = "AAANGAAADGAAANSAAADPAAA"
+        r_3d = analyze_sequence_liabilities(
+            seq3d,
+            include_weak_motifs=True,
+            helix_positions={3, 4, 5, 6, 18, 19, 20, 21},
+            residue_sasa={4: 45.0, 9: 8.0, 14: 50.0, 19: 10.0},
+        )
+        assert r_3d["n_liabilities"] == 2  # Seuls NS(14, boucle exposée) et DP(19, clivage acide)
+        assert any("NS(pos:14:deamidation)" in x for x in r_3d["liabilities"])
+        assert any("DP(pos:19:acid_cleavage)" in x for x in r_3d["liabilities"])
+        assert any("helix_protected" in x for x in r_3d["exempted"])
+        assert any("buried_protected" in x for x in r_3d["exempted"])
+
+        # 4. Oxydation 3D Met exposée (>= 25 Å²) hors Met1 initiatrice
+        # pos 1 = M (Met1 initiatrice -> exemptée), pos 5 = M (enfouie 10 Å² -> OK), pos 9 = M (exposée 42 Å² -> flag!)
+        r_met = analyze_sequence_liabilities(
+            "MAAAMAAAMAAA",
+            residue_sasa={1: 90.0, 5: 10.0, 9: 42.0},
+        )
+        assert r_met["n_liabilities"] == 1
+        assert r_met["liabilities"] == ["M(pos:9:oxidation)"]
+
 
 
 

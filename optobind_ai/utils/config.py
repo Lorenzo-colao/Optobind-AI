@@ -77,7 +77,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "pre_filter": {
         "enabled"             : True,    # Pré-filtrage CPU ultra-rapide avant envoi GPU
-        "max_liabilities"     : 1,       # Tolérance 1 motif mineur (NG, DG, DP)
+        "max_liabilities"     : 1,       # Tolérance 1 motif chimique fort (NG, DG, DP, poly>=5)
+        "check_n_glyco"       : False,   # N-glycosylation N-X-S/T (True uniquement pour protéines sécrétées eucaryotes)
         "filter_cysteines"    : True,    # Règle universelle de consistance des Cys
         "min_net_charge"      : 0.8,     # Charge nette min à pH 7.4 (|q| >= 0.8)
         "avoid_neutral_pi"    : True,    # Évite pI neutre (7.1 - 7.7)

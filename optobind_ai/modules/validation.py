@@ -330,7 +330,27 @@ def _score_and_build_validation_result(
     inter_info = analyze_interface_interactions(predicted_pdb, logger=logger, structure=struct)
     metal_info = analyze_metal_coordination(predicted_pdb, logger=logger)
     ss_info = analyze_secondary_structure_and_ramachandran(predicted_pdb, logger=logger, structure=struct)
-    liab_info = analyze_sequence_liabilities(seq.sequence, exempt_positions=set(motif_positions))
+    res_sasa_map: dict[int, float] | None = None
+    if struct is not None:
+        from optobind_ai.modules.biophysics import ensure_atom_and_residue_sasa
+        if ensure_atom_and_residue_sasa(struct):
+            sasa_tmp: dict[int, float] = {}
+            idx_aa = 0
+            for ch in next(iter(struct.get_models())):
+                for res in ch:
+                    if res.id[0] == " ":
+                        idx_aa += 1
+                        sasa_tmp[idx_aa] = float(getattr(res, "sasa", 0.0) or 0.0)
+            if sasa_tmp:
+                res_sasa_map = sasa_tmp
+    liab_info = analyze_sequence_liabilities(
+        seq.sequence,
+        exempt_positions=set(motif_positions),
+        check_n_glyco=bool(cfg.get("check_n_glyco", False)),
+        include_weak_motifs=True,
+        helix_positions=ss_info.get("helix_positions"),
+        residue_sasa=res_sasa_map,
+    )
     hbond_density = round(100.0 * inter_info["n_hbonds"] / delta_sasa, 2) if delta_sasa > 0 else 0.0
 
     result = ValidationResult(
