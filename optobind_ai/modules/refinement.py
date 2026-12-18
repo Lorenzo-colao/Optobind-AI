@@ -2092,6 +2092,8 @@ def run_boltz2_pocket_maturation(
             rv.boltz2_ligand_shift_a = cached.boltz2_ligand_shift_a
             rv.boltz2_metal_shift_a = cached.boltz2_metal_shift_a
             rv.boltz2_consensus_score = cached.boltz2_consensus_score
+            if cached.photophysics_score is not None:
+                rv.metadata["boltz2_photophysics_score"] = round(float(cached.photophysics_score), 1)
 
             # Recalcul exact du consensus orthogonal sur le vrai couple (Chai-1 pred.pdb ↔ Boltz-2 pred.pdb)
             b2_pred_p = pdbs_dir / rv.sequence.name / "boltz2_pred.pdb"

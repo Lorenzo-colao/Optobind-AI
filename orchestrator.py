@@ -448,6 +448,16 @@ def main() -> int:
             )
             logger.info("└─ Validation dynamique OpenMM terminée en %.1fs.", time.time() - t_md)
 
+            if not args.dry_run:
+                from optobind_ai.modules.validation import apply_post_md_biosensor_gate
+                n_md_dem = apply_post_md_biosensor_gate(
+                    validation_results=validation_results,
+                    cfg=cfg,
+                    logger=logger,
+                )
+                if n_md_dem > 0:
+                    logger.info("  🛡️ [GATE POST-MD] %d candidat(s) instable(s) en MD rétrogradé(s) PASS → FAIL.", n_md_dem)
+
         # ── Annotation de solubilité (API Protein-Sol sur le Top 3) ───────────
         if validation_results:
             from optobind_ai.modules.biophysics import annotate_top_candidates_solubility

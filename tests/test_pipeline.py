@@ -2964,6 +2964,62 @@ class TestPdbBuilderAndOptimizations:
         assert r_met["n_liabilities"] == 1
         assert r_met["liabilities"] == ["M(pos:9:oxidation)"]
 
+    def test_consensus_photophysics_and_post_md_biosensor_gates(self, tmp_path):
+        """
+        Vérifie les 2 garde-fous finaux :
+          1. Le Gate Anti-Illusion utilise le consensus Photo (Chai-1 / Boltz-2 / MD) afin de
+             ne pas éliminer un vrai candidat (Chai=25.4 mais Boltz-2=84.5), tout en bloquant
+             un fluorophore tordu dans tous les modèles (Chai=20, B2=22).
+          2. Le Gate Post-MD rétrograde PASS → FAIL un complexe qui expulse son ligand à 310 K
+             (Holo Lig=8.67 Å, MD_Score=25) et conserve un vrai capteur retenu (1.86 Å, 68.2).
+        """
+        import logging
+        from optobind_ai.modules.validation import (
+            apply_post_md_biosensor_gate,
+            apply_post_validation_biosensor_gate,
+        )
+        from optobind_ai.utils.config import DEFAULT_CONFIG
+        from optobind_ai.utils.io_helpers import DesignedSequence, Scaffold, ValidationResult
+
+        logger = logging.getLogger("test_post_md_gate")
+        tgt_zn = Path("inputs/targets/zn2+_1a1l_auto.pdb")
+
+        def _mk(idx: int, **kw) -> ValidationResult:
+            sc = Scaffold(index=idx, pdb_path=tgt_zn, run_id="g", n_residues=30)
+            sq = DesignedSequence(index=1, scaffold=sc, sequence="A" * 30, fasta_path=tmp_path / f"g{idx}.fa")
+            base = dict(
+                sequence=sq, pdb_path=tgt_zn, plddt_mean=89.7, rmsd=0.98, motif_rmsd=0.45,
+                n_metal_coord=6, target_reporter_dist_a=8.8,
+                boltz2_plddt=92.0, boltz2_consensus_score=71.5, boltz2_ligand_shift_a=1.43,
+                boltz2_metal_shift_a=0.4, boltz2_bind_prob=0.50,
+                allosteric_switch_score=30.0, delta_photophysics_on_off=5.0,
+                passed=True,
+            )
+            base.update(kw)
+            return ValidationResult(**base)
+
+        # 1. Consensus Photo : 301_seq_02-like (Chai=25.4, B2=84.5) sauvé ; tordu partout bloqué
+        v_saved = _mk(1, photophysics_score=25.4, metadata={"boltz2_photophysics_score": 84.5})
+        v_twist = _mk(2, photophysics_score=20.0, metadata={"boltz2_photophysics_score": 22.0})
+        dem = apply_post_validation_biosensor_gate([v_saved, v_twist], tgt_zn, DEFAULT_CONFIG, logger)
+        assert dem == 1
+        assert v_saved.passed is True
+        assert v_twist.passed is False and "Photo=22.0" in v_twist.get_all_fail_reasons()
+
+        # 2. Gate Post-MD : bloque l'expulsion du ligand en MD Holo, conserve le capteur stable
+        v_md_ok = _mk(
+            3, photophysics_score=65.0, md_holo_prot_rmsd_a=1.69, md_holo_lig_rmsd_a=1.86, md_stability_score=68.2
+        )
+        v_md_escape = _mk(
+            4, photophysics_score=65.0, md_holo_prot_rmsd_a=2.10, md_holo_lig_rmsd_a=8.67, md_stability_score=25.0
+        )
+        dem_md = apply_post_md_biosensor_gate([v_md_ok, v_md_escape], DEFAULT_CONFIG, logger)
+        assert dem_md == 1
+        assert v_md_ok.passed is True
+        assert v_md_escape.passed is False
+        reasons_md = v_md_escape.get_all_fail_reasons()
+        assert "MD_Holo_Lig=8.67Å" in reasons_md and "MD_Score=25.0" in reasons_md
+
 
 
 

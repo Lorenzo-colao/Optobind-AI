@@ -2977,8 +2977,17 @@ def apply_post_validation_biosensor_gate(
             reasons.append(f"Boltz2 P(bind)={res.boltz2_bind_prob:.2f} (<{min_b2_bind_prob:.2f})")
 
         if is_biosensor_run:
-            if res.photophysics_score is not None and res.photophysics_score < min_holo_photo:
-                reasons.append(f"Photo={res.photophysics_score:.1f} (<{min_holo_photo:.0f}, fluorophore tordu/éteint)")
+            photo_vals = [
+                float(x) for x in (
+                    res.photophysics_score,
+                    res.metadata.get("boltz2_photophysics_score"),
+                    res.md_holo_photo_mean,
+                )
+                if x is not None
+            ]
+            eff_photo = max(photo_vals) if photo_vals else None
+            if eff_photo is not None and eff_photo < min_holo_photo:
+                reasons.append(f"Photo={eff_photo:.1f} (<{min_holo_photo:.0f}, fluorophore tordu/éteint)")
             if require_allo and allostery_ran and res.allosteric_switch_score is None:
                 reasons.append("Allostérie ON/OFF=N/A (non testé)")
             if res.allosteric_switch_score is not None and res.allosteric_switch_score < min_switch_pass:
@@ -2998,6 +3007,56 @@ def apply_post_validation_biosensor_gate(
                 )
         else:
             res.metadata["biosensor_gate_reasons"] = "OK"
+    return demoted
+
+
+def apply_post_md_biosensor_gate(
+    validation_results: list[ValidationResult],
+    cfg               : dict[str, Any],
+    logger            : logging.Logger,
+) -> int:
+    """
+    Garde-fou physique **post-OpenMM MD (Module 4)** : rétrograde ``PASS → FAIL`` tout
+    candidat évalué en dynamique moléculaire à 310 K qui expulse son fluorophore
+    (``md_holo_lig_rmsd_a > 4.0 Å``), se déplie (``md_holo_prot_rmsd_a > 3.5 Å``) ou
+    obtient un ``md_stability_score < 35.0``.
+    """
+    val_cfg = cfg.get("validation", {}) or {}
+    if not bool(val_cfg.get("biosensor_integrity_gate", True)):
+        return 0
+
+    max_md_lig = float(val_cfg.get("max_md_holo_lig_rmsd_a", 4.0))
+    max_md_prot = float(val_cfg.get("max_md_holo_prot_rmsd_a", 3.5))
+    min_md_score = float(val_cfg.get("min_md_stability_score_for_pass", 35.0))
+
+    demoted = 0
+    for res in validation_results:
+        if (
+            res.md_holo_lig_rmsd_a is None
+            and res.md_holo_prot_rmsd_a is None
+            and res.md_stability_score is None
+        ):
+            continue
+        md_reasons: list[str] = []
+        if res.md_holo_lig_rmsd_a is not None and float(res.md_holo_lig_rmsd_a) > max_md_lig:
+            md_reasons.append(f"MD_Holo_Lig={res.md_holo_lig_rmsd_a:.2f}Å (>{max_md_lig:.1f}Å)")
+        if res.md_holo_prot_rmsd_a is not None and float(res.md_holo_prot_rmsd_a) > max_md_prot:
+            md_reasons.append(f"MD_Holo_Prot={res.md_holo_prot_rmsd_a:.2f}Å (>{max_md_prot:.1f}Å)")
+        if res.md_stability_score is not None and float(res.md_stability_score) < min_md_score:
+            md_reasons.append(f"MD_Score={res.md_stability_score:.1f} (<{min_md_score:.0f})")
+
+        if md_reasons:
+            prev = str(res.metadata.get("biosensor_gate_reasons", "") or "").strip()
+            joined = "; ".join(md_reasons)
+            res.metadata["biosensor_gate_reasons"] = f"{prev}; {joined}" if (prev and prev != "OK") else joined
+            if res.passed:
+                res.passed = False
+                demoted += 1
+                logger.warning(
+                    "  🛡️ [GATE POST-MD] %s rétrogradé PASS → FAIL : %s",
+                    res.sequence.name,
+                    joined,
+                )
     return demoted
 
 

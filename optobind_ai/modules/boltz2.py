@@ -979,6 +979,15 @@ def run_boltz2_orthogonal_validation(
                 if math.isfinite(r_val):
                     chai_rmsd = round(r_val, 3)
 
+        if b2_pdb_out is not None and b2_pdb_out.is_file():
+            try:
+                from optobind_ai.modules.biophysics import analyze_fluorophore_photophysics
+                p_b2 = analyze_fluorophore_photophysics(b2_pdb_out, logger=logger)
+                if p_b2.get("has_fluorophore") and p_b2.get("photophysics_score") is not None:
+                    cand.metadata["boltz2_photophysics_score"] = round(float(p_b2["photophysics_score"]), 1)
+            except Exception:
+                pass
+
         cand.boltz2_plddt = parsed["boltz2_plddt"]
         cand.boltz2_iptm = parsed["boltz2_iptm"]
         cand.boltz2_chai_rmsd = chai_rmsd
