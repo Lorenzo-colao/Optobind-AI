@@ -39,6 +39,7 @@ from optobind_ai.utils.io_helpers import (
     Scaffold,
     ValidationResult,
     count_pdb_residues,
+    get_root_scaffold_id,
 )
 
 
@@ -882,13 +883,14 @@ def run_iterative_refinement(
             ),
             reverse=True,
         )
-        # Privilégier la diversité de scaffolds avant de prendre 2 variants du même scaffold
+        # Privilégier la diversité de lignée racine (root_scaffold_id) avant de prendre 2 variants de la même lignée
         parents: list[ValidationResult] = []
-        seen_scaf: set[int] = set()
+        seen_roots: set[int] = set()
         for cand in ranked:
-            if cand.sequence.scaffold.index not in seen_scaf:
+            rid = get_root_scaffold_id(cand)
+            if rid not in seen_roots:
                 parents.append(cand)
-                seen_scaf.add(cand.sequence.scaffold.index)
+                seen_roots.add(rid)
                 if len(parents) >= top_k:
                     break
         if len(parents) < top_k:
@@ -982,6 +984,7 @@ def run_iterative_refinement(
                     metadata={
                         "refinement_cycle": cycle,
                         "refined_from": parent.sequence.name,
+                        "root_scaffold_id": get_root_scaffold_id(parent),
                         "motif_reference_pdb": orig_motif_ref,
                         "custom_fixed_positions": fixed_pos,
                         "redesign_positions": redesign_pos,
@@ -1247,13 +1250,20 @@ def run_multistate_switch_refinement(
         reverse=True,
     )
     parents: list[ValidationResult] = []
-    seen_scaf: set[int] = set()
+    seen_roots: set[int] = set()
     for cand in ranked:
-        if cand.sequence.scaffold.index not in seen_scaf:
+        rid = get_root_scaffold_id(cand)
+        if rid not in seen_roots:
             parents.append(cand)
-            seen_scaf.add(cand.sequence.scaffold.index)
+            seen_roots.add(rid)
             if len(parents) >= top_k:
                 break
+    if len(parents) < top_k:
+        for cand in ranked:
+            if cand not in parents:
+                parents.append(cand)
+                if len(parents) >= top_k:
+                    break
 
     pdbs_dir.mkdir(parents=True, exist_ok=True)
     fasta_dir.mkdir(parents=True, exist_ok=True)
@@ -1381,6 +1391,7 @@ def run_multistate_switch_refinement(
                     "refinement_cycle": 2,
                     "refinement_mode": "multistate_switch",
                     "refined_from": parent.sequence.name,
+                    "root_scaffold_id": get_root_scaffold_id(parent),
                     "motif_reference_pdb": orig_motif_ref_str,
                     "custom_fixed_positions": fixed_pos,
                     "redesign_positions": redesign_pos,
@@ -1523,6 +1534,36 @@ def run_multistate_switch_refinement(
 # 4. Module 3quater — Maturation d'Affinité & Photophysique guidée par Boltz-2
 # ──────────────────────────────────────────────────────────────────────────────
 
+def score_maturation_mutant(st: ValidationResult) -> float:
+    """
+    Score équilibré de promotion des mutants locaux Boltz-2 (Module 3quater) :
+      - Priorise le consensus géométrique (`boltz2_consensus_score` + `LigΔ` continu sub-Å)
+        et l'affinité thermodynamique (`P(bind)`, `ΔG / Kd`),
+      - Plafonne `Photo(B2)` statique afin qu'une frame unique ne puisse jamais écarter
+        un hit sub-µM à pose sub-Å (`LigΔ <= 0.5 Å`).
+    """
+    prob = float(st.boltz2_bind_prob or 0.0)
+    cons = float(st.boltz2_consensus_score or 0.0)
+    photo = float(st.photophysics_score or 0.0)
+    twist = float(st.fluorophore_twist_deg) if st.fluorophore_twist_deg is not None else 45.0
+    ph_hb = int(st.fluorophore_phenolate_hbonds or 0)
+    lig_d = float(st.boltz2_ligand_shift_a) if st.boltz2_ligand_shift_a is not None else 9.9
+    prot_d = float(st.boltz2_chai_rmsd) if st.boltz2_chai_rmsd is not None else 0.0
+    dg_bonus = max(0.0, min(18.0, (-(float(st.boltz2_delta_g_kcal or -6.0)) - 6.0) * 4.5))
+    pose_bonus = 20.0 * max(0.0, 1.0 - lig_d / 3.0)
+    if lig_d > 4.5:
+        pose_bonus -= 15.0
+    if prot_d > 2.5:
+        pose_bonus -= 15.0
+    bind_bonus = 35.0 * prob + (5.0 if prob >= 0.45 else 0.0)
+    photo_bonus = (
+        0.18 * min(100.0, max(0.0, photo))
+        + (4.0 if (photo >= 45.0 and twist <= 25.0) else 0.0)
+        + (3.0 if ph_hb >= 1 else 0.0)
+    )
+    return round(0.55 * cons + pose_bonus + bind_bonus + dg_bonus + photo_bonus, 2)
+
+
 def run_boltz2_pocket_maturation(
     validation_results : list[ValidationResult],
     scaffolds          : list[Scaffold],
@@ -1634,31 +1675,55 @@ def run_boltz2_pocket_maturation(
     mat_batch_per_parent = max(2, int(ref_cfg.get("maturation_batch_per_parent", 6)))
     mat_promote_top_k = max(1, int(ref_cfg.get("maturation_promote_top_k", 2)))
     mat_min_plddt = float(ref_cfg.get("maturation_min_parent_plddt", 80.0))
+    mat_max_chai_b2_rmsd = float(ref_cfg.get("maturation_max_chai_b2_rmsd", 2.5))
+    mat_max_lig_shift_a = float(ref_cfg.get("maturation_max_lig_shift_a", 4.0))
 
-    # Sélectionner les meilleurs parents Boltz-2 (fold solide, poche consensus reconnue, diversité scaffolds)
-    eligible = [
+    # Porte dure de consensus structural avant Maturation : ne jamais maturer un parent
+    # dont le repliement global diverge entre Chai-1 et Boltz-2 (ex. RMSD(Chai↔B2) > 2.5 Å).
+    fold_consensus_ok = [
         v for v in b2_tested
+        if (v.boltz2_chai_rmsd is None or float(v.boltz2_chai_rmsd) <= mat_max_chai_b2_rmsd)
+    ]
+    if not fold_consensus_ok:
+        logger.warning(
+            "  ⚠️ [BOLTZ-2 MATURATION] Aucun parent ne passe la porte de consensus structural "
+            "(RMSD(Chai↔B2) <= %.1f Å) — maturation ignorée.",
+            mat_max_chai_b2_rmsd,
+        )
+        return scaffolds, sequences, validation_results
+
+    eligible = [
+        v for v in fold_consensus_ok
         if float(v.plddt_mean or 0.0) >= mat_min_plddt
         and (not has_metal_target or int(v.n_metal_coord or 0) >= min_metal_bonds)
+        and (v.boltz2_ligand_shift_a is None or float(v.boltz2_ligand_shift_a) <= mat_max_lig_shift_a)
     ]
     if not eligible:
-        eligible = list(b2_tested)
+        eligible = [
+            v for v in fold_consensus_ok
+            if float(v.plddt_mean or 0.0) >= mat_min_plddt
+            and (not has_metal_target or int(v.n_metal_coord or 0) >= min_metal_bonds)
+        ] or list(fold_consensus_ok)
 
-    def _mat_parent_rank(v: ValidationResult) -> tuple[int, int, float, float]:
-        # Priorité absolue aux biosenseurs géométriquement couplés (<= 10,5 Å) puis pose consensus Boltz-2
+    def _mat_parent_rank(v: ValidationResult) -> tuple[int, int, int, float, float]:
+        # Priorité absolue : biosenseur couplé (<= 10,5 Å) + pose consensus serrée (LigΔ <= 2,5 Å)
+        # + signal allostérique vérifié (Switch >= 15) + score consensus Boltz-2 & affinité
         dist_ok = 1 if (v.target_reporter_dist_a is None or float(v.target_reporter_dist_a) <= 10.5) else 0
-        lig_ok = 1 if (v.boltz2_ligand_shift_a is not None and float(v.boltz2_ligand_shift_a) <= 6.0) else 0
+        lig_tight = 1 if (v.boltz2_ligand_shift_a is not None and float(v.boltz2_ligand_shift_a) <= 2.5) else 0
+        sw_ok = 1 if (v.allosteric_switch_score is not None and float(v.allosteric_switch_score) >= 15.0) else 0
         cons = float(v.boltz2_consensus_score or 0.0)
         prob = float(v.boltz2_bind_prob or 0.0)
-        return (dist_ok, lig_ok, round(cons + 25.0 * prob, 2), float(v.plddt_mean or 0.0))
+        sw = float(v.allosteric_switch_score or 0.0)
+        return (dist_ok, lig_tight, sw_ok, round(cons + 25.0 * prob + 0.25 * sw, 2), float(v.plddt_mean or 0.0))
 
     ranked = sorted(eligible, key=_mat_parent_rank, reverse=True)
     parents: list[ValidationResult] = []
-    seen_scaf: set[int] = set()
+    seen_roots: set[int] = set()
     for cand in ranked:
-        if cand.sequence.scaffold.index not in seen_scaf:
+        rid = get_root_scaffold_id(cand)
+        if rid not in seen_roots:
             parents.append(cand)
-            seen_scaf.add(cand.sequence.scaffold.index)
+            seen_roots.add(rid)
             if len(parents) >= top_k:
                 break
     if len(parents) < top_k:
@@ -1784,6 +1849,7 @@ def run_boltz2_pocket_maturation(
                     "refinement_cycle": 3,
                     "refinement_mode": "boltz2_maturation",
                     "refined_from": parent.sequence.name,
+                    "root_scaffold_id": get_root_scaffold_id(parent),
                     "motif_reference_pdb": orig_motif_ref_str,
                     "custom_fixed_positions": fixed_pos,
                     "redesign_positions": redesign_pos,
@@ -1930,25 +1996,25 @@ def run_boltz2_pocket_maturation(
             stub.fluorophore_twist_deg = 12.0
             stub.fluorophore_phenolate_hbonds = 1
 
-    def _mutant_score(st: ValidationResult) -> float:
-        prob = float(st.boltz2_bind_prob or 0.0)
-        cons = float(st.boltz2_consensus_score or 0.0)
-        photo = float(st.photophysics_score or 0.0)
-        twist = float(st.fluorophore_twist_deg) if st.fluorophore_twist_deg is not None else 45.0
-        ph_hb = int(st.fluorophore_phenolate_hbonds or 0)
-        lig_d = float(st.boltz2_ligand_shift_a) if st.boltz2_ligand_shift_a is not None else 9.9
-        dg_bonus = max(0.0, min(15.0, (-(float(st.boltz2_delta_g_kcal or -6.0)) - 6.0) * 3.0))
-        # Priorité forte : poche plane fluorescente (Photo >= 45, Twist <= 25°, PhHB >= 1)
-        # + pose consensus (LigΔ <= 3.5 Å) + affinité réelle (P(bind) >= 0.45)
-        photo_bonus = 0.55 * photo + (12.0 if (photo >= 45.0 and twist <= 25.0) else 0.0) + (6.0 if ph_hb >= 1 else 0.0)
-        if photo < 35.0:
-            photo_bonus -= 22.0
-        pose_bonus = 10.0 if lig_d <= 3.5 else (-12.0 if lig_d > 5.0 else 0.0)
-        bind_bonus = 45.0 * prob + (8.0 if prob >= 0.45 else 0.0)
-        return round(bind_bonus + 0.30 * cons + photo_bonus + pose_bonus + dg_bonus, 2)
-
-    b2_stubs.sort(key=_mutant_score, reverse=True)
-    promoted_stubs = b2_stubs[:mat_promote_top_k]
+    b2_stubs.sort(key=score_maturation_mutant, reverse=True)
+    # Promouvoir avec diversité de lignée parentale d'abord (si plusieurs parents distincts),
+    # puis compléter par meilleur score global jusqu'à mat_promote_top_k.
+    promoted_stubs: list[ValidationResult] = []
+    seen_promo_roots: set[int] = set()
+    for st in b2_stubs:
+        rid = get_root_scaffold_id(st)
+        lig_ok = st.boltz2_ligand_shift_a is None or float(st.boltz2_ligand_shift_a) <= 4.5
+        if rid not in seen_promo_roots and lig_ok:
+            promoted_stubs.append(st)
+            seen_promo_roots.add(rid)
+            if len(promoted_stubs) >= mat_promote_top_k:
+                break
+    if len(promoted_stubs) < mat_promote_top_k:
+        for st in b2_stubs:
+            if st not in promoted_stubs:
+                promoted_stubs.append(st)
+                if len(promoted_stubs) >= mat_promote_top_k:
+                    break
     promoted_seqs = [st.sequence for st in promoted_stubs]
     b2_cache_by_name = {st.sequence.name: st for st in promoted_stubs}
 
@@ -2016,6 +2082,7 @@ def run_boltz2_pocket_maturation(
                     ligand_shift_a=rv.boltz2_ligand_shift_a,
                     metal_shift_a=rv.boltz2_metal_shift_a,
                 )
+            rv.refresh_composite_score()
 
     if mat_val and cfg.get("allostery", {}).get("enabled", True):
         mat_allo_cfg = {
@@ -2162,6 +2229,7 @@ def run_surface_soluble_polish(
             "refinement_cycle": 4,
             "refinement_mode": "soluble_surface_polish",
             "refined_from": parent.sequence.name,
+            "root_scaffold_id": get_root_scaffold_id(parent),
             "motif_reference_pdb": orig_motif_ref,
             "custom_fixed_positions": fixed_pos,
             "redesign_positions": open_pos,

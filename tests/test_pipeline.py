@@ -2615,6 +2615,157 @@ class TestPdbBuilderAndOptimizations:
             assert md_res["clashes_post_min"] == 0
             assert md_res["prot_rmsd_a"] is not None and md_res["lig_rmsd_a"] is not None
 
+    def test_lineage_diversity_consensus_gate_maturation_and_md_ranking(self, tmp_path):
+        """
+        Vérifie les 2 correctifs prioritaires (P0 #2 & P0 #3) :
+          1. Filiation ``root_scaffold_id`` + diversité obligatoire dans Boltz-2, Maturation et MD,
+             garantie d'entrée du gagnant Switch ON/OFF en Boltz-2, et porte dure ``RMSD(Chai↔B2) <= 2.5 Å``
+             avant Maturation.
+          2. Rééquilibrage ``score_maturation_mutant`` (un hit sub-µM / LigΔ=0.33 Å bat un mutant bruyant)
+             + intégration de ``MD_Score`` et ``B2_Consensus`` dans ``composite_score``, Protein-Sol Top-3
+             et ``report.csv``.
+        """
+        import csv
+        import logging
+        from optobind_ai.modules.biophysics import annotate_top_candidates_solubility
+        from optobind_ai.modules.boltz2 import run_boltz2_orthogonal_validation
+        from optobind_ai.modules.md_relax import select_md_candidates
+        from optobind_ai.modules.refinement import run_boltz2_pocket_maturation, score_maturation_mutant
+        from optobind_ai.modules.reporting import build_report
+        from optobind_ai.utils.config import DEFAULT_CONFIG
+        from optobind_ai.utils.io_helpers import (
+            DesignedSequence,
+            Scaffold,
+            ValidationResult,
+            candidate_ranking_key,
+            get_root_scaffold_id,
+        )
+
+        logger = logging.getLogger("test_lineage_ranking")
+        tgt_zn = Path("inputs/targets/zn2+_1a1l_auto.pdb")
+        lig_sdf = Path("inputs/ligands/DFHBI-1T.sdf")
+
+        def _mk(scaf_idx: int, root_id: int, seq_idx: int = 1, **kw) -> ValidationResult:
+            meta = {"root_scaffold_id": root_id} if root_id != scaf_idx else {}
+            sc = Scaffold(index=scaf_idx, pdb_path=tgt_zn, run_id="lin", n_residues=30, metadata=meta)
+            sq = DesignedSequence(
+                index=seq_idx, scaffold=sc, sequence="A" * 30, fasta_path=tmp_path / f"s{scaf_idx}_{seq_idx}.fa"
+            )
+            defaults = dict(
+                sequence=sq, pdb_path=tgt_zn, plddt_mean=90.0, rmsd=0.9, motif_rmsd=0.4,
+                n_metal_coord=4, target_reporter_dist_a=8.0, composite_score=78.0, passed=False,
+            )
+            defaults.update(kw)
+            return ValidationResult(**defaults)
+
+        # 1. Diversité de lignée en Boltz-2 + garantie gagnant Switch ON/OFF
+        c_004_a = _mk(103, root_id=4, composite_score=84.0, allosteric_switch_score=5.1)
+        c_004_b = _mk(301, root_id=4, composite_score=83.0)
+        c_004_c = _mk(401, root_id=4, composite_score=82.0)
+        c_002 = _mk(202, root_id=2, composite_score=80.0)
+        c_007_sw = _mk(201, root_id=7, composite_score=72.0, allosteric_switch_score=42.5)
+        b2_cfg = {**DEFAULT_CONFIG, "boltz2": {**DEFAULT_CONFIG["boltz2"], "top_k": 2, "max_passed_eval": 3}}
+        run_boltz2_orthogonal_validation(
+            [c_004_a, c_004_b, c_004_c, c_002, c_007_sw], lig_sdf, tgt_zn, tmp_path / "b2", True, b2_cfg, logger
+        )
+        tested = [c for c in (c_004_a, c_004_b, c_004_c, c_002, c_007_sw) if c.boltz2_consensus_score is not None]
+        assert c_004_a in tested and c_002 in tested and c_007_sw in tested
+        assert c_004_b not in tested and c_004_c not in tested
+        assert len({get_root_scaffold_id(c) for c in tested}) == 3
+
+        # 2. Diversité de lignée en sélection MD (Module 4) : ne prend pas 4 dérivés de scaffold_004
+        md_pool = [
+            _mk(103, root_id=4, boltz2_consensus_score=74.0, composite_score=82.0),
+            _mk(301, root_id=4, seq_idx=2, boltz2_consensus_score=73.0, composite_score=81.0),
+            _mk(301, root_id=4, seq_idx=13, boltz2_consensus_score=72.0, composite_score=80.0),
+            _mk(201, root_id=7, boltz2_consensus_score=65.0, composite_score=75.0, allosteric_switch_score=42.5),
+            _mk(202, root_id=2, boltz2_consensus_score=68.0, composite_score=79.0),
+        ]
+        md_sel = select_md_candidates(md_pool, cfg={**DEFAULT_CONFIG, "md": {"top_k": 3, "max_eval": 4}}, target_pdb=tgt_zn)
+        assert len({get_root_scaffold_id(c) for c in md_sel}) == 3
+
+        # 3. Porte dure RMSD(Chai↔B2) <= 2.5 Å avant Maturation (bloque 6.08 Å)
+        bad_fold = _mk(
+            401, root_id=4, boltz2_chai_rmsd=6.08, boltz2_ligand_shift_a=1.2,
+            boltz2_bind_prob=0.48, boltz2_consensus_score=72.0,
+        )
+        sc_skip, _, val_skip = run_boltz2_pocket_maturation(
+            validation_results=[bad_fold], scaffolds=[bad_fold.sequence.scaffold], sequences=[bad_fold.sequence],
+            target_pdb=tgt_zn, ligand_file=lig_sdf, pdbs_dir=tmp_path / "m_pdbs", fasta_dir=tmp_path / "m_fa",
+            resolved_contigs="30-30", run_id="lin", dry_run=True,
+            cfg={**DEFAULT_CONFIG, "refinement": {**DEFAULT_CONFIG["refinement"], "enabled": True, "boltz2_maturation": True}},
+            logger=logger,
+        )
+        assert len(sc_skip) == 1 and len(val_skip) == 1
+
+        # 4. Promotion 3quater équilibrée : LigΔ=0.33 Å / 573 nM ne se fait plus écraser par un Photo statique seul
+        m_seq15 = _mk(
+            301, root_id=4, seq_idx=15, boltz2_consensus_score=75.9, boltz2_ligand_shift_a=0.33,
+            boltz2_bind_prob=0.50, boltz2_delta_g_kcal=-8.51, photophysics_score=32.0,
+        )
+        m_seq05 = _mk(
+            301, root_id=4, seq_idx=5, boltz2_consensus_score=72.1, boltz2_ligand_shift_a=0.48,
+            boltz2_bind_prob=0.48, boltz2_delta_g_kcal=-8.25, photophysics_score=35.0,
+        )
+        m_seq13 = _mk(
+            301, root_id=4, seq_idx=13, boltz2_consensus_score=66.0, boltz2_ligand_shift_a=1.86,
+            boltz2_bind_prob=0.48, boltz2_delta_g_kcal=-7.97, photophysics_score=56.3, fluorophore_twist_deg=18.0,
+        )
+        assert score_maturation_mutant(m_seq15) > score_maturation_mutant(m_seq13)
+        assert score_maturation_mutant(m_seq05) > score_maturation_mutant(m_seq13)
+
+        # 5. Intégration MD_Score + B2_Consensus dans composite_score, classement final et report.csv
+        v_md_win = _mk(
+            301, root_id=4, seq_idx=2, composite_score=76.0, boltz2_consensus_score=71.5,
+            boltz2_chai_rmsd=0.8, boltz2_ligand_shift_a=1.43, md_stability_score=68.2,
+        )
+        v_md_win.refresh_composite_score()
+        v_untested = _mk(10, root_id=10, seq_idx=1, composite_score=82.0)
+        v_md_fail = _mk(
+            103, root_id=4, seq_idx=1, composite_score=79.0, boltz2_consensus_score=68.0,
+            boltz2_chai_rmsd=0.9, boltz2_ligand_shift_a=1.8, md_stability_score=25.0,
+        )
+        v_md_fail.refresh_composite_score()
+        v_fold_div = _mk(
+            401, root_id=4, seq_idx=2, composite_score=80.0, boltz2_consensus_score=64.0,
+            boltz2_chai_rmsd=6.08, boltz2_ligand_shift_a=1.5,
+        )
+        v_fold_div.refresh_composite_score()
+
+        assert v_md_win.composite_score > v_untested.composite_score > v_md_fail.composite_score
+        assert v_fold_div.composite_score < 76.0
+        ranked_final = sorted([v_untested, v_md_fail, v_fold_div, v_md_win], key=candidate_ranking_key, reverse=True)
+        assert ranked_final[0] is v_md_win
+
+        rep = build_report(
+            scaffolds=[v.sequence.scaffold for v in ranked_final],
+            sequences=[v.sequence for v in ranked_final],
+            validation_results=[v_untested, v_md_fail, v_fold_div, v_md_win],
+            output_path=tmp_path / "rep_rank" / "report.csv",
+            run_id="lin",
+            cfg=DEFAULT_CONFIG,
+            logger=logger,
+        )
+        with rep.open("r", encoding="utf-8-sig") as fh:
+            rows = list(csv.DictReader(fh))
+        assert rows[0]["variant_name"] == v_md_win.sequence.name
+        assert len(rows[0]) == 74  # Schéma 74 colonnes préservé
+
+        # Vérifier aussi que Protein-Sol sélectionne v_md_win en #1 (sans appel réseau)
+        called_order: list[str] = []
+        import optobind_ai.modules.biophysics as bio_mod
+        orig_q = bio_mod.query_protein_sol
+        try:
+            def _fake_q(seq, timeout=8.0, logger=None):
+                called_order.append(seq)
+                return {"scaled_sol": 0.62, "percent_sol": 75.0}
+            bio_mod.query_protein_sol = _fake_q
+            v_md_win.sequence.sequence = "M" + "A" * 29
+            annotate_top_candidates_solubility([v_untested, v_md_fail, v_md_win], top_n=1, logger=logger)
+            assert called_order == [v_md_win.sequence.sequence]
+        finally:
+            bio_mod.query_protein_sol = orig_q
+
 
 
 

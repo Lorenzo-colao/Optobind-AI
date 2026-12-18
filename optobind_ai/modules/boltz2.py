@@ -608,6 +608,7 @@ def run_boltz2_orthogonal_validation(
     journalise la commande d'installation et laisse le pipeline se poursuivre normalement.
     """
     from optobind_ai.modules.validation import is_geometrically_viable_biosensor
+    from optobind_ai.utils.io_helpers import select_diverse_top_k
 
     b2_cfg = cfg.get("boltz2", {})
     if not b2_cfg.get("enabled", True) or not validation_results:
@@ -630,8 +631,9 @@ def run_boltz2_orthogonal_validation(
             max_target_reporter_dist_a=max_tgt_rep_dist,
         )
 
-    # Prioriser les candidats PASS géométriquement couplés (métal intact + cible↔fluo <= 10.5 Å)
-    # et couvrir tous les PASS viables afin qu'aucun candidat PASS ne contourne Boltz-2.
+    # Prioriser les candidats PASS géométriquement couplés (métal intact + cible↔fluo <= 10.5 Å),
+    # imposer la diversité de lignée (root_scaffold_id), et garantir que le meilleur candidat
+    # allostérique (Module 3bis / 3bis-Switch) viable entre bien dans Boltz-2.
     ranked = sorted(
         validation_results,
         key=lambda v: (
@@ -643,13 +645,32 @@ def run_boltz2_orthogonal_validation(
         ),
         reverse=True,
     )
-    top_candidates = list(ranked[:top_k])
-    if include_all_passed:
-        for cand in ranked[top_k:]:
-            if len(top_candidates) >= max_passed_eval:
-                break
-            if cand.passed and _viable(cand):
-                top_candidates.append(cand)
+    must_include: list[ValidationResult] = []
+    switch_viable = [
+        v for v in validation_results
+        if _viable(v)
+        and v.allosteric_switch_score is not None
+        and float(v.allosteric_switch_score) > 0.0
+    ]
+    if switch_viable:
+        best_sw = max(
+            switch_viable,
+            key=lambda v: (
+                float(v.allosteric_switch_score or 0.0),
+                float(v.composite_score or 0.0),
+                float(v.plddt_mean or 0.0),
+            ),
+        )
+        must_include.append(best_sw)
+
+    top_candidates = select_diverse_top_k(
+        ranked,
+        top_k=top_k,
+        must_include=must_include,
+        include_all_passed=include_all_passed,
+        viable_fn=_viable,
+        max_total=max_passed_eval,
+    )
 
     extra_note = f" (dont +{len(top_candidates) - min(top_k, len(ranked))} PASS couplé(s))" if len(top_candidates) > top_k else ""
     logger.info(
@@ -689,6 +710,7 @@ def run_boltz2_orthogonal_validation(
                 ligand_shift_a=b_lig_shift,
                 metal_shift_a=b_met_shift,
             )
+            cand.refresh_composite_score()
             logger.info(
                 "    ✓ [DRY-RUN] %s | Consensus=%.1f/100 | RMSD(Chai↔B2)=%.2f Å | LigΔ=%.2f Å | ipTM=%.3f | P(bind)=%.2f | ΔG=%.2f kcal/mol (Kd=%.3f µM)",
                 cand.sequence.name,
@@ -980,6 +1002,7 @@ def run_boltz2_orthogonal_validation(
                 ligand_shift_a=lig_shift,
                 metal_shift_a=met_shift,
             )
+            cand.refresh_composite_score()
 
     items = list(cand_by_job.items())
     if len(items) > 1:

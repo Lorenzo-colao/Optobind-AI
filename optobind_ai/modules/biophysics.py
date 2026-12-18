@@ -615,17 +615,10 @@ def annotate_top_candidates_solubility(
     if not validation_results or top_n <= 0:
         return
 
-    # Tri cohérent avec reporting.py : candidats 'passed' d'abord, puis composite_score décroissant, puis pLDDT
-    ranked = sorted(
-        validation_results,
-        key=lambda v: (
-            1 if v.passed else 0,
-            getattr(v, "composite_score", 0.0),
-            v.plddt_mean,
-            -v.rmsd if v.rmsd != float("inf") else -999.0,
-        ),
-        reverse=True,
-    )
+    from optobind_ai.utils.io_helpers import candidate_ranking_key
+
+    # Tri unifié avec reporting.py : PASS d'abord, puis composite_score (intégrant Boltz-2 + MD_Score)
+    ranked = sorted(validation_results, key=candidate_ranking_key, reverse=True)
 
     top_candidates = ranked[:top_n]
     _log.info(

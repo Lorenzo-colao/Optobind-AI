@@ -245,6 +245,7 @@ def select_md_candidates(
         (métal intact + ``Met–Lig <= 10.5 Å``) classés par consensus Boltz-2 et score composite.
     """
     from optobind_ai.modules.validation import is_geometrically_viable_biosensor
+    from optobind_ai.utils.io_helpers import select_diverse_top_k
 
     eligible = [v for v in validation_results if v.pdb_path and Path(v.pdb_path).is_file()]
     if not eligible:
@@ -269,25 +270,51 @@ def select_md_candidates(
             max_target_reporter_dist_a=max_dist,
         )
 
+    def _fold_consensus_ok(v: ValidationResult) -> int:
+        if v.boltz2_chai_rmsd is not None and float(v.boltz2_chai_rmsd) > 3.0:
+            return 0
+        return 1
+
     ranked = sorted(
         eligible,
         key=lambda v: (
             1 if v.passed else 0,
             1 if _viable(v) else 0,
+            _fold_consensus_ok(v),
             float(v.boltz2_consensus_score or 0.0),
             float(v.composite_score or 0.0),
+            float(v.allosteric_switch_score or 0.0),
             float(v.plddt_mean or 0.0),
         ),
         reverse=True,
     )
-    selected = list(ranked[:top_k])
-    if include_all_passed:
-        for cand in ranked[top_k:]:
-            if len(selected) >= max_eval:
-                break
-            if cand.passed:
-                selected.append(cand)
-    return selected
+    must_include: list[ValidationResult] = []
+    sw_viable = [
+        v for v in eligible
+        if _viable(v)
+        and _fold_consensus_ok(v) == 1
+        and v.allosteric_switch_score is not None
+        and float(v.allosteric_switch_score) >= 20.0
+    ]
+    if sw_viable:
+        best_sw = max(
+            sw_viable,
+            key=lambda v: (
+                float(v.allosteric_switch_score or 0.0),
+                float(v.boltz2_consensus_score or 0.0),
+                float(v.composite_score or 0.0),
+            ),
+        )
+        must_include.append(best_sw)
+
+    return select_diverse_top_k(
+        ranked,
+        top_k=top_k,
+        must_include=must_include,
+        include_all_passed=include_all_passed,
+        viable_fn=None,
+        max_total=max_eval,
+    )
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1044,6 +1071,7 @@ def run_openmm_md_validation(
             cand.md_holo_photo_mean = h_photo
             cand.md_apo_lig_rmsd_a = a_lig
             cand.md_stability_score = score
+            cand.refresh_composite_score()
             cand.metadata["md_clashes_post_min"] = 0
             cand.metadata["md_platform"] = "DRY-RUN"
             logger.info(
@@ -1211,6 +1239,7 @@ def run_openmm_md_validation(
         cand.md_holo_photo_mean = h_photo
         cand.md_apo_lig_rmsd_a = a_lig
         cand.md_stability_score = md_score
+        cand.refresh_composite_score()
         cand.metadata["md_clashes_post_min"] = h_clashes
         cand.metadata["md_minimized_pdb"] = str(holo_res["minimized_pdb"])
         cand.metadata["md_final_pdb"] = str(holo_res["final_pdb"])

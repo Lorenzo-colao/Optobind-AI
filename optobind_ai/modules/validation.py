@@ -2537,8 +2537,11 @@ def run_differential_allostery_validation(
             max_target_reporter_dist_a=max_tgt_rep_dist,
         )
 
+    from optobind_ai.utils.io_helpers import select_diverse_top_k
+
     # Prioriser les candidats PASS géométriquement couplés (métal intact + cible↔fluo <= 10.5 Å)
-    # afin qu'un leurre éloigné (ex. 27 Å) n'évince jamais de vrais candidats biosenseurs.
+    # et imposer la diversité de lignée (root_scaffold_id) afin de ne pas gaspiller l'allostérie
+    # sur plusieurs dérivés du même squelette initial.
     ranked = sorted(
         validation_results,
         key=lambda v: (
@@ -2550,13 +2553,13 @@ def run_differential_allostery_validation(
         ),
         reverse=True,
     )
-    top_candidates = list(ranked[:top_k])
-    if include_all_passed:
-        for cand in ranked[top_k:]:
-            if len(top_candidates) >= max_passed_eval:
-                break
-            if cand.passed and _viable(cand):
-                top_candidates.append(cand)
+    top_candidates = select_diverse_top_k(
+        ranked,
+        top_k=top_k,
+        include_all_passed=include_all_passed,
+        viable_fn=_viable,
+        max_total=max_passed_eval,
+    )
 
     comp_desc = comp_spec["name"] if comp_spec else "aucun (non-métal / auto)"
     extra_note = f" (dont +{len(top_candidates) - min(top_k, len(ranked))} PASS couplé(s))" if len(top_candidates) > top_k else ""

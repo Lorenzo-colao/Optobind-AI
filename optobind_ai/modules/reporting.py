@@ -145,6 +145,7 @@ def build_report(
         val = val_index.get(seq.name)
         row: dict = {
             "_rank_nll"         : _effective_nll_score(seq),
+            "_rank_md"          : float(val.md_stability_score) if (val and val.md_stability_score is not None) else -1.0,
             "run_id"            : run_id,
             "variant_name"      : seq.name,
             "scaffold_index"    : seq.scaffold.index,
@@ -222,17 +223,23 @@ def build_report(
         }
         rows.append(row)
 
-    # Trier par candidats validés d'abord puis par composite_score décroissant
+    # Trier par candidats validés d'abord, puis composite_score (intégrant Boltz-2 + MD), MD_Score, B2_Cons
+    def _num_or(val_s: str, default: float = -1.0) -> float:
+        return float(val_s) if val_s not in ("N/A", "") else default
+
     rows.sort(
         key=lambda r: (
             r["passed"] == "True",
-            float(r["composite_score"]) if r["composite_score"] not in ("N/A", "") else -1.0,
+            _num_or(r["composite_score"], -1.0),
+            float(r.get("_rank_md", -1.0)),
+            _num_or(r.get("boltz2_consensus_score", "N/A"), -1.0),
             -float(r.get("_rank_nll", 999.0)),
         ),
         reverse=True,
     )
     for r in rows:
         r.pop("_rank_nll", None)
+        r.pop("_rank_md", None)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("w", newline="", encoding="utf-8-sig") as fh:
@@ -324,13 +331,15 @@ def print_summary(
     _print(f"{sep}")
 
     if validation_results:
+        from optobind_ai.utils.io_helpers import candidate_ranking_key
+        sorted_results = sorted(validation_results, key=candidate_ranking_key, reverse=True)
         header = (
             f"  {'Variant':<26} {'pLDDT':>5} {'pTM':>5} {'ipTM':>5} {'PAE':>4} {'dSASA':>5} "
             f"{'%Hyd':>5} {'HB':>2} {'HBD':>4} {'SB':>2} {'pI':>5} {'GRAVY':>5} {'Solub':>5} {'SS(H/E/C)':>9} {'Rama':>5} {'Liab':>4} {'Cys':>4} {'RMSD':>5} {'mRMSD':>5} {'Clash':>5} {'Status':>7}"
         )
         _print(header)
         _print(f"  {sep[2:]}")
-        for v in validation_results:
+        for v in sorted_results:
             color  = GREEN if v.passed else RED
             status = "PASS OK" if v.passed else "FAIL  X"
             sol_str = f"{v.solubility_score:.2f}" if v.solubility_score is not None else "-"

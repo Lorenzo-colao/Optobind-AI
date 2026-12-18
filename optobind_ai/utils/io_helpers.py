@@ -11,7 +11,7 @@ import logging
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 
 log = logging.getLogger("optobind")
 
@@ -134,6 +134,31 @@ class ValidationResult:
     passed               : bool  = False
     metadata             : dict  = field(default_factory=dict)
 
+    def _orthogonal_score_delta(self) -> float:
+        """
+        Ajustement centré issu des validations orthogonales aval (Boltz-2 + OpenMM MD 310 K).
+        Retourne 0.0 si ni Boltz-2 ni OpenMM MD n'ont encore tourné (rétro-compatible à 100 %).
+        """
+        def _clamp(v: float, lo: float, hi: float) -> float:
+            return max(lo, min(hi, v))
+
+        delta = 0.0
+        if self.boltz2_consensus_score is not None:
+            b2 = float(self.boltz2_consensus_score)
+            delta += _clamp(0.20 * (b2 - 55.0), -10.0, 9.0)
+            rmsd_ok = self.boltz2_chai_rmsd is None or float(self.boltz2_chai_rmsd) <= 2.5
+            lig_ok = self.boltz2_ligand_shift_a is None or float(self.boltz2_ligand_shift_a) <= 3.0
+            if b2 >= 60.0 and rmsd_ok and lig_ok:
+                delta += 2.0
+            elif self.boltz2_chai_rmsd is not None and float(self.boltz2_chai_rmsd) > 3.5:
+                delta -= 8.0
+
+        if self.md_stability_score is not None:
+            md_s = float(self.md_stability_score)
+            delta += _clamp(0.35 * (md_s - 45.0), -15.0, 18.0)
+
+        return delta
+
     def compute_composite_score(self) -> float:
         """Calcule un score composite biophysique calibré sur 100 pour classer les candidats."""
         def _clamp(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
@@ -159,8 +184,29 @@ class ValidationResult:
             + 2.0 * max(0, self.n_buns - 2)
             + min(6.0, 12.0 * max(0.0, self.sap_max - 0.45))
         )
-        raw = s_plddt + s_pocket + s_rmsd + s_inter + s_hydro + s_rama + s_coil - penalties
-        self.composite_score = round(_clamp(raw, 0.0, 100.0), 1)
+        base = round(_clamp(s_plddt + s_pocket + s_rmsd + s_inter + s_hydro + s_rama + s_coil - penalties, 0.0, 100.0), 1)
+        self.metadata["base_composite_score"] = base
+        self.composite_score = round(_clamp(base + self._orthogonal_score_delta(), 0.0, 100.0), 1)
+        return self.composite_score
+
+    def refresh_composite_score(self) -> float:
+        """
+        Met à jour ``composite_score`` de façon idempotente après Boltz-2 / OpenMM MD
+        en préservant la base structurale initiale (y compris sur objets simulés en test).
+        """
+        if "base_composite_score" in self.metadata:
+            base = float(self.metadata["base_composite_score"])
+        elif (
+            self.composite_score > 0.0
+            and self.plddt_pocket == 0.0
+            and self.ptm == 0.0
+            and self.delta_sasa == 0.0
+        ):
+            base = float(self.composite_score)
+            self.metadata["base_composite_score"] = base
+        else:
+            return self.compute_composite_score()
+        self.composite_score = round(max(0.0, min(100.0, base + self._orthogonal_score_delta())), 1)
         return self.composite_score
 
     def validate(
@@ -208,6 +254,107 @@ class ValidationResult:
         )
         self.compute_composite_score()
         return self.passed
+
+
+def get_root_scaffold_id(obj: Any) -> int:
+    """
+    Retourne l'identifiant du squelette racine initial (Module 1) d'un ``Scaffold``,
+    ``DesignedSequence`` ou ``ValidationResult`` afin d'empêcher l'effondrement sur
+    une seule lignée entre Auto-Refine (10x), Switch (20x), Maturation (30x) et Polish (40x).
+    """
+    scaf = obj
+    if isinstance(obj, ValidationResult):
+        scaf = obj.sequence.scaffold
+    elif isinstance(obj, DesignedSequence):
+        scaf = obj.scaffold
+    if isinstance(scaf, Scaffold):
+        root = scaf.metadata.get("root_scaffold_id")
+        if root is not None:
+            try:
+                return int(root)
+            except (TypeError, ValueError):
+                pass
+        return int(scaf.index)
+    return int(getattr(scaf, "index", 0))
+
+
+def candidate_ranking_key(v: ValidationResult) -> tuple:
+    """
+    Clé de classement finale unifiée (Protein-Sol Top-3, report.csv, résumé console) :
+    ``passed`` d'abord, puis ``composite_score`` (qui intègre Boltz-2 + OpenMM MD),
+    puis ``md_stability_score``, ``boltz2_consensus_score``, ``plddt_mean`` et ``-rmsd``.
+    """
+    return (
+        1 if v.passed else 0,
+        float(getattr(v, "composite_score", 0.0) or 0.0),
+        float(v.md_stability_score) if v.md_stability_score is not None else -1.0,
+        float(v.boltz2_consensus_score) if v.boltz2_consensus_score is not None else -1.0,
+        float(v.plddt_mean or 0.0),
+        -float(v.rmsd) if v.rmsd != float("inf") else -999.0,
+    )
+
+
+def select_diverse_top_k(
+    ranked: list[ValidationResult],
+    top_k: int,
+    *,
+    must_include: list[ValidationResult] | None = None,
+    include_all_passed: bool = False,
+    viable_fn: Any = None,
+    max_total: int | None = None,
+) -> list[ValidationResult]:
+    """
+    Sélectionne ``top_k`` candidats en imposant d'abord une **diversité de lignée racine**
+    (``root_scaffold_id`` distincts), puis garantit l'inclusion des champions ``must_include``
+    (ex. gagnant Switch ON/OFF), complète si moins de ``top_k`` lignées existent, et
+    ajoute enfin tous les ``PASS`` (viables si ``viable_fn`` fourni) jusqu'à ``max_total``.
+    """
+    if not ranked or top_k <= 0:
+        return []
+    cap = max(top_k, int(max_total)) if max_total is not None else top_k
+
+    selected: list[ValidationResult] = []
+    seen_roots: set[int] = set()
+
+    # Passe 1 : un champion par lignée racine distincte jusqu'à top_k
+    for cand in ranked:
+        rid = get_root_scaffold_id(cand)
+        if rid not in seen_roots:
+            selected.append(cand)
+            seen_roots.add(rid)
+            if len(selected) >= top_k:
+                break
+
+    # Passe 2 : compléter jusqu'à top_k si moins de top_k lignées distinctes existent
+    if len(selected) < top_k:
+        for cand in ranked:
+            if cand not in selected:
+                selected.append(cand)
+                if len(selected) >= top_k:
+                    break
+
+    # Passe 3 : garantir les gagnants de sous-modules (ex. top Switch ON/OFF)
+    if must_include:
+        for m in must_include:
+            if m in selected:
+                continue
+            if len(selected) < cap:
+                selected.append(m)
+            elif len(selected) >= 2 and not selected[-1].passed:
+                selected[-1] = m
+
+    # Passe 4 : inclure tous les candidats PASS (viables si demandé) jusqu'à cap
+    if include_all_passed:
+        for cand in ranked:
+            if len(selected) >= cap:
+                break
+            if cand in selected or not cand.passed:
+                continue
+            if viable_fn is not None and not viable_fn(cand):
+                continue
+            selected.append(cand)
+
+    return selected
 
 
 # ──────────────────────────────────────────────────────────────────────────────
