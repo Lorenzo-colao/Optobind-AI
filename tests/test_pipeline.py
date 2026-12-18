@@ -2998,27 +2998,78 @@ class TestPdbBuilderAndOptimizations:
             base.update(kw)
             return ValidationResult(**base)
 
-        # 1. Consensus Photo : 301_seq_02-like (Chai=25.4, B2=84.5) sauvé ; tordu partout bloqué
-        v_saved = _mk(1, photophysics_score=25.4, metadata={"boltz2_photophysics_score": 84.5})
-        v_twist = _mk(2, photophysics_score=20.0, metadata={"boltz2_photophysics_score": 22.0})
-        dem = apply_post_validation_biosensor_gate([v_saved, v_twist], tgt_zn, DEFAULT_CONFIG, logger)
-        assert dem == 1
-        assert v_saved.passed is True
-        assert v_twist.passed is False and "Photo=22.0" in v_twist.get_all_fail_reasons()
+        # 1. Consensus Photo pondéré (0.4*Chai + 0.6*B2) : 301_seq_02 (25.4 / 84.5 -> 60.9) sauvé ;
+        #    faux optimiste (10.0 / 40.0 -> 28.0) bloqué ; tordu partout bloqué
+        from optobind_ai.modules.biophysics import analyze_fluorophore_photophysics
+        from optobind_ai.modules.md_relax import compute_md_dynamic_photo_score
+        from optobind_ai.modules.validation import compute_effective_photophysics_score
 
-        # 2. Gate Post-MD : bloque l'expulsion du ligand en MD Holo, conserve le capteur stable
+        v_saved = _mk(1, photophysics_score=25.4, metadata={"boltz2_photophysics_score": 84.5})
+        v_borderline = _mk(5, photophysics_score=10.0, metadata={"boltz2_photophysics_score": 40.0})
+        v_twist = _mk(2, photophysics_score=20.0, metadata={"boltz2_photophysics_score": 22.0})
+        assert compute_effective_photophysics_score(v_saved) == (60.9, "0.4·Chai+0.6·B2")
+        assert compute_effective_photophysics_score(v_borderline) == (28.0, "0.4·Chai+0.6·B2")
+        dem = apply_post_validation_biosensor_gate([v_saved, v_borderline, v_twist], tgt_zn, DEFAULT_CONFIG, logger)
+        assert dem == 2
+        assert v_saved.passed is True
+        assert v_borderline.passed is False and "Photo=28.0 [0.4·Chai+0.6·B2]" in v_borderline.get_all_fail_reasons()
+        assert v_twist.passed is False and "Photo=21.2 [0.4·Chai+0.6·B2]" in v_twist.get_all_fail_reasons()
+
+        # 2. Hiérarchie physique MD > statique + rigidité angulaire σ_twist + étau 2 faces
+        dyn_rigid = compute_md_dynamic_photo_score([75.0, 76.0, 74.0, 75.0], [10.0, 12.0, 11.0, 13.0])
+        dyn_floppy = compute_md_dynamic_photo_score([75.0, 76.0, 74.0, 75.0], [5.0, 65.0, 8.0, 62.0])
+        assert dyn_rigid["photo_mean"] == 75.0 and dyn_rigid["planar_frame_frac"] == 1.0
+        assert dyn_floppy["photo_mean"] < 50.0 and dyn_floppy["twist_std_deg"] > 20.0
+
+        # Étau 2 faces vs mur 1 face autour d'un chromophore bicyclique plan (10 atomes lourds)
+        flr_core = [
+            "HETATM    1  C1  FLR B   1       0.000   0.000   0.000  1.00 90.00           C\n",
+            "HETATM    2  C2  FLR B   1       1.400   0.000   0.000  1.00 90.00           C\n",
+            "HETATM    3  C3  FLR B   1       2.100   1.200   0.000  1.00 90.00           C\n",
+            "HETATM    4  C4  FLR B   1       1.400   2.400   0.000  1.00 90.00           C\n",
+            "HETATM    5  C5  FLR B   1       0.000   2.400   0.000  1.00 90.00           C\n",
+            "HETATM    6  C6  FLR B   1      -0.700   1.200   0.000  1.00 90.00           C\n",
+            "HETATM    7  C7  FLR B   1       3.500   1.200   0.000  1.00 90.00           C\n",
+            "HETATM    8  C8  FLR B   1       4.200   2.400   0.000  1.00 90.00           C\n",
+            "HETATM    9  C9  FLR B   1       3.500   3.600   0.000  1.00 90.00           C\n",
+            "HETATM   10  O1  FLR B   1      -2.000   1.200   0.000  1.00 90.00           O\n",
+        ]
+        one_side = [
+            f"ATOM  {10+i:5d}  CB  PHE A{i+1:4d}    {0.0+0.5*i:8.3f}{1.2:8.3f}{3.2:8.3f}  1.00 90.00           C\n"
+            for i in range(10)
+        ]
+        two_sides = [
+            f"ATOM  {10+i:5d}  CB  PHE A{i+1:4d}    {0.0+0.8*i:8.3f}{1.2:8.3f}{3.2:8.3f}  1.00 90.00           C\n"
+            for i in range(5)
+        ] + [
+            f"ATOM  {20+i:5d}  CB  TRP A{i+6:4d}    {0.0+0.8*i:8.3f}{1.2:8.3f}{-3.2:8.3f}  1.00 90.00           C\n"
+            for i in range(5)
+        ]
+        p1 = tmp_path / "one_side.pdb"
+        p2 = tmp_path / "two_sides.pdb"
+        p1.write_text("".join(one_side + flr_core) + "END\n", encoding="utf-8")
+        p2.write_text("".join(two_sides + flr_core) + "END\n", encoding="utf-8")
+        res_1s = analyze_fluorophore_photophysics(p1)
+        res_2s = analyze_fluorophore_photophysics(p2)
+        assert res_2s["two_sided_clamp"] is True and res_1s["two_sided_clamp"] is False
+        assert res_2s["photophysics_score"] > res_1s["photophysics_score"]
+
+        # 3. Gate Post-MD : bloque expulsion ligand OU extinction thermique en MD Holo
         v_md_ok = _mk(
-            3, photophysics_score=65.0, md_holo_prot_rmsd_a=1.69, md_holo_lig_rmsd_a=1.86, md_stability_score=68.2
+            3, photophysics_score=65.0, md_holo_prot_rmsd_a=1.69, md_holo_lig_rmsd_a=1.86,
+            md_holo_photo_mean=58.0, md_stability_score=68.2,
         )
         v_md_escape = _mk(
-            4, photophysics_score=65.0, md_holo_prot_rmsd_a=2.10, md_holo_lig_rmsd_a=8.67, md_stability_score=25.0
+            4, photophysics_score=65.0, md_holo_prot_rmsd_a=2.10, md_holo_lig_rmsd_a=8.67,
+            md_holo_photo_mean=20.0, md_stability_score=25.0,
         )
+        assert compute_effective_photophysics_score(v_md_escape) == (20.0, "MD-310K")
         dem_md = apply_post_md_biosensor_gate([v_md_ok, v_md_escape], DEFAULT_CONFIG, logger)
         assert dem_md == 1
         assert v_md_ok.passed is True
         assert v_md_escape.passed is False
         reasons_md = v_md_escape.get_all_fail_reasons()
-        assert "MD_Holo_Lig=8.67Å" in reasons_md and "MD_Score=25.0" in reasons_md
+        assert "MD_Holo_Lig=8.67Å" in reasons_md and "MD_Score=25.0" in reasons_md and "MD_Photo=20.0" in reasons_md
 
 
 

@@ -168,6 +168,43 @@ def detect_optimal_md_parallelism(
 # 1. Scoring synthétique & Sélection adaptative des candidats (Top-4 / tous PASS)
 # ──────────────────────────────────────────────────────────────────────────────
 
+def compute_md_dynamic_photo_score(
+    photo_scores: list[float],
+    twist_angles: list[float] | None = None,
+) -> dict[str, float | None]:
+    """
+    Agrège la photophysique dynamique sur la trajectoire MD thermalisée à 310 K :
+      - ``photo_raw_mean`` : moyenne des scores photophysiques par frame,
+      - ``twist_std_deg`` : écart-type temporel de l'angle de torsion méthine (rigidité TICT),
+      - ``planar_frame_frac`` : fraction de frames avec ``twist <= 25°``,
+      - ``photo_mean`` : score dynamique effectif modulé par la rigidité angulaire
+        (un chromophore oscillant librement ``σ > 10°`` est pénalisé jusqu'à ``×0.55``).
+    """
+    if not photo_scores:
+        return {
+            "photo_mean": None,
+            "photo_raw_mean": None,
+            "twist_std_deg": None,
+            "planar_frame_frac": None,
+        }
+    raw_mean = float(np.mean(photo_scores))
+    twist_std: float | None = None
+    planar_frac: float | None = None
+    rigidity_factor = 1.0
+    if twist_angles:
+        planar_frac = round(sum(1 for t in twist_angles if float(t) <= 25.0) / len(twist_angles), 2)
+        if len(twist_angles) >= 2:
+            twist_std = round(float(np.std(twist_angles)), 1)
+            rigidity_factor = max(0.55, min(1.0, 1.0 - max(0.0, twist_std - 10.0) / 35.0))
+    eff_mean = round(max(0.0, min(100.0, raw_mean * rigidity_factor)), 1)
+    return {
+        "photo_mean": eff_mean,
+        "photo_raw_mean": round(raw_mean, 1),
+        "twist_std_deg": twist_std,
+        "planar_frame_frac": planar_frac,
+    }
+
+
 def compute_md_stability_score(
     *,
     holo_prot_rmsd_a  : float | None,
@@ -948,6 +985,7 @@ def run_openmm_state_md(
     prot_rmsds: list[float] = []
     lig_rmsds: list[float] = []
     photo_scores: list[float] = []
+    twist_angles: list[float] = []
     snap_pdb = out_dir / "_snap_tmp.pdb"
 
     for f_i in range(eff_frames):
@@ -973,6 +1011,8 @@ def run_openmm_state_md(
             p_inf = analyze_fluorophore_photophysics(snap_pdb, expected_heavy_atoms=expected_heavy, logger=_log)
             if p_inf.get("has_fluorophore") and p_inf.get("photophysics_score") is not None:
                 photo_scores.append(float(p_inf["photophysics_score"]))
+                if p_inf.get("methine_twist_deg") is not None:
+                    twist_angles.append(float(p_inf["methine_twist_deg"]))
 
     final_state = sim.context.getState(getPositions=True)
     final_pdb = out_dir / "pred_md_final.pdb"
@@ -984,7 +1024,8 @@ def run_openmm_state_md(
     half = max(1, len(prot_rmsds) // 2)
     prot_mean = round(float(np.mean(prot_rmsds[half:])), 2) if prot_rmsds else None
     lig_mean = round(float(np.mean(lig_rmsds[half:])), 2) if lig_rmsds else None
-    photo_mean = round(float(np.mean(photo_scores)), 1) if photo_scores else None
+    dyn_photo = compute_md_dynamic_photo_score(photo_scores, twist_angles)
+    photo_mean = dyn_photo["photo_mean"]
 
     return {
         "minimized_pdb": min_pdb,
@@ -993,6 +1034,8 @@ def run_openmm_state_md(
         "prot_rmsd_a": prot_mean,
         "lig_rmsd_a": lig_mean,
         "photo_mean": photo_mean,
+        "photo_twist_std_deg": dyn_photo["twist_std_deg"],
+        "photo_planar_frac": dyn_photo["planar_frame_frac"],
         "clashes_post_min": clashes_post_min,
         "platform": plat_name,
         "elapsed_sec": round(time.time() - t_sim_start, 1),
@@ -1239,6 +1282,10 @@ def run_openmm_md_validation(
         cand.md_holo_photo_mean = h_photo
         cand.md_apo_lig_rmsd_a = a_lig
         cand.md_stability_score = md_score
+        if holo_res.get("photo_twist_std_deg") is not None:
+            cand.metadata["md_holo_twist_std_deg"] = holo_res["photo_twist_std_deg"]
+        if holo_res.get("photo_planar_frac") is not None:
+            cand.metadata["md_holo_planar_frac"] = holo_res["photo_planar_frac"]
         cand.refresh_composite_score()
         cand.metadata["md_clashes_post_min"] = h_clashes
         cand.metadata["md_minimized_pdb"] = str(holo_res["minimized_pdb"])

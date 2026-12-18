@@ -1692,6 +1692,8 @@ def analyze_fluorophore_photophysics(
         "n_phenolate_hbonds": 0,
         "cage_contacts": 0,
         "cage_density": 0.0,
+        "two_sided_clamp": False,
+        "clamp_face_counts": (0, 0),
         "photophysics_score": None,
     }
 
@@ -1822,22 +1824,42 @@ def analyze_fluorophore_photophysics(
             # Compter les couples uniques (donneur protéique, tête polaire)
             n_phenolate_hbonds = int(sum(len(h) for h in hits))
 
-        # 4. Confinement stérique de la cage hydrophobe (atomes lourds protéiques uniques à <= cage_cutoff Å)
+        # 4. Confinement stérique de la cage hydrophobe + étau moléculaire 2 faces (sandwich π)
         cage_contacts = 0
+        pos_face_contacts = 0
+        neg_face_contacts = 0
+        two_sided_clamp = False
+        clamp_factor = 1.0
         if prot_heavy_coords:
-            prot_tree = cKDTree(np.asarray(prot_heavy_coords, dtype=np.float64))
+            prot_arr = np.asarray(prot_heavy_coords, dtype=np.float64)
+            prot_tree = cKDTree(prot_arr)
             nearby_lists = prot_tree.query_ball_point(coords, r=float(cage_cutoff))
             unique_prot_atoms: set[int] = set()
             for nb in nearby_lists:
                 unique_prot_atoms.update(nb)
             cage_contacts = len(unique_prot_atoms)
+            if unique_prot_atoms and vt.shape[0] >= 3:
+                core_center = core_coords.mean(axis=0)
+                plane_n = vt[2]
+                sel_xyz = prot_arr[list(unique_prot_atoms)]
+                signed_h = (sel_xyz - core_center) @ plane_n
+                pos_face_contacts = int(np.sum(signed_h > 1.0))
+                neg_face_contacts = int(np.sum(signed_h < -1.0))
+                two_sided_clamp = (pos_face_contacts >= 3 and neg_face_contacts >= 3)
+                if two_sided_clamp:
+                    clamp_factor = 1.0
+                elif pos_face_contacts >= 1 and neg_face_contacts >= 1:
+                    clamp_factor = 0.78
+                else:
+                    # Contact d'un seul côté du plan : n'empêche pas la rotation TICT vers le solvant
+                    clamp_factor = 0.55
 
         cage_density = cage_contacts / max(1, n_heavy)
 
         # 5. Score composite photophysique [0 - 100]
         s_planar = max(0.0, min(1.0, 1.0 - (planarity_rmsd - 0.05) / 0.45))
         s_twist = max(0.0, min(1.0, 1.0 - (methine_twist_deg - 5.0) / 45.0))
-        s_cage = max(0.0, min(1.0, (cage_density - 0.5) / 2.5))
+        s_cage = max(0.0, min(1.0, (cage_density - 0.5) / 2.5)) * clamp_factor
 
         if polar_head_indices:
             s_hbond = min(1.0, n_phenolate_hbonds / 2.0)
@@ -1854,6 +1876,8 @@ def analyze_fluorophore_photophysics(
             "n_phenolate_hbonds": n_phenolate_hbonds,
             "cage_contacts": cage_contacts,
             "cage_density": round(cage_density, 2),
+            "two_sided_clamp": two_sided_clamp,
+            "clamp_face_counts": (pos_face_contacts, neg_face_contacts),
             "photophysics_score": round(score, 1),
         }
     except Exception as exc:
