@@ -149,11 +149,12 @@ def run_rfdiffusion(
                 hotspots.append(f"{ch}{r}")
 
     effective_workers = min(num_workers, n_variants) if use_cuda else 1
+    workers_str = "auto (BoltzGen VRAM)" if (selected_backend == "boltzgen" and use_cuda) else str(effective_workers)
 
     logger.info("  ▸ Contigs        : %s", contigs)
     logger.info("  ▸ Hotspots       : %s", ", ".join(hotspots) if hotspots else "aucun (verrouillage direct via contigs)")
-    logger.info("  ▸ Steps          : %d  |  Seed : %d  |  CUDA : %s  |  Workers : %d",
-                num_steps, seed, use_cuda, effective_workers)
+    logger.info("  ▸ Steps          : %d  |  Seed : %d  |  CUDA : %s  |  Workers : %s",
+                num_steps, seed, use_cuda, workers_str)
 
     scaffolds: list[Scaffold] = []
 

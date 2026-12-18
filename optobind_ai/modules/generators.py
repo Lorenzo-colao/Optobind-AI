@@ -1614,7 +1614,7 @@ def run_boltzgen(
     base_env["TORCH_ALLOW_TF32_CUBLAS_OVERRIDE"] = "1"
     base_env["NVIDIA_TF32_OVERRIDE"] = "1"
     base_env.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
-    base_env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    base_env.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
     threads_per_w = max(1, min(8, (os.cpu_count() or 4) // max(1, n_bg_workers)))
     base_env["OMP_NUM_THREADS"] = str(threads_per_w)
     base_env["MKL_NUM_THREADS"] = str(threads_per_w)
@@ -1994,23 +1994,29 @@ def run_boltzgen(
     else:
         staged = [_stage_and_score(item) for item in enumerate(candidate_files)]
 
-    # Filtrage géométrique 3D universel sur CPU : sélectionner les Top-n_variants
-    # squelettes formant la meilleure cavité enfouie autour du fluorophore / ligand.
+    # Filtrage géométrique 3D universel sur CPU avec bornes dures :
+    #   - coord >= min_coord (défaut min(4, liaisons natives) si cible métallique)
+    #   - r/Rg <= 1.0 (fluorophore réellement à l'intérieur du cœur protéique, pas en surface)
     any_lig = any(item["burial"].get("has_ligand") for item in staged)
     if len(staged) > n_variants and any_lig:
-        staged.sort(
-            key=lambda it: (
-                float(it["burial"].get("pocket_burial_score", 0.0)),
-                int(it["burial"].get("contacts", 0)),
-                -float(it["burial"].get("r_over_rg", 9.9)),
-            ),
-            reverse=True,
+        max_r_rg = float(cfg.get("boltzgen_max_r_over_rg", 1.0))
+        min_coord_hard = int(cfg.get("boltzgen_min_metal_coord", 4))
+        has_metal_tgt = bool(target_pdb and target_pdb.is_file() and detect_target_metals(target_pdb))
+        kept_items, dropped_items, n_hard_ok = select_boltzgen_scaffolds_with_bounds(
+            staged,
+            n_variants=n_variants,
+            has_metal_target=has_metal_tgt,
+            min_metal_coord=min_coord_hard,
+            max_r_over_rg=max_r_rg,
         )
-        kept_items = staged[:n_variants]
-        dropped_items = staged[n_variants:]
         logger.info(
-            "  🎯 [BOLTZGEN POCKET FILTER] Classement 3D de %d squelettes → Top-%d cavités retenues (%d écartés) :",
-            len(staged), len(kept_items), len(dropped_items),
+            "  🎯 [BOLTZGEN POCKET FILTER] Classement 3D de %d squelettes (%d passent bornes dures r/Rg≤%.2f%s) → Top-%d cavités retenues (%d écartés) :",
+            len(staged),
+            n_hard_ok,
+            max_r_rg,
+            f", coord≥{min_coord_hard}" if has_metal_tgt else "",
+            len(kept_items),
+            len(dropped_items),
         )
         for rank_i, it in enumerate(kept_items):
             b = it["burial"]
@@ -2074,6 +2080,51 @@ def run_boltzgen(
             )
         )
     return scaffolds
+
+
+def select_boltzgen_scaffolds_with_bounds(
+    staged: list[dict[str, Any]],
+    n_variants: int,
+    *,
+    has_metal_target: bool = False,
+    min_metal_coord: int = 4,
+    max_r_over_rg: float = 1.0,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    """
+    Trie et filtre les squelettes BoltzGen en appliquant des bornes dures 3D :
+      - ``r_over_rg <= max_r_over_rg`` (défaut ``1.0``, fluorophore dans le cœur),
+      - ``metal_coord >= min_metal_coord`` (défaut ``4`` si cible métallique avec métal présent).
+    Les squelettes satisfaisant les bornes dures sont toujours classés devant les autres ;
+    si au moins ``1`` squelette passe les bornes dures, aucun squelette hors-bornes n'est
+    retenu au-delà de ``n_variants`` (avec repli doux uniquement si 0 squelette ne passe).
+    """
+    def _passes_hard(it: dict[str, Any]) -> bool:
+        b = it.get("burial") or {}
+        if float(b.get("r_over_rg", 9.9)) > max_r_over_rg:
+            return False
+        if has_metal_target and b.get("metal_coord") is not None:
+            if int(b["metal_coord"]) < min_metal_coord:
+                return False
+        return True
+
+    def _sort_key(it: dict[str, Any]) -> tuple:
+        b = it.get("burial") or {}
+        return (
+            1 if _passes_hard(it) else 0,
+            float(b.get("pocket_burial_score", 0.0)),
+            int(b.get("contacts", 0)),
+            -float(b.get("r_over_rg", 9.9)),
+        )
+
+    ordered = sorted(staged, key=_sort_key, reverse=True)
+    hard_ok = [it for it in ordered if _passes_hard(it)]
+    if hard_ok:
+        kept = hard_ok[:n_variants]
+        kept_ids = {id(it) for it in kept}
+        dropped = [it for it in ordered if id(it) not in kept_ids]
+        return kept, dropped, len(hard_ok)
+    # Repli de sécurité uniquement si 0 squelette n'a satisfait les bornes dures
+    return ordered[:n_variants], ordered[n_variants:], 0
 
 
 # ──────────────────────────────────────────────────────────────────────────────

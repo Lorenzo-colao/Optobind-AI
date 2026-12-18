@@ -88,7 +88,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "validation": {
         "rmsd_threshold"            : 2.0,   # Å (RMSD Cα global)
         "motif_rmsd_threshold"      : 1.5,   # Å (RMSD Cα sur les résidus du motif fonctionnel)
-        "plddt_threshold"           : 90.0,  # score AlphaFold
+        "plddt_threshold"           : 85.0,  # score AlphaFold (standard de novo petite molécule + ion)
         "clash_vdw_cutoff"          : 0.6,   # fraction de rayon de Van der Waals
         "max_clashes"               : 1,     # Seuil max de clashs stériques pour PASS (1 toléré avant relaxation, 0 = strict)
         "max_unpaired_cys"              : 0,     # Nombre maximal de cystéines orphelines (0 = tolérance zéro)
@@ -103,6 +103,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "min_allosteric_switch_for_pass": 20.0,  # Score Switch ON/OFF min (0–100) pour conserver PASS en mode biosenseur
         "require_boltz2_for_pass"       : True,  # Exige une validation Boltz-2 effective dès que Boltz-2 tourne dans le run
         "require_allostery_for_pass"    : True,  # Exige une validation ON/OFF effective en mode biosenseur dès que 3bis tourne
+        "unconstrained_verify_top_k"    : 3,     # Vérification Chai-1 sans contraintes sur Top-3 finalistes
     },
     "refinement": {
         "enabled"              : True,   # Boucle itérative d'affinement ciblé (Auto-Refine)
@@ -129,7 +130,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "photophysics_pocket_bias": True,      # Biais géométrique universel (étau π-π + pont H phénolate)
         "boltz2_maturation"    : True,   # Module 3quater : évolution dirigée locale poche (Top-2 consensus -> Boltz-2 batch)
         "maturation_top_k"     : 2,      # Champions consensus matures par run
-        "maturation_sampling_temp": 0.14,# Température LigandMPNN pour la coquille fluo (4–12 AA)
+        "maturation_sampling_temp": 0.25,# Température LigandMPNN pour la coquille fluo (évite doublons sur 4–12 AA)
         "maturation_num_seq_per_parent": 12, # Mutants générés par parent
         "maturation_batch_per_parent": 6,    # Mutants uniques criblés par parent en Boltz-2 batch
         "maturation_promote_top_k": 2,       # Meilleurs mutants promus en validation complète Chai-1 + Allostérie

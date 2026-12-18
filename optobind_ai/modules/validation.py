@@ -479,7 +479,7 @@ def _resolve_chai_env() -> dict[str, str]:
     env = os.environ.copy()
     env["MPLBACKEND"] = "Agg"
     env["DISABLE_PANDERA_IMPORT_WARNING"] = "True"
-    env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    env.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
     for cand_dir in (
         "/content/chai_ssd",
         os.environ.get("CHAI_DOWNLOADS_DIR", ""),
@@ -2448,23 +2448,25 @@ def compute_allosteric_switch_score(
     acc = 0.0
 
     if delta_burial_pct is not None:
-        acc += 25.0 * _cl(delta_burial_pct / 30.0)
-        total_w += 25.0
+        acc += 28.0 * _cl(delta_burial_pct / 30.0)
+        total_w += 28.0
     if delta_iptm_on_off is not None:
-        acc += 25.0 * _cl(delta_iptm_on_off / 0.35)
-        total_w += 25.0
+        acc += 28.0 * _cl(delta_iptm_on_off / 0.35)
+        total_w += 28.0
     if delta_photophysics is not None:
         # Contraste TICT : +35 pts (ex: plan 55 en Holo -> tordu 20 en Apo) = 100%
-        acc += 25.0 * _cl(delta_photophysics / 35.0)
-        total_w += 25.0
+        acc += 28.0 * _cl(delta_photophysics / 35.0)
+        total_w += 28.0
     if holo_apo_pocket_rmsd is not None:
         # Réarrangement idéal ~1.0–2.5 Å sans effondrement total du repliement Apo
         fold_factor = _cl(((apo_plddt if apo_plddt is not None else 80.0) - 45.0) / 30.0, 0.3, 1.0)
-        acc += 15.0 * _cl(holo_apo_pocket_rmsd / 2.5) * fold_factor
-        total_w += 15.0
+        acc += 16.0 * _cl(holo_apo_pocket_rmsd / 2.5) * fold_factor
+        total_w += 16.0
     if selectivity_margin is not None:
-        acc += 20.0 * _cl(selectivity_margin / 0.30)
-        total_w += 20.0
+        # Poids modéré (8 vs 20) car Sel(Mg2+) Chai-1 est proche du bruit ; la sélectivité
+        # physique fine est évaluée en Module 4 OpenMM MD.
+        acc += 8.0 * _cl(selectivity_margin / 0.30)
+        total_w += 8.0
 
     if total_w <= 0.0:
         return 0.0
@@ -2564,7 +2566,7 @@ def run_differential_allostery_validation(
     comp_desc = comp_spec["name"] if comp_spec else "aucun (non-métal / auto)"
     extra_note = f" (dont +{len(top_candidates) - min(top_k, len(ranked))} PASS couplé(s))" if len(top_candidates) > top_k else ""
     logger.info(
-        "  ▸ Validation Allostérique ON/OFF (%d candidat(s)%s) | Apo=%s | Compétiteur=%s",
+        "  ▸ Validation Allostérique ON/OFF (%d candidat(s)%s) | Apo_check=%s | Compétiteur=%s",
         len(top_candidates),
         extra_note,
         "ON" if check_apo else "OFF",
@@ -2671,7 +2673,7 @@ def run_differential_allostery_validation(
     max_seq_len = max((len(c.sequence.sequence) for c in top_candidates), default=100)
     recycles = int(af_cfg.get("num_trunk_recycles", 1))
     samples = max(1, min(2, int(af_cfg.get("num_diffn_samples", 3))))  # 2 samples max pour vitesse 1.5x sur Apo/OffTarget
-    diffn_steps = max(50, int(allo_cfg.get("num_diffn_timesteps", 100)))  # 100 pas = ~1.6x plus rapide sur criblage ON/OFF
+    diffn_steps = max(50, int(allo_cfg.get("num_diffn_timesteps", 200)))  # Symétrique avec Holo (200 pas par défaut)
     use_esm = bool(af_cfg.get("use_esm_embeddings", True))
 
     n_workers = _detect_optimal_chai_workers(
@@ -2977,4 +2979,155 @@ def apply_post_validation_biosensor_gate(
         else:
             res.metadata["biosensor_gate_reasons"] = "OK"
     return demoted
+
+
+def run_unconstrained_chai_verification(
+    validation_results: list[ValidationResult],
+    ligand_file       : Path,
+    target_pdb        : Path,
+    output_dir        : Path,
+    dry_run           : bool,
+    cfg               : dict[str, Any],
+    logger            : logging.Logger,
+) -> list[ValidationResult]:
+    """
+    Passe de vérification **Chai-1 sans aucune contrainte géométrique** (``constraint_path=None``)
+    sur les **Top-K** (défaut `3`) meilleurs finalistes de lignées distinctes lorsque des
+    contraintes métalliques ont été utilisées en Holo, afin d'écarter tout biais circulaire
+    et de vérifier que la séquence encode réellement le site métallique de façon autonome.
+    """
+    from optobind_ai.utils.io_helpers import candidate_ranking_key, select_diverse_top_k
+
+    val_cfg = cfg.get("validation", {}) or {}
+    top_k = int(val_cfg.get("unconstrained_verify_top_k", 3))
+    if top_k <= 0 or not validation_results:
+        return validation_results
+
+    has_metal = bool(target_pdb and Path(target_pdb).is_file() and detect_target_metals(Path(target_pdb)))
+    if not has_metal:
+        return validation_results
+
+    ranked = sorted(
+        [v for v in validation_results if v.pdb_path and Path(v.pdb_path).is_file()] or list(validation_results),
+        key=candidate_ranking_key,
+        reverse=True,
+    )
+    finalists = select_diverse_top_k(ranked, top_k=top_k)
+    if not finalists:
+        return validation_results
+
+    logger.info(
+        "  ▸ [VÉRIFICATION SANS CONTRAINTES] Repliement Chai-1 libre (constraint_path=None) sur Top-%d finaliste(s) :",
+        len(finalists),
+    )
+
+    if dry_run:
+        for cand in finalists:
+            u_mrmsd = round(float(cand.motif_rmsd if cand.motif_rmsd != float("inf") else 0.75) + 0.12, 2)
+            u_metal = max(0, int(cand.n_metal_coord or 0))
+            cand.metadata["unconstrained_motif_rmsd"] = u_mrmsd
+            cand.metadata["unconstrained_metal_coord"] = u_metal
+            cand.metadata["unconstrained_plddt"] = round(float(cand.plddt_mean or 90.0), 1)
+            logger.info(
+                "    ✓ [DRY-RUN UNCONSTRAINED] %s | pLDDT=%.1f | mRMSD_libre=%.2f Å | Metal_libre=%d liaisons",
+                cand.sequence.name, cand.metadata["unconstrained_plddt"], u_mrmsd, u_metal,
+            )
+        return validation_results
+
+    af_cfg = cfg.get("alphafold", {}) or {}
+    recycles = int(af_cfg.get("num_trunk_recycles", 1))
+    samples = int(af_cfg.get("num_diffn_samples", 3))
+    diffn_steps = max(50, int(af_cfg.get("num_diffn_timesteps", 200)))
+    use_esm = bool(af_cfg.get("use_esm_embeddings", True))
+
+    fasta_dir = output_dir.parent / "fasta"
+    fasta_dir.mkdir(parents=True, exist_ok=True)
+    tasks: list[dict[str, str]] = []
+    task_map: dict[str, ValidationResult] = {}
+
+    for cand in finalists:
+        t_key = f"{cand.sequence.name}__unconstrained"
+        fa_p = fasta_dir / f"{t_key}.fasta"
+        _build_chai_fasta(cand.sequence.sequence, ligand_file, target_pdb, fa_p, logger)
+        out_p = output_dir / t_key
+        tasks.append({"name": t_key, "fasta": fa_p.as_posix(), "out": out_p.as_posix()})
+        task_map[t_key] = cand
+
+    max_len = max((len(c.sequence.sequence) for c in finalists), default=150)
+    prelude = _chai_vram_cache_prelude(max_len)
+    base_env = _resolve_chai_env()
+    sf = fasta_dir / "unconstrained_tasks.json"
+    sf.write_text(json.dumps(tasks), encoding="utf-8")
+
+    py_code = f"""
+try:
+{textwrap.indent(prelude, "    ")}
+except Exception as exc:
+    print(f"UNC_INIT_FAIL: {{exc}}", file=sys.stderr, flush=True)
+    sys.exit(1)
+
+with open('{sf.as_posix()}', 'r', encoding='utf-8') as f:
+    task_list = json.load(f)
+
+for t in task_list:
+    out_p = pathlib.Path(t['out'])
+    if out_p.exists():
+        shutil.rmtree(out_p, ignore_errors=True)
+    out_p.mkdir(parents=True, exist_ok=True)
+    try:
+        cands = run_inference(
+            fasta_file=pathlib.Path(t['fasta']),
+            output_dir=out_p,
+            device=chai_device,
+            constraint_path=None,
+            num_trunk_recycles={recycles},
+            num_diffn_timesteps={diffn_steps},
+            num_diffn_samples={samples},
+            use_esm_embeddings={use_esm},
+            low_memory=not is_high_vram,
+        )
+        del cands
+    except Exception as exc:
+        print(f"UNC_FAIL:{{t['name']}}:{{exc}}", file=sys.stderr, flush=True)
+"""
+    try:
+        subprocess.run([sys.executable, "-u", "-c", py_code], env=base_env, check=False, capture_output=True, text=True)
+    except Exception as exc:
+        logger.warning("  ⚠️ [UNCONSTRAINED] Vérification libre interrompue : %s", exc)
+        return validation_results
+
+    for t_key, cand in task_map.items():
+        t_dir = output_dir / t_key
+        if not t_dir.is_dir():
+            continue
+        best_idx = _select_best_chai_model_idx(t_dir)
+        cif_f = _find_prediction_file(t_dir, [f"pred.model_idx_{best_idx}.cif", "*.cif"])
+        pred_pdb = t_dir / "pred.pdb"
+        if cif_f and cif_f.is_file():
+            try:
+                _cif_to_pdb(cif_f, pred_pdb)
+            except Exception:
+                continue
+        if not pred_pdb.is_file():
+            continue
+        u_plddt = float(_parse_plddt_from_pdb(pred_pdb) or 0.0)
+        met_info = analyze_metal_coordination(pred_pdb)
+        u_metal = int(met_info.get("n_coord", 0))
+        u_mrmsd = float("inf")
+        if cand.pdb_path and Path(cand.pdb_path).is_file():
+            try:
+                u_mrmsd = float(_compute_ca_rmsd(Path(cand.pdb_path), pred_pdb))
+            except Exception:
+                u_mrmsd = float("inf")
+        cand.metadata["unconstrained_plddt"] = round(u_plddt, 1)
+        cand.metadata["unconstrained_metal_coord"] = u_metal
+        cand.metadata["unconstrained_motif_rmsd"] = round(u_mrmsd, 2) if u_mrmsd != float("inf") else None
+        logger.info(
+            "    ✓ [UNCONSTRAINED] %s | pLDDT=%.1f | RMSD(libre↔contraint)=%s Å | Metal_libre=%d liaisons",
+            cand.sequence.name,
+            u_plddt,
+            f"{u_mrmsd:.2f}" if u_mrmsd != float("inf") else "N/A",
+            u_metal,
+        )
+    return validation_results
 

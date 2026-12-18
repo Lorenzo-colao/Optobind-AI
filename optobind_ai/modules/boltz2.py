@@ -482,7 +482,7 @@ def _build_boltz2_env() -> dict[str, str]:
     env["TORCH_ALLOW_TF32_CUBLAS_OVERRIDE"] = "1"
     env["NVIDIA_TF32_OVERRIDE"] = "1"
     env.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
-    env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    env.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
     env.setdefault("OMP_NUM_THREADS", str(max(1, min(8, os.cpu_count() or 4))))
     return env
 

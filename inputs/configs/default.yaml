@@ -98,7 +98,7 @@ pre_filter:
   min_net_charge    : 0.8          # Charge nette min à pH 7.4 (|q| >= 0.8)
   avoid_neutral_pi  : true         # Évite pI neutre (7.1 - 7.7) pour éviter précipitation
   max_mpnn_score    : 1.40         # Score ProteinMPNN max toléré (séquence bien adaptée)
-  top_k_per_scaffold: 1            # 1 séquence élite par squelette en Cycle 0 (maximise la diversité 3D ; Auto-Refine affine les gagnants)
+  top_k_per_scaffold: 2            # 2 séquences distinctes par squelette en Cycle 0 (évite de condamner un bon squelette sur 1 tirage)
   filter_native     : true         # Exclut seq_00 (squelette non optimisé)
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -107,7 +107,7 @@ pre_filter:
 validation:
   rmsd_threshold          : 2.0    # Seuil RMSD Cα global (Å) — doit être < ce seuil
   motif_rmsd_threshold    : 1.5    # Seuil RMSD Cα motif fonctionnel (Å) — intégrité du site de liaison
-  plddt_threshold         : 90.0   # pLDDT moyen requis (sur 100)
+  plddt_threshold         : 85.0   # pLDDT moyen requis (standard de novo petite molécule + ion)
   clash_vdw_cutoff        : 0.6    # Fraction du rayon VdW pour détecter un clash
   max_clashes             : 1      # Nombre max de clashs stériques pour PASS (1 toléré avant relaxation, 0 = strict)
   max_unpaired_cys        : 0      # Tolérance cystéines orphelines (0 = aucune tolérée pour éviter agrégation)
@@ -122,6 +122,7 @@ validation:
   min_allosteric_switch_for_pass: 20.0 # Score Switch ON/OFF minimal (0–100) pour conserver PASS en mode biosenseur
   require_boltz2_for_pass : true   # Interdit un PASS non validé par Boltz-2 dès que Boltz-2 a tourné dans le run
   require_allostery_for_pass: true # Interdit un PASS biosenseur non validé en ON/OFF dès que 3bis a tourné
+  unconstrained_verify_top_k: 3    # Passe Chai-1 sans contraintes métal sur Top-3 finalistes (vérification sans biais)
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Module 3-Refine — Boucle Itérative d'Affinement Ciblé (Auto-Refine)
@@ -150,7 +151,7 @@ refinement:
   photophysics_pocket_bias: true      # Biais géométrique universel (étau aromatique π-π + pont H phénolate)
   boltz2_maturation   : true       # Module 3quater : maturation locale poche (coquille ≤5.5 Å → Boltz-2 batch → Chai-1+Apo)
   maturation_top_k    : 2          # Nombre de champions consensus maturés
-  maturation_sampling_temp: 0.14   # Température LigandMPNN sur les 4–12 résidus de la poche fluo
+  maturation_sampling_temp: 0.25   # Température LigandMPNN pour la coquille fluo (évite doublons sur 4–12 AA)
   maturation_num_seq_per_parent: 16 # Mutants locaux générés par parent
   maturation_batch_per_parent: 10  # Mutants uniques criblés par parent en Boltz-2 batch
   maturation_promote_top_k: 3      # Top mutants promus en validation complète Chai-1 + Allostérie ON/OFF
@@ -169,6 +170,7 @@ allostery:
   check_apo        : true          # Repliement état OFF (sans cible) pour quantifier le contraste ON/OFF
   check_competitor : true          # Contre-sélection sur compétiteur (ex: Mg2+ pour Zn2+/Ca2+)
   competitor       : "auto"        # "auto" | symbole métal ("MG","CA","ZN") | SMILES | chemin .sdf
+  num_diffn_timesteps: 200         # Symétrique avec Holo (200 pas) pour éviter tout biais de comparaison ON/OFF
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Module 3ter — Validation Orthogonale & Affinité Quantitative (Boltz-2 MIT)

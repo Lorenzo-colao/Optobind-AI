@@ -502,6 +502,7 @@ def build_photophysics_pocket_bias(
     *,
     shell_cutoff         : float = 5.5,
     hbond_polar_cutoff   : float = 4.8,
+    max_hbond_positions  : int = 3,
     strength             : float = 1.0,
     chain_id             : str = "A",
     omit_aa              : str = "C",
@@ -509,15 +510,20 @@ def build_photophysics_pocket_bias(
     """
     Construit un biais LigandMPNN géométrique **universel** pour tout fluorophore
     organique conjugué (DFHO, DFHBI-1T, HBR/FAST, GFP-like, etc.) afin de bloquer
-    la rotation TICT et renforcer la liaison spécifique :
+    la rotation TICT et renforcer la liaison spécifique sans sur-polariser la poche :
       - **Positions face-à-face au plan π** (``|cos θ| >= 0.55`` par rapport à la
-        normale SVD du chromophore) → favorise un **étau aromatique plan**
-        (``W, Y, F, H``) et décourage ``G/A`` trop lâches.
-      - **Positions dans le plan face aux atomes O/N du fluorophore** (phénolate,
-        carbonyle, oxime, hétérocycles) → favorise les **donneurs/accepteurs H**
-        rigides (``R, H, Q, N, T, K, Y, S``).
+        normale SVD du chromophore) → **étau aromatique plan** (``W, Y, F, H``).
+      - **Au plus ``max_hbond_positions`` (défaut 3) positions les plus proches des
+        atomes O/N du fluorophore** → liaisons H ciblées (``R, H, Q, N, T, Y, S``),
+        limitant l'entrée d'eau et les BUNS.
+      - **Reste de la coquille** → **cage hydrophobe/aromatique rigide**
+        (``L, I, V, F, W, Y, M``) qui exclut le solvant autour du pont méthine.
     """
-    stats: dict[str, list[int]] = {"pi_stack_positions": [], "hbond_positions": []}
+    stats: dict[str, list[int]] = {
+        "pi_stack_positions": [],
+        "hbond_positions": [],
+        "hydrophobic_cage_positions": [],
+    }
     if pdb_path is None or not Path(pdb_path).is_file() or not redesign_positions:
         return {}, stats
 
@@ -611,8 +617,11 @@ def build_photophysics_pocket_bias(
     s_mult = max(0.2, min(1.8, float(strength)))
     pi_template = {"W": 0.90, "Y": 0.80, "F": 0.80, "H": 0.50, "G": -0.60, "A": -0.30}
     hb_template = {"R": 0.80, "H": 0.70, "Q": 0.60, "N": 0.60, "T": 0.50, "K": 0.50, "Y": 0.50, "S": 0.40}
+    cage_template = {"F": 0.65, "W": 0.60, "Y": 0.55, "L": 0.55, "I": 0.55, "V": 0.45, "M": 0.40, "G": -0.45, "D": -0.35, "E": -0.35}
 
     bias_out: dict[str, dict[str, float]] = {}
+    hbond_candidates: list[tuple[float, int]] = []
+    cage_candidates: list[int] = []
     for pos in sorted(pos_set):
         r_atoms = prot_res_atoms.get(pos)
         if not r_atoms:
@@ -633,18 +642,30 @@ def build_photophysics_pocket_bias(
             else 99.0
         )
 
-        res_bias: dict[str, float] = {}
         if cos_theta >= 0.55:
             stats["pi_stack_positions"].append(pos)
-            for aa, w in pi_template.items():
-                if aa not in omit_set:
-                    res_bias[aa] = round(w * s_mult, 3)
+            res_bias = {aa: round(w * s_mult, 3) for aa, w in pi_template.items() if aa not in omit_set}
+            if res_bias:
+                bias_out[f"{chain_id}{pos}"] = res_bias
         elif min_d_polar <= hbond_polar_cutoff:
-            stats["hbond_positions"].append(pos)
-            for aa, w in hb_template.items():
-                if aa not in omit_set:
-                    res_bias[aa] = round(w * s_mult, 3)
+            hbond_candidates.append((min_d_polar, pos))
+        else:
+            cage_candidates.append(pos)
 
+    # Plafonner les ancres polaires aux max_hbond_positions plus proches des atomes O/N du fluo ;
+    # convertir le surplus en cage hydrophobe/aromatique rigide (exclut l'eau, évite les BUNS).
+    hbond_candidates.sort(key=lambda t: t[0])
+    hb_cap = max(1, int(max_hbond_positions))
+    for _, pos in hbond_candidates[:hb_cap]:
+        stats["hbond_positions"].append(pos)
+        res_bias = {aa: round(w * s_mult, 3) for aa, w in hb_template.items() if aa not in omit_set}
+        if res_bias:
+            bias_out[f"{chain_id}{pos}"] = res_bias
+    for _, pos in hbond_candidates[hb_cap:]:
+        cage_candidates.append(pos)
+    for pos in sorted(set(cage_candidates)):
+        stats["hydrophobic_cage_positions"].append(pos)
+        res_bias = {aa: round(w * s_mult, 3) for aa, w in cage_template.items() if aa not in omit_set}
         if res_bias:
             bias_out[f"{chain_id}{pos}"] = res_bias
 
@@ -1268,9 +1289,14 @@ def run_multistate_switch_refinement(
     pdbs_dir.mkdir(parents=True, exist_ok=True)
     fasta_dir.mkdir(parents=True, exist_ok=True)
 
+    trigger_note = (
+        f"meilleur Switch={best_switch:.1f} < {target_min_switch:.1f}"
+        if best_switch < target_min_switch
+        else f"meilleur Switch={best_switch:.1f} ≥ {target_min_switch:.1f} mais aucun candidat ne cumule pLDDT≥{switch_skip_min_plddt:.0f} + Photo≥{min_holo_photo:.0f} + ΔPhoto≥0"
+    )
     logger.info(
-        "  ▸ [MULTI-STATE SWITCH] Design ON/OFF ciblé sur Top-%d parent(s) (meilleur Switch=%.1f < %.1f, T=%.2f) :",
-        len(parents), best_switch, target_min_switch, switch_temp,
+        "  ▸ [MULTI-STATE SWITCH] Design ON/OFF ciblé sur Top-%d parent(s) (%s, T=%.2f) :",
+        len(parents), trigger_note, switch_temp,
     )
 
     # Scoring différentiel multi-états en 1 seule session GPU LigandMPNN/score.py
@@ -1670,7 +1696,7 @@ def run_boltz2_pocket_maturation(
         return scaffolds, sequences, validation_results
 
     top_k = max(1, int(ref_cfg.get("maturation_top_k", 2)))
-    mat_temp = float(ref_cfg.get("maturation_sampling_temp", 0.14))
+    mat_temp = float(ref_cfg.get("maturation_sampling_temp", 0.25))
     mat_num_seq = max(4, int(ref_cfg.get("maturation_num_seq_per_parent", 12)))
     mat_batch_per_parent = max(2, int(ref_cfg.get("maturation_batch_per_parent", 6)))
     mat_promote_top_k = max(1, int(ref_cfg.get("maturation_promote_top_k", 2)))
@@ -1737,8 +1763,8 @@ def run_boltz2_pocket_maturation(
     fasta_dir.mkdir(parents=True, exist_ok=True)
 
     logger.info(
-        "  ▸ [BOLTZ-2 MATURATION] Évolution dirigée locale de poche sur Top-%d champion(s) consensus (T=%.2f, %d mutants/parent → Boltz-2 batch) :",
-        len(parents), mat_temp, mat_batch_per_parent,
+        "  ▸ [BOLTZ-2 MATURATION] Évolution dirigée locale de poche sur Top-%d champion(s) consensus (T=%.2f, %d générés/parent → Top-%d → Boltz-2 batch) :",
+        len(parents), mat_temp, mat_num_seq, mat_batch_per_parent,
     )
 
     omit_aa_mat = str(cfg.get("proteinmpnn", {}).get("omit_aa", "C"))
@@ -1826,7 +1852,7 @@ def run_boltz2_pocket_maturation(
         merged_bias = merge_aa_biases(photo_bias, neg_bias, max_abs_bias=2.5)
 
         logger.info(
-            "    • Maturation Parent #%d : %s (B2_Cons=%s, P(bind)=%s, LigΔ=%s Å, Photo=%s) → %d/%d AA coquille fluo ouverts (π-π:%d, H-bond:%d, src=%s)",
+            "    • Maturation Parent #%d : %s (B2_Cons=%s, P(bind)=%s, LigΔ=%s Å, Photo=%s) → %d/%d AA coquille fluo ouverts (π-π:%d, H-bond:%d, cage:%d, src=%s)",
             rank_i,
             parent.sequence.name,
             f"{parent.boltz2_consensus_score:.1f}" if parent.boltz2_consensus_score is not None else "N/A",
@@ -1837,6 +1863,7 @@ def run_boltz2_pocket_maturation(
             n_res,
             len(p_stats["pi_stack_positions"]),
             len(p_stats["hbond_positions"]),
+            len(p_stats.get("hydrophobic_cage_positions", [])),
             "Boltz-2" if use_b2_geom else "Chai-1",
         )
         mat_scaffolds.append(
@@ -1894,6 +1921,7 @@ def run_boltz2_pocket_maturation(
             **cfg.get("pre_filter", {}),
             "top_k_per_scaffold": mat_batch_per_parent,
             "existing_sequences": existing_val_seqs,
+            "target_stage": "Boltz-2",
         },
     }
     mat_qualified, mat_rejected = smart_pre_filter_sequences(

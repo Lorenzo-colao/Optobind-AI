@@ -360,8 +360,14 @@ def smart_pre_filter_sequences(
         if sc_idx in motif_cache:
             return motif_cache[sc_idx]
         s_meta = getattr(scaf, "metadata", {}) or {}
+        pos_set: set[int] = set()
+        # En maturation / polissage / affinement local, exempter aussi les positions figées
+        # (custom_fixed_positions) afin qu'une liability préexistante hors masque mutable ne
+        # rejette pas les mutants locaux.
+        if s_meta.get("custom_fixed_positions"):
+            pos_set.update(int(p) for p in s_meta["custom_fixed_positions"])
         if s_meta.get("motif_positions"):
-            pos_set = {int(p) for p in s_meta["motif_positions"]}
+            pos_set.update(int(p) for p in s_meta["motif_positions"])
             motif_cache[sc_idx] = pos_set
             return pos_set
         try:
@@ -373,9 +379,9 @@ def smart_pre_filter_sequences(
                 scaffold_pdb=getattr(scaf, "pdb_path", None),
                 target_pdb=tgt_p,
             )
-            pos_set = {int(p) for p in pos_list}
+            pos_set.update(int(p) for p in pos_list)
         except Exception:
-            pos_set = set()
+            pass
         motif_cache[sc_idx] = pos_set
         return pos_set
 
@@ -520,8 +526,9 @@ def smart_pre_filter_sequences(
     n_rej = len(rejected)
     gpu_saving = round(100.0 * (1.0 - n_kept / n_total), 1) if n_total > 0 else 0.0
 
-    _log.info("  🎯 Smart Pre-Filter Universel (CPU) : %d séquences → %d qualifiées pour Chai-1 (%d éliminées)",
-              n_total, n_kept, n_rej)
+    target_stage = str(pref_cfg.get("target_stage", "Chai-1") or "Chai-1")
+    _log.info("  🎯 Smart Pre-Filter Universel (CPU) : %d séquences → %d qualifiées pour %s (%d éliminées)",
+              n_total, n_kept, target_stage, n_rej)
     _log.info("     ↳ Rejets : %d Liabilities | %d Cys incompatibles | %d Précipitation | %d Score MPNN | %d Native | %d Doublons | %d Quota Top-%d",
               stats["liabilities"], stats["cysteines"], stats["precipitation"], stats["mpnn_score"], stats["native"], stats["duplicates"], stats["quota"], top_k)
     _log.info("     ↳ Économie GPU estimée : ~%.1f%% de temps de calcul économisé", gpu_saving)

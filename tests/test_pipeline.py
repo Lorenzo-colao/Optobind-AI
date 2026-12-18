@@ -2766,6 +2766,158 @@ class TestPdbBuilderAndOptimizations:
         finally:
             bio_mod.query_protein_sol = orig_q
 
+    def test_thresholds_fail_reasons_p1_calibration_and_hygiene(self, tmp_path, capsys):
+        """
+        Vérifie tous les correctifs restants du Top-5 (P0 #4, P1, P2) :
+          1. Seuil pLDDT >= 85.0, ``fail_reasons`` explicites + ``print_summary`` complet sans troncature Liab.
+          2. Bornes dures BoltzGen (coord >= 4, r/Rg <= 1.0) + repli sûr si 0 ne passe.
+          3. Passe Chai-1 sans contraintes (``run_unconstrained_chai_verification``) sur Top-3 lignées distinctes.
+          4. Biais poche équilibré (max 3 ancres H-bond + cage hydrophobe/aromatique rigide).
+          5. Exemption liabilities hors masque mutable (``custom_fixed_positions``) en maturation/polissage local.
+          6. Symétrie allostérie (200 pas, Sel(Mg2+) dé-pondéré) & hygiène Colab/install/logs.
+        """
+        import logging
+        import yaml
+        from optobind_ai.modules.biophysics import smart_pre_filter_sequences
+        from optobind_ai.modules.generators import select_boltzgen_scaffolds_with_bounds
+        from optobind_ai.modules.refinement import build_photophysics_pocket_bias
+        from optobind_ai.modules.reporting import print_summary
+        from optobind_ai.modules.validation import (
+            compute_allosteric_switch_score,
+            run_unconstrained_chai_verification,
+        )
+        from optobind_ai.utils.config import DEFAULT_CONFIG
+        from optobind_ai.utils.io_helpers import DesignedSequence, Scaffold, ValidationResult
+
+        logger = logging.getLogger("test_p1_p2")
+        tgt_zn = Path("inputs/targets/zn2+_1a1l_auto.pdb")
+        lig_sdf = Path("inputs/ligands/DFHBI-1T.sdf")
+
+        # 1. pLDDT >= 85.0 + fail_reasons explicites + print_summary
+        sc0 = Scaffold(index=0, pdb_path=tgt_zn, run_id="t", n_residues=30)
+        sq0 = DesignedSequence(index=1, scaffold=sc0, sequence="A" * 30, fasta_path=tmp_path / "s0.fa")
+        v_ok = ValidationResult(sequence=sq0, pdb_path=tgt_zn, plddt_mean=89.7, rmsd=0.98, motif_rmsd=0.45, n_clashes=0)
+        assert v_ok.validate() is True
+        assert v_ok.metadata["fail_reasons"] == "OK"
+
+        v_fail = ValidationResult(
+            sequence=sq0, pdb_path=tgt_zn, plddt_mean=83.2, rmsd=2.45, motif_rmsd=1.80,
+            n_clashes=2, n_liabilities=1, liabilities_details="DG(12)",
+        )
+        assert v_fail.validate(max_liabilities=0, max_clashes=1) is False
+        reasons = v_fail.get_all_fail_reasons()
+        assert "pLDDT=83.2<85.0" in reasons and "RMSD=2.45>=2.0" in reasons and "Clash=2>1" in reasons and "Liab=1>0" in reasons
+
+        print_summary([sc0], [sq0], [v_fail], tmp_path / "r.csv", 85.0, 2.0, cfg=DEFAULT_CONFIG)
+        out = capsys.readouterr().out
+        assert "Clash <= 1" in out and "1(DG)" in out and "pLDDT=83.2<85.0" in out
+
+        # 2. Bornes dures BoltzGen (coord >= 4 et r/Rg <= 1.0)
+        staged = [
+            {"id": "bad_coord", "burial": {"pocket_burial_score": 95.0, "contacts": 20, "r_over_rg": 0.70, "metal_coord": 2}},
+            {"id": "bad_rrg", "burial": {"pocket_burial_score": 92.0, "contacts": 18, "r_over_rg": 1.20, "metal_coord": 6}},
+            {"id": "good_1", "burial": {"pocket_burial_score": 88.0, "contacts": 15, "r_over_rg": 0.85, "metal_coord": 6}},
+            {"id": "good_2", "burial": {"pocket_burial_score": 82.0, "contacts": 12, "r_over_rg": 0.95, "metal_coord": 4}},
+        ]
+        kept, dropped, n_ok = select_boltzgen_scaffolds_with_bounds(
+            staged, n_variants=3, has_metal_target=True, min_metal_coord=4, max_r_over_rg=1.0
+        )
+        assert n_ok == 2 and [x["id"] for x in kept] == ["good_1", "good_2"]
+        assert len(dropped) == 2
+        # Fallback sûr si aucun ne passe les bornes dures
+        kept_fb, _, n_fb = select_boltzgen_scaffolds_with_bounds(
+            staged[:2], n_variants=1, has_metal_target=True, min_metal_coord=4, max_r_over_rg=1.0
+        )
+        assert n_fb == 0 and len(kept_fb) == 1
+
+        # 3. Passe Chai-1 sans contraintes sur Top-3 lignées distinctes (dry_run)
+        cands_unc = []
+        for idx, rid in ((101, 1), (301, 1), (102, 2), (103, 3), (104, 4)):
+            sc = Scaffold(index=idx, pdb_path=tgt_zn, run_id="u", n_residues=30, metadata={"root_scaffold_id": rid})
+            sq = DesignedSequence(index=1, scaffold=sc, sequence="A" * 30, fasta_path=tmp_path / f"u{idx}.fa")
+            cands_unc.append(ValidationResult(
+                sequence=sq, pdb_path=tgt_zn, plddt_mean=91.0, rmsd=0.8, motif_rmsd=0.4,
+                n_metal_coord=6, composite_score=90.0 - idx * 0.01, passed=True,
+            ))
+        run_unconstrained_chai_verification(cands_unc, lig_sdf, tgt_zn, tmp_path / "unc", True, DEFAULT_CONFIG, logger)
+        verified = [c for c in cands_unc if "unconstrained_motif_rmsd" in c.metadata]
+        assert len(verified) == 3
+        assert len({c.sequence.scaffold.metadata["root_scaffold_id"] for c in verified}) == 3
+
+        # 4. Biais poche équilibré : <= 3 ancres H-bond + cage hydrophobe rigide
+        pdb_pocket = tmp_path / "pocket_bal.pdb"
+        pdb_lines = [
+            "HETATM  900  C1  FLR B   1       0.000   0.000   0.000  1.00 90.00           C\n",
+            "HETATM  901  C2  FLR B   1       2.000   0.000   0.000  1.00 90.00           C\n",
+            "HETATM  902  C3  FLR B   1       2.000   2.000   0.000  1.00 90.00           C\n",
+            "HETATM  903  O1  FLR B   1       0.000   2.000   0.000  1.00 90.00           O\n",
+            "HETATM  904  N1  FLR B   1       3.000   1.000   0.000  1.00 90.00           N\n",
+        ]
+        # 1 résidu pi-stack (au-dessus du plan z=3.5) + 5 résidus dans le plan proches de O1/N1
+        coords_res = [
+            (1, 1.0, 1.0, 3.6),   # pi-stack
+            (2, -2.5, 2.0, 0.1),  # H-bond 1 (2.5 A de O1)
+            (3, 0.0, 4.7, 0.1),   # H-bond 2 (2.7 A de O1)
+            (4, 5.8, 1.0, 0.1),   # H-bond 3 (2.8 A de N1)
+            (5, 3.0, 4.3, 0.1),   # H-bond 4 -> bascule en cage hydrophobe !
+            (6, -3.5, 2.5, 0.1),  # H-bond 5 -> bascule en cage hydrophobe !
+        ]
+        for r_i, x, y, z in coords_res:
+            pdb_lines.append(f"ATOM  {r_i:5d}  CB  ALA A{r_i:4d}    {x:8.3f}{y:8.3f}{z:8.3f}  1.00 90.00           C\n")
+        pdb_pocket.write_text("".join(pdb_lines) + "END\n", encoding="utf-8")
+        bias_map, p_stats = build_photophysics_pocket_bias(pdb_pocket, [1, 2, 3, 4, 5, 6], max_hbond_positions=3)
+        assert 1 in p_stats["pi_stack_positions"]
+        assert len(p_stats["hbond_positions"]) == 3
+        assert len(p_stats["hydrophobic_cage_positions"]) == 2
+        assert bias_map[f"A{p_stats['hydrophobic_cage_positions'][0]}"]["F"] > 0
+
+        # 5. Exemption liabilities hors masque mutable (custom_fixed_positions)
+        sc_loc = Scaffold(
+            index=301, pdb_path=tgt_zn, run_id="loc", n_residues=20,
+            metadata={"custom_fixed_positions": list(range(1, 16))},  # 1..15 verrouillés, 16..20 mutables
+        )
+        # DG aux positions 3-4 (verrouillées) -> doit être exempté !
+        sq_frozen_dg = DesignedSequence(
+            index=1, scaffold=sc_loc, sequence="AADG" + "KEAAKEAAKEAAKEAA",
+            fasta_path=tmp_path / "f1.fa", mpnn_score=0.5, pi=5.5, charge_ph7=-2.0,
+        )
+        # DG aux positions 17-18 (mutables) -> doit être rejeté !
+        sq_mut_dg = DesignedSequence(
+            index=2, scaffold=sc_loc, sequence="AAAEKEAAKEAAKEAA" + "DGAA",
+            fasta_path=tmp_path / "f2.fa", mpnn_score=0.5, pi=5.5, charge_ph7=-2.0,
+        )
+        pf_cfg = {
+            "pre_filter": {
+                "enabled": True, "max_liabilities": 0, "filter_cysteines": False,
+                "min_net_charge": 0.0, "avoid_neutral_pi": False, "top_k_per_scaffold": 0,
+            }
+        }
+        kept_loc, rej_loc = smart_pre_filter_sequences([sq_frozen_dg, sq_mut_dg], tgt_zn, pf_cfg, logger=logger)
+        assert sq_frozen_dg in kept_loc and any(s is sq_mut_dg for s, _ in rej_loc)
+
+        # 6. Calibration allostérie + configs + hygiène scripts/notebook/colab_worker
+        sw_no_sel = compute_allosteric_switch_score(
+            delta_burial_pct=30.0, delta_iptm_on_off=0.35, delta_photophysics=35.0,
+            holo_apo_pocket_rmsd=2.5, selectivity_margin=0.0, apo_plddt=85.0,
+        )
+        assert sw_no_sel >= 90.0  # Sel(Mg2+)=0 n'écrase plus un vrai switch ON/OFF
+
+        def_yaml = yaml.safe_load(Path("inputs/configs/default.yaml").read_text(encoding="utf-8"))
+        a100_yaml = yaml.safe_load(Path("inputs/configs/a100_biosensor_1cll_dfho.yaml").read_text(encoding="utf-8"))
+        assert DEFAULT_CONFIG["validation"]["plddt_threshold"] == 85.0
+        assert def_yaml["validation"]["plddt_threshold"] == 85.0
+        assert a100_yaml["validation"]["plddt_threshold"] == 85.0
+        assert a100_yaml["pre_filter"]["top_k_per_scaffold"] == 2
+        assert a100_yaml["refinement"]["maturation_sampling_temp"] == 0.25
+        assert a100_yaml["allostery"]["num_diffn_timesteps"] == 200
+
+        inst_sh = Path("scripts/install_nextgen_generators.sh").read_text(encoding="utf-8")
+        assert 'torch>=2.5,<2.10' in inst_sh
+        nb_txt = Path("OptoBind_AI_Colab.ipynb").read_text(encoding="utf-8")
+        assert "solublempnn_v_48_020.pt" in nb_txt
+        cw_txt = Path("optobind_ai/colab_worker.py").read_text(encoding="utf-8")
+        assert "https://api.trycloudflare.com" in cw_txt
+
 
 
 

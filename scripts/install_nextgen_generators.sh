@@ -69,7 +69,7 @@ create_py312_env_and_install() {
         if [ ! -x "$env_dir/bin/python" ]; then
             uv venv "$env_dir" --python 3.12 --seed 2>/dev/null || uv venv "$env_dir" --seed
         fi
-        uv pip install --python "$env_dir/bin/python" "$pkg_spec"
+        uv pip install --python "$env_dir/bin/python" "$pkg_spec" "torch>=2.5,<2.10"
         return 0
     fi
 
@@ -95,7 +95,7 @@ create_py312_env_and_install() {
     fi
 
     "$env_dir/bin/pip" install --upgrade pip
-    "$env_dir/bin/pip" install "$pkg_spec"
+    "$env_dir/bin/pip" install "$pkg_spec" "torch>=2.5,<2.10"
 }
 
 if [ "$INSTALL_BOLTZ2" -eq 1 ]; then
@@ -107,7 +107,7 @@ if [ "$INSTALL_BOLTZ2" -eq 1 ]; then
             conda create -y -n boltz2 python=3.12
         fi
         conda run -n boltz2 pip install --upgrade pip
-        conda run -n boltz2 pip install "boltz[cuda]"
+        conda run -n boltz2 pip install "boltz[cuda]" "torch>=2.5,<2.10"
         B2_BIN="$(conda run -n boltz2 which boltz)"
         echo "  ✓ Boltz-2 installé : $B2_BIN"
     else
@@ -125,7 +125,7 @@ if [ "$INSTALL_BOLTZGEN" -eq 1 ]; then
             conda create -y -n boltzgen python=3.12
         fi
         conda run -n boltzgen pip install --upgrade pip
-        conda run -n boltzgen pip install boltzgen
+        conda run -n boltzgen pip install boltzgen "torch>=2.5,<2.10"
         BG_BIN="$(conda run -n boltzgen which boltzgen)"
         echo "  ✓ BoltzGen installé : $BG_BIN"
     else

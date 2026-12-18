@@ -1250,9 +1250,12 @@ def run_openmm_md_validation(
             if (a_lig is not None and h_lig is not None)
             else ""
         )
+        cand_elapsed = float(holo_res.get("elapsed_sec") or 0.0) + float((apo_res or {}).get("elapsed_sec") or 0.0)
+        if cand_elapsed <= 0.0:
+            cand_elapsed = dt_total / max(1, len(selected))
         logger.info(
             "    ✓ [MD %d/%d | %s | %.1fs] %s | MD_Score=%.1f/100 | Holo(Prot=%s Å, Lig=%s Å, Photo=%s, Clash=%d)%s",
-            idx_c, len(selected), holo_res.get("platform", "CPU"), dt_total / max(1, len(selected)),
+            idx_c, len(selected), holo_res.get("platform", "CPU"), cand_elapsed,
             cand.sequence.name, md_score,
             f"{h_prot:.2f}" if h_prot is not None else "N/A",
             f"{h_lig:.2f}" if h_lig is not None else "N/A",

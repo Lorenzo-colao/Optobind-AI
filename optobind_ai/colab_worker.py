@@ -519,7 +519,10 @@ def _start_cloudflare_tunnel(port: int) -> str | None:
                 cf_tail.pop(0)
             if public_url is None:
                 m = re.search(r"(https://[a-zA-Z0-9-]+\.trycloudflare\.com)", line)
-                if m:
+                if m and m.group(1).lower() not in (
+                    "https://api.trycloudflare.com",
+                    "https://update.trycloudflare.com",
+                ):
                     public_url = m.group(1)
             if "Registered tunnel connection" in line:
                 registered = True

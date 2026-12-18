@@ -405,6 +405,19 @@ def main() -> int:
                 )
                 logger.info("└─ Maturation Boltz-2 terminée en %.1fs.", time.time() - t_mat)
 
+        # ── Vérification Chai-1 sans contraintes sur Top-3 finalistes (absence de biais circulaire) ──
+        if validation_results and int(cfg.get("validation", {}).get("unconstrained_verify_top_k", 3)) > 0:
+            from optobind_ai.modules.validation import run_unconstrained_chai_verification
+            run_unconstrained_chai_verification(
+                validation_results=validation_results,
+                ligand_file=ligand_path,
+                target_pdb=target_path,
+                output_dir=out_dirs["pdbs"],
+                dry_run=args.dry_run,
+                cfg=cfg,
+                logger=logger,
+            )
+
         # ── Garde-fou final anti-illusion (Métal + Boltz-2 LigΔ/MetΔ/P(bind) + Couplage 3D) ──
         if validation_results and not args.dry_run:
             from optobind_ai.modules.validation import apply_post_validation_biosensor_gate

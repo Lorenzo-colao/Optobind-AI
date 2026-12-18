@@ -212,7 +212,7 @@ class ValidationResult:
     def validate(
         self,
         rmsd_thresh: float = 2.0,
-        plddt_thresh: float = 90.0,
+        plddt_thresh: float = 85.0,
         *,
         rmsd_threshold: float | None = None,
         motif_rmsd_threshold: float | None = 1.5,
@@ -226,7 +226,7 @@ class ValidationResult:
         max_clashes: int | None = 1,
         max_sap_score: float | None = 0.70,
     ) -> bool:
-        """Applique les critères de succès et met à jour ``passed``."""
+        """Applique les critères de succès, enregistre ``fail_reasons`` et met à jour ``passed``."""
         r_thresh = rmsd_threshold if rmsd_threshold is not None else rmsd_thresh
         m_thresh = motif_rmsd_threshold
         p_thresh = plddt_threshold if plddt_threshold is not None else plddt_thresh
@@ -239,21 +239,47 @@ class ValidationResult:
         liab_ok  = (self.n_liabilities <= max_liabilities) if max_liabilities is not None else True
         clash_ok = (self.n_clashes <= max_clashes) if max_clashes is not None else True
         sap_ok   = (self.sap_max <= max_sap_score) if (max_sap_score is not None and self.sap_max > 0.0) else True
-        self.passed = (
-            self.rmsd             < r_thresh   and
-            self.plddt_mean       > p_thresh   and
-            motif_ok                           and
-            cys_ok                             and
-            hydro_ok                           and
-            coil_ok                            and
-            rama_ok                            and
-            hb_ok                              and
-            liab_ok                            and
-            clash_ok                           and
-            sap_ok
-        )
+
+        reasons: list[str] = []
+        if not (self.plddt_mean >= p_thresh):
+            reasons.append(f"pLDDT={self.plddt_mean:.1f}<{p_thresh:.1f}")
+        if not (self.rmsd < r_thresh):
+            rmsd_s = f"{self.rmsd:.2f}" if self.rmsd != float("inf") else "inf"
+            reasons.append(f"RMSD={rmsd_s}>={r_thresh:.1f}")
+        if not motif_ok and m_thresh is not None:
+            reasons.append(f"mRMSD={self.motif_rmsd:.2f}>={m_thresh:.1f}")
+        if not cys_ok and max_unpaired_cys is not None:
+            reasons.append(f"Cys={self.n_unpaired_cys}>{max_unpaired_cys}")
+        if not hydro_ok and max_hydrophobic_sasa_pct is not None:
+            reasons.append(f"%Hyd={self.hydrophobic_sasa_pct:.1f}>{max_hydrophobic_sasa_pct:.0f}")
+        if not coil_ok and max_coil_pct is not None:
+            reasons.append(f"%Coil={self.coil_pct:.1f}>{max_coil_pct:.0f}")
+        if not rama_ok and max_ramachandran_outliers_pct is not None:
+            reasons.append(f"Rama={self.ramachandran_outliers_pct:.1f}>{max_ramachandran_outliers_pct:.1f}")
+        if not hb_ok and min_hbond_density is not None:
+            reasons.append(f"HBD={self.hbond_density:.2f}<{min_hbond_density:.2f}")
+        if not liab_ok and max_liabilities is not None:
+            reasons.append(f"Liab={self.n_liabilities}>{max_liabilities}")
+        if not clash_ok and max_clashes is not None:
+            reasons.append(f"Clash={self.n_clashes}>{max_clashes}")
+        if not sap_ok and max_sap_score is not None:
+            reasons.append(f"SAP={self.sap_max:.2f}>{max_sap_score:.2f}")
+
+        self.metadata["fail_reasons"] = "; ".join(reasons) if reasons else "OK"
+        self.passed = len(reasons) == 0
         self.compute_composite_score()
         return self.passed
+
+    def get_all_fail_reasons(self) -> str:
+        """Retourne toutes les raisons exactes de FAIL (seuils validate + Gate Anti-Illusion)."""
+        parts: list[str] = []
+        base_r = str(self.metadata.get("fail_reasons", "") or "").strip()
+        if base_r and base_r != "OK":
+            parts.append(base_r)
+        gate_r = str(self.metadata.get("biosensor_gate_reasons", "") or "").strip()
+        if gate_r and gate_r != "OK":
+            parts.append(gate_r)
+        return "; ".join(parts) if parts else ("OK" if self.passed else "FAIL")
 
 
 def get_root_scaffold_id(obj: Any) -> int:

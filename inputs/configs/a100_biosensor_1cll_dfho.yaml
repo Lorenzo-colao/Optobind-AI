@@ -72,13 +72,13 @@ pre_filter:
   min_net_charge    : 0.8
   avoid_neutral_pi  : true
   max_mpnn_score    : 1.40
-  top_k_per_scaffold: 1
+  top_k_per_scaffold: 2
   filter_native     : true
 
 validation:
   rmsd_threshold                : 2.0
   motif_rmsd_threshold          : 1.5
-  plddt_threshold               : 90.0
+  plddt_threshold               : 85.0
   clash_vdw_cutoff              : 0.6
   max_clashes                   : 1
   max_unpaired_cys              : 0
@@ -93,6 +93,7 @@ validation:
   min_allosteric_switch_for_pass: 20.0
   require_boltz2_for_pass       : true
   require_allostery_for_pass    : true
+  unconstrained_verify_top_k    : 3
 
 refinement:
   enabled                        : true
@@ -118,7 +119,7 @@ refinement:
   photophysics_pocket_bias       : true
   boltz2_maturation              : true
   maturation_top_k               : 2
-  maturation_sampling_temp       : 0.14
+  maturation_sampling_temp       : 0.25
   maturation_num_seq_per_parent  : 20
   maturation_batch_per_parent    : 12
   maturation_promote_top_k       : 3
@@ -134,6 +135,7 @@ allostery:
   check_apo        : true
   check_competitor : true
   competitor       : "auto"
+  num_diffn_timesteps: 200
 
 boltz2:
   enabled          : true

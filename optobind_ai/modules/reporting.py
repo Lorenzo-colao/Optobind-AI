@@ -323,10 +323,12 @@ def print_summary(
     from optobind_ai.utils.config import DEFAULT_CONFIG
     val_cfg = {**DEFAULT_CONFIG["validation"], **((cfg or {}).get("validation") or {})}
     _print(
-        f"  Seuils appliques    : pLDDT > {plddt_threshold}  |  RMSD < {rmsd_threshold} A  |  "
-        f"mRMSD < {val_cfg['motif_rmsd_threshold']} A  |  Cys <= {val_cfg['max_unpaired_cys']}  |  "
+        f"  Seuils appliques    : pLDDT >= {plddt_threshold}  |  RMSD(Ca) < {rmsd_threshold} A  |  "
+        f"mRMSD < {val_cfg['motif_rmsd_threshold']} A  |  Clash <= {val_cfg.get('max_clashes', 1)}  |  "
+        f"SAP <= {val_cfg.get('max_sap_score', 0.70)}  |  Cys <= {val_cfg['max_unpaired_cys']}  |  "
         f"%Hydro <= {val_cfg['max_hydrophobic_sasa_pct']}%  |  %Coil <= {val_cfg['max_coil_pct']}%  |  "
-        f"Rama <= {val_cfg['max_ramachandran_outliers_pct']}%  |  Liab <= {val_cfg['max_liabilities']}"
+        f"Rama <= {val_cfg['max_ramachandran_outliers_pct']}%  |  Liab <= {val_cfg['max_liabilities']}  |  "
+        f"HBD >= {val_cfg.get('min_hbond_density', 0.15)}"
     )
     _print(f"{sep}")
 
@@ -335,7 +337,7 @@ def print_summary(
         sorted_results = sorted(validation_results, key=candidate_ranking_key, reverse=True)
         header = (
             f"  {'Variant':<26} {'pLDDT':>5} {'pTM':>5} {'ipTM':>5} {'PAE':>4} {'dSASA':>5} "
-            f"{'%Hyd':>5} {'HB':>2} {'HBD':>4} {'SB':>2} {'pI':>5} {'GRAVY':>5} {'Solub':>5} {'SS(H/E/C)':>9} {'Rama':>5} {'Liab':>4} {'Cys':>4} {'RMSD':>5} {'mRMSD':>5} {'Clash':>5} {'Status':>7}"
+            f"{'%Hyd':>5} {'HB':>2} {'HBD':>4} {'SB':>2} {'pI':>5} {'GRAVY':>5} {'Solub':>5} {'SS(H/E/C)':>9} {'Rama':>5} {'Liab':>6} {'Cys':>5} {'RMSD(Ca)':>8} {'mRMSD':>5} {'Clash':>5} {'Status':>7}  {'Fail_Reasons'}"
         )
         _print(header)
         _print(f"  {sep[2:]}")
@@ -343,19 +345,21 @@ def print_summary(
             color  = GREEN if v.passed else RED
             status = "PASS OK" if v.passed else "FAIL  X"
             sol_str = f"{v.solubility_score:.2f}" if v.solubility_score is not None else "-"
-            cys_str = "0" if v.n_unpaired_cys == 0 else f"{v.n_unpaired_cys}(C{v.unpaired_details.split('(')[0][1:]})"[:4]
+            cys_str = "0" if v.n_unpaired_cys == 0 else f"{v.n_unpaired_cys}({v.unpaired_details.split('(')[0]})"[:5]
             m_rmsd_str = f"{v.motif_rmsd:.2f}" if v.motif_rmsd != float("inf") else "inf"
             ss_str = f"{int(v.helix_pct):>2}/{int(v.beta_pct):>2}/{int(v.coil_pct):>2}%"
             rama_str = f"{v.ramachandran_outliers_pct:>4.1f}%"
-            liab_str = "0" if v.n_liabilities == 0 else f"{v.n_liabilities}({v.liabilities_details.split('(')[0]})"[:4]
+            liab_tok = v.liabilities_details.split("(")[0].strip() if v.liabilities_details else ""
+            liab_str = "0" if v.n_liabilities == 0 else (f"{v.n_liabilities}({liab_tok})" if liab_tok else str(v.n_liabilities))
             hbd_str = f"{v.hbond_density:.2f}" if v.hbond_density > 0 else "0.00"
+            reason_str = "-" if v.passed else v.get_all_fail_reasons()
             _print(
                 f"  {v.sequence.name:<26} {v.plddt_mean:>5.1f} "
                 f"{v.ptm:>5.2f} {v.iptm:>5.2f} {v.pae_inter:>4.1f} {v.delta_sasa:>5.0f} "
                 f"{v.hydrophobic_sasa_pct:>4.1f}% {v.n_interface_hbonds:>2d} {hbd_str:>4} {v.n_interface_salt_bridges:>2d} "
-                f"{v.sequence.pi:>5.2f} {v.sequence.gravy:>5.2f} {sol_str:>5} {ss_str:>9} {rama_str:>5} {liab_str:>4} {cys_str:>4} "
-                f"{v.rmsd:>5.2f} {m_rmsd_str:>5} {v.n_clashes:>5d} "
-                f"{color}{status:>7}{RESET}"
+                f"{v.sequence.pi:>5.2f} {v.sequence.gravy:>5.2f} {sol_str:>5} {ss_str:>9} {rama_str:>5} {liab_str:>6} {cys_str:>5} "
+                f"{v.rmsd:>8.2f} {m_rmsd_str:>5} {v.n_clashes:>5d} "
+                f"{color}{status:>7}{RESET}  {reason_str}"
             )
     else:
         _print(f"  {YELLOW}Aucune validation effectuee (--skip-validation){RESET}")
