@@ -3222,10 +3222,14 @@ for t in task_list:
         best_idx = _select_best_chai_model_idx(t_dir)
         cif_f = _find_prediction_file(t_dir, [f"pred.model_idx_{best_idx}.cif", "*.cif"])
         pred_pdb = t_dir / "pred.pdb"
-        if cif_f and cif_f.is_file():
+        if cif_f and cif_f.is_file() and not pred_pdb.is_file():
             try:
-                _cif_to_pdb(cif_f, pred_pdb)
-            except Exception:
+                import gemmi
+                doc = gemmi.cif.read_file(str(cif_f))
+                st = gemmi.make_structure_from_block(doc.sole_block())
+                st.write_minimal_pdb(str(pred_pdb))
+            except Exception as exc:
+                logger.debug("  [UNCONSTRAINED] Conversion CIF→PDB échouée (%s) : %s", cif_f.name, exc)
                 continue
         if not pred_pdb.is_file():
             continue

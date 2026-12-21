@@ -151,6 +151,7 @@ refinement:
   negative_design_beta_offtarget: 0.30 # Poids de contre-sélection Compétiteur (ex. Mg2+)
   photophysics_pocket_bias: true      # Biais géométrique universel (étau aromatique π-π + pont H phénolate)
   boltz2_maturation   : true       # Module 3quater : maturation locale poche (coquille ≤5.5 Å → Boltz-2 batch → Chai-1+Apo)
+  maturation_cycles   : 1          # Nombre de cycles de maturation Boltz-2 (2 recommandé sur A100 si 0 élite après cycle 1)
   maturation_top_k    : 2          # Nombre de champions consensus maturés
   maturation_sampling_temp: 0.25   # Température LigandMPNN pour la coquille fluo (évite doublons sur 4–12 AA)
   maturation_num_seq_per_parent: 16 # Mutants locaux générés par parent

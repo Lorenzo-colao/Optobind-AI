@@ -3138,6 +3138,30 @@ class TestPdbBuilderAndOptimizations:
         res_cache = _resolve_safe_boltz2_cache({"cache_dir": str(b2_cache)}, logger)
         assert res_cache == str(b2_cache) and (b2_cache / "mols" / "ALA.pkl").is_file()
 
+        # (e) Multi-cycle maturation_cycles=2 (indices 301 puis 321 sans collision) + plafond BoltzGen relevé à 96
+        v_mat_p = _mk(
+            30, plddt_mean=91.0, boltz2_chai_rmsd=0.4, boltz2_ligand_shift_a=1.2,
+            boltz2_bind_prob=0.35, boltz2_consensus_score=65.0, passed=False,
+        )
+        cfg_mc2 = {
+            **DEFAULT_CONFIG,
+            "refinement": {
+                **DEFAULT_CONFIG["refinement"],
+                "enabled": True, "boltz2_maturation": True, "maturation_cycles": 2,
+                "maturation_top_k": 1, "maturation_num_seq_per_parent": 4,
+                "maturation_batch_per_parent": 2, "maturation_promote_top_k": 1,
+                "always_run_maturation": True,
+            },
+        }
+        sc_mc, _, val_mc = run_boltz2_pocket_maturation(
+            [v_mat_p], [v_mat_p.sequence.scaffold], [v_mat_p.sequence], tgt_zn,
+            Path("inputs/ligands/DFHBI-1T.sdf"), tmp_path / "mc2_pdb", tmp_path / "mc2_fa",
+            "30-30", "mc2", True, cfg_mc2, logger,
+        )
+        mat_indices = [s.index for s in sc_mc if s.metadata.get("refinement_mode") == "boltz2_maturation"]
+        assert mat_indices == [301, 321] and len(val_mc) == 3
+        assert "boltzgen_max_designs" in Path("optobind_ai/modules/generators.py").read_text(encoding="utf-8")
+
 
 
 

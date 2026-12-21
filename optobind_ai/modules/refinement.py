@@ -1605,6 +1605,54 @@ def run_boltz2_pocket_maturation(
     logger             : logging.Logger,
 ) -> tuple[list[Scaffold], list[DesignedSequence], list[ValidationResult]]:
     """
+    **Module 3quater — Maturation d'affinité & photophysique guidée par Boltz-2**
+    (supporte ``maturation_cycles >= 1`` avec arrêt précoce dès que ``target_min_pass``
+    champions élites sont atteints).
+    """
+    ref_cfg = cfg.get("refinement", {}) or {}
+    n_cycles = max(1, int(ref_cfg.get("maturation_cycles", 1)))
+    cur_scaf, cur_seq, cur_val = scaffolds, sequences, validation_results
+    for cyc in range(1, n_cycles + 1):
+        prev_n = len(cur_val)
+        cur_scaf, cur_seq, cur_val = _run_boltz2_pocket_maturation_round(
+            validation_results=cur_val,
+            scaffolds=cur_scaf,
+            sequences=cur_seq,
+            target_pdb=target_pdb,
+            ligand_file=ligand_file,
+            pdbs_dir=pdbs_dir,
+            fasta_dir=fasta_dir,
+            resolved_contigs=resolved_contigs,
+            run_id=run_id,
+            dry_run=dry_run,
+            cfg=cfg,
+            logger=logger,
+            cycle_num=cyc,
+            total_cycles=n_cycles,
+        )
+        if len(cur_val) <= prev_n:
+            break  # Déjà assez d'élites validés ou aucun parent éligible → arrêt précoce
+    return cur_scaf, cur_seq, cur_val
+
+
+def _run_boltz2_pocket_maturation_round(
+    validation_results : list[ValidationResult],
+    scaffolds          : list[Scaffold],
+    sequences          : list[DesignedSequence],
+    target_pdb         : Path,
+    ligand_file        : Path,
+    pdbs_dir           : Path,
+    fasta_dir          : Path,
+    resolved_contigs   : str,
+    run_id             : str,
+    dry_run            : bool,
+    cfg                : dict[str, Any],
+    logger             : logging.Logger,
+    *,
+    cycle_num          : int = 1,
+    total_cycles       : int = 1,
+) -> tuple[list[Scaffold], list[DesignedSequence], list[ValidationResult]]:
+    """
     **Module 3quater — Maturation d'affinité & photophysique guidée par Boltz-2** :
 
     Exécuté juste après **Module 3ter (Boltz-2)** et avant le **Gate Anti-Illusion**
@@ -1696,7 +1744,8 @@ def run_boltz2_pocket_maturation(
         return scaffolds, sequences, validation_results
 
     top_k = max(1, int(ref_cfg.get("maturation_top_k", 2)))
-    mat_temp = float(ref_cfg.get("maturation_sampling_temp", 0.25))
+    base_mat_temp = float(ref_cfg.get("maturation_sampling_temp", 0.25))
+    mat_temp = round(max(0.15, base_mat_temp - 0.05 * (cycle_num - 1)), 2)
     mat_num_seq = max(4, int(ref_cfg.get("maturation_num_seq_per_parent", 12)))
     mat_batch_per_parent = max(2, int(ref_cfg.get("maturation_batch_per_parent", 6)))
     mat_promote_top_k = max(1, int(ref_cfg.get("maturation_promote_top_k", 2)))
@@ -1760,9 +1809,10 @@ def run_boltz2_pocket_maturation(
     pdbs_dir.mkdir(parents=True, exist_ok=True)
     fasta_dir.mkdir(parents=True, exist_ok=True)
 
+    cyc_tag = f" Cycle {cycle_num}/{total_cycles}" if total_cycles > 1 else ""
     logger.info(
-        "  ▸ [BOLTZ-2 MATURATION] Évolution dirigée locale de poche sur Top-%d champion(s) consensus (T=%.2f, %d générés/parent → Top-%d → Boltz-2 batch) :",
-        len(parents), mat_temp, mat_num_seq, mat_batch_per_parent,
+        "  ▸ [BOLTZ-2 MATURATION%s] Évolution dirigée locale de poche sur Top-%d champion(s) consensus (T=%.2f, %d générés/parent → Top-%d → Boltz-2 batch) :",
+        cyc_tag, len(parents), mat_temp, mat_num_seq, mat_batch_per_parent,
     )
 
     omit_aa_mat = str(cfg.get("proteinmpnn", {}).get("omit_aa", "C"))
@@ -1790,7 +1840,7 @@ def run_boltz2_pocket_maturation(
     mat_scaffolds: list[Scaffold] = []
     parent_by_scaf_idx: dict[int, ValidationResult] = {}
     for rank_i, parent in enumerate(parents, 1):
-        mat_idx = 300 + rank_i
+        mat_idx = 300 + 20 * (cycle_num - 1) + rank_i
         mat_pdb = pdbs_dir / f"{run_id}_scaffold_{mat_idx:03d}.pdb"
         b2_pdb = pdbs_dir / parent.sequence.name / "boltz2_pred.pdb"
         use_b2_geom = (
@@ -1893,7 +1943,7 @@ def run_boltz2_pocket_maturation(
         "contigs": resolved_contigs,
         "target_pdb": target_pdb,
         "ligand_file": ligand_file,
-        "seed": int(cfg.get("proteinmpnn", {}).get("seed", 42)) + 300,
+        "seed": int(cfg.get("proteinmpnn", {}).get("seed", 42)) + 300 + 50 * (cycle_num - 1),
         "use_side_chain_context": True,
     }
     mat_seqs = run_proteinmpnn(

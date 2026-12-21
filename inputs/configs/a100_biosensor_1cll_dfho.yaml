@@ -118,6 +118,7 @@ refinement:
   negative_design_beta_offtarget : 0.30
   photophysics_pocket_bias       : true
   boltz2_maturation              : true
+  maturation_cycles              : 2
   maturation_top_k               : 2
   maturation_sampling_temp       : 0.25
   maturation_num_seq_per_parent  : 20

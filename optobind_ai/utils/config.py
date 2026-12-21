@@ -130,6 +130,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "negative_design_beta_offtarget": 0.30,# Poids de contre-sélection sur le compétiteur (ex. Mg2+)
         "photophysics_pocket_bias": True,      # Biais géométrique universel (étau π-π + pont H phénolate)
         "boltz2_maturation"    : True,   # Module 3quater : évolution dirigée locale poche (Top-2 consensus -> Boltz-2 batch)
+        "maturation_cycles"    : 1,      # Cycles de maturation Boltz-2 (2 sur A100 si 0 élite après cycle 1)
         "maturation_top_k"     : 2,      # Champions consensus matures par run
         "maturation_sampling_temp": 0.25,# Température LigandMPNN pour la coquille fluo (évite doublons sur 4–12 AA)
         "maturation_num_seq_per_parent": 12, # Mutants générés par parent

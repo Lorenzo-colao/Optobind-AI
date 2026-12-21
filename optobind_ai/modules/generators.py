@@ -1587,7 +1587,8 @@ def run_boltzgen(
         )
     )
     if has_organic_lig and oversample_factor > 1.0 and n_variants >= 2:
-        num_designs = min(36, max(n_variants, int(round(n_variants * oversample_factor))))
+        max_bg_designs = max(n_variants, int(cfg.get("boltzgen_max_designs", 96)))
+        num_designs = min(max_bg_designs, max(n_variants, int(round(n_variants * oversample_factor))))
         logger.info(
             "  🎯 [BOLTZGEN POCKET FILTER] Sur-échantillonnage adaptatif : %d designs diffusés → sélection CPU Top-%d cavités enfouies sans clash",
             num_designs, n_variants,
