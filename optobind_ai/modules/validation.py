@@ -714,7 +714,13 @@ def select_chai_funnel_survivors(
         plddt_ok = 1 if float(v.plddt_mean or 0.0) >= min_plddt else 0
         return (viable, plddt_ok, float(v.composite_score or 0.0), float(v.plddt_mean or 0.0))
 
-    ranked = sorted(express_results, key=_rank_key, reverse=True)
+    # Filtrer les squelettes effondrés (pLDDT < express_min_plddt) avant promotion HQ,
+    # avec repli sûr uniquement si 0 candidat n'atteint ce plancher.
+    solid_pool = [v for v in express_results if float(v.plddt_mean or 0.0) >= min_plddt]
+    pool = solid_pool if solid_pool else list(express_results)
+    k = max(1, min(int(top_k), len(pool)))
+
+    ranked = sorted(pool, key=_rank_key, reverse=True)
     chosen: list[ValidationResult] = []
     seen_scaf: set[int] = set()
     # Passe 1 : 1 champion par squelette (diversité 3D maximale)
@@ -3137,12 +3143,15 @@ def run_unconstrained_chai_verification(
             )
         return validation_results
 
+    import json as _json
+
     af_cfg = cfg.get("alphafold", {}) or {}
     recycles = int(af_cfg.get("num_trunk_recycles", 1))
     samples = int(af_cfg.get("num_diffn_samples", 3))
     diffn_steps = max(50, int(af_cfg.get("num_diffn_timesteps", 200)))
     use_esm = bool(af_cfg.get("use_esm_embeddings", True))
 
+    ligand_smiles = _sdf_to_smiles(ligand_file, logger) if (ligand_file and Path(ligand_file).is_file()) else ""
     fasta_dir = output_dir.parent / "fasta"
     fasta_dir.mkdir(parents=True, exist_ok=True)
     tasks: list[dict[str, str]] = []
@@ -3151,7 +3160,12 @@ def run_unconstrained_chai_verification(
     for cand in finalists:
         t_key = f"{cand.sequence.name}__unconstrained"
         fa_p = fasta_dir / f"{t_key}.fasta"
-        _build_chai_fasta(cand.sequence.sequence, ligand_file, target_pdb, fa_p, logger)
+        _write_chai_fasta(
+            fasta_path=fa_p,
+            protein_seq=cand.sequence.sequence,
+            ligand_smiles=ligand_smiles,
+            target_pdb=target_pdb,
+        )
         out_p = output_dir / t_key
         tasks.append({"name": t_key, "fasta": fa_p.as_posix(), "out": out_p.as_posix()})
         task_map[t_key] = cand
@@ -3160,7 +3174,7 @@ def run_unconstrained_chai_verification(
     prelude = _chai_vram_cache_prelude(max_len)
     base_env = _resolve_chai_env()
     sf = fasta_dir / "unconstrained_tasks.json"
-    sf.write_text(json.dumps(tasks), encoding="utf-8")
+    sf.write_text(_json.dumps(tasks), encoding="utf-8")
 
     py_code = f"""
 try:
@@ -3194,7 +3208,9 @@ for t in task_list:
         print(f"UNC_FAIL:{{t['name']}}:{{exc}}", file=sys.stderr, flush=True)
 """
     try:
-        subprocess.run([sys.executable, "-u", "-c", py_code], env=base_env, check=False, capture_output=True, text=True)
+        proc_res = subprocess.run([sys.executable, "-u", "-c", py_code], env=base_env, check=False, capture_output=True, text=True)
+        if proc_res.returncode != 0 and proc_res.stderr:
+            logger.warning("  ⚠️ [UNCONSTRAINED] Code retour %d : %s", proc_res.returncode, proc_res.stderr.strip()[-200:])
     except Exception as exc:
         logger.warning("  ⚠️ [UNCONSTRAINED] Vérification libre interrompue : %s", exc)
         return validation_results
@@ -3213,13 +3229,14 @@ for t in task_list:
                 continue
         if not pred_pdb.is_file():
             continue
-        u_plddt = float(_parse_plddt_from_pdb(pred_pdb) or 0.0)
-        met_info = analyze_metal_coordination(pred_pdb)
-        u_metal = int(met_info.get("n_coord", 0))
+        u_plddt_vals = _parse_plddt_from_pdb(pred_pdb, logger)
+        u_plddt = (sum(u_plddt_vals) / len(u_plddt_vals)) if u_plddt_vals else 0.0
+        met_info = analyze_metal_coordination(pred_pdb, logger=logger)
+        u_metal = int(met_info.get("coordination_number", 0))
         u_mrmsd = float("inf")
         if cand.pdb_path and Path(cand.pdb_path).is_file():
             try:
-                u_mrmsd = float(_compute_ca_rmsd(Path(cand.pdb_path), pred_pdb))
+                u_mrmsd = float(_compute_rmsd(reference_pdb=Path(cand.pdb_path), predicted_pdb=pred_pdb, logger=logger))
             except Exception:
                 u_mrmsd = float("inf")
         cand.metadata["unconstrained_plddt"] = round(u_plddt, 1)

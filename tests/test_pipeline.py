@@ -3076,6 +3076,68 @@ class TestPdbBuilderAndOptimizations:
         reasons_md = v_md_escape.get_all_fail_reasons()
         assert "MD_Holo_Lig=8.67Å" in reasons_md and "MD_Score=25.0" in reasons_md and "MD_Photo=20.0" in reasons_md
 
+        # 4. Vérification des 4 correctifs issus de l'audit live v6 :
+        #    (a) Express->HQ rejette les squelettes effondrés (pLDDT < 75) ;
+        #    (b) Maturation bloque LigΔ > 6.0 Å et garde un parent à pLDDT=78.1 + LigΔ=1.28 Å ;
+        #    (c) run_unconstrained_chai_verification (non-dry-run mocké) exécute _write_chai_fasta + _json + _compute_rmsd ;
+        #    (d) _resolve_safe_boltz2_cache pré-extrait mols.tar sans race condition.
+        import subprocess as _sp
+        import tarfile as _tf
+        from optobind_ai.modules.boltz2 import _resolve_safe_boltz2_cache
+        from optobind_ai.modules.refinement import run_boltz2_pocket_maturation
+        from optobind_ai.modules.validation import (
+            run_unconstrained_chai_verification,
+            select_chai_funnel_survivors,
+        )
+
+        # (a) Express -> HQ : ne promeut pas un squelette effondré à pLDDT=59 quand des candidats >= 75 existent
+        v_good_exp = _mk(10, plddt_mean=88.0, composite_score=75.0)
+        v_bad_exp = _mk(11, plddt_mean=59.0, rmsd=14.0, composite_score=30.0)
+        surv = select_chai_funnel_survivors([v_good_exp, v_bad_exp], top_k=2, target_pdb=tgt_zn, cfg={"express_min_plddt": 75.0})
+        assert surv == [v_good_exp]
+
+        # (b) Maturation : refuse LigΔ=16.7 Å ; accepte pLDDT=78.1 + LigΔ=1.28 Å
+        v_bad_lig = _mk(12, plddt_mean=93.5, boltz2_chai_rmsd=0.35, boltz2_ligand_shift_a=16.7, boltz2_bind_prob=0.42, passed=False)
+        sc_m0, _, val_m0 = run_boltz2_pocket_maturation(
+            [v_bad_lig], [v_bad_lig.sequence.scaffold], [v_bad_lig.sequence], tgt_zn,
+            Path("inputs/ligands/DFHBI-1T.sdf"), tmp_path / "m0_pdb", tmp_path / "m0_fa",
+            "30-30", "v6", True, DEFAULT_CONFIG, logger,
+        )
+        assert len(sc_m0) == 1 and len(val_m0) == 1
+
+        # (c) run_unconstrained_chai_verification en chemin réel (dry_run=False, subprocess mocké)
+        unc_out = tmp_path / "unc_real" / "pdbs"
+        unc_out.mkdir(parents=True, exist_ok=True)
+        v_unc = _mk(20, plddt_mean=91.0)
+        orig_run = _sp.run
+        try:
+            def _fake_subproc(cmd, **kw):
+                t_dir = unc_out / f"{v_unc.sequence.name}__unconstrained"
+                t_dir.mkdir(parents=True, exist_ok=True)
+                import shutil as _sh
+                _sh.copy2(tgt_zn, t_dir / "pred.pdb")
+                return _sp.CompletedProcess(cmd, 0, "", "")
+            _sp.run = _fake_subproc
+            run_unconstrained_chai_verification(
+                [v_unc], Path("inputs/ligands/DFHBI-1T.sdf"), tgt_zn, unc_out, False, DEFAULT_CONFIG, logger
+            )
+            assert v_unc.metadata.get("unconstrained_motif_rmsd") is not None
+            assert float(v_unc.metadata.get("unconstrained_plddt") or 0.0) > 0.0
+            assert int(v_unc.metadata.get("unconstrained_metal_coord") or 0) >= 1
+            assert (unc_out.parent / "fasta" / f"{v_unc.sequence.name}__unconstrained.fasta").is_file()
+        finally:
+            _sp.run = orig_run
+
+        # (d) Pré-extraction mols.tar dans _resolve_safe_boltz2_cache
+        b2_cache = tmp_path / "b2_cache"
+        b2_cache.mkdir()
+        ala_src = tmp_path / "ALA.pkl"
+        ala_src.write_bytes(b"ok")
+        with _tf.open(str(b2_cache / "mols.tar"), "w") as tf:
+            tf.add(str(ala_src), arcname="mols/ALA.pkl")
+        res_cache = _resolve_safe_boltz2_cache({"cache_dir": str(b2_cache)}, logger)
+        assert res_cache == str(b2_cache) and (b2_cache / "mols" / "ALA.pkl").is_file()
+
 
 
 

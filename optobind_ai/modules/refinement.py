@@ -1700,36 +1700,34 @@ def run_boltz2_pocket_maturation(
     mat_num_seq = max(4, int(ref_cfg.get("maturation_num_seq_per_parent", 12)))
     mat_batch_per_parent = max(2, int(ref_cfg.get("maturation_batch_per_parent", 6)))
     mat_promote_top_k = max(1, int(ref_cfg.get("maturation_promote_top_k", 2)))
-    mat_min_plddt = float(ref_cfg.get("maturation_min_parent_plddt", 80.0))
+    mat_min_plddt = float(ref_cfg.get("maturation_min_parent_plddt", 75.0))
     mat_max_chai_b2_rmsd = float(ref_cfg.get("maturation_max_chai_b2_rmsd", 2.5))
-    mat_max_lig_shift_a = float(ref_cfg.get("maturation_max_lig_shift_a", 4.0))
+    mat_max_lig_shift_a = float(ref_cfg.get("maturation_max_lig_shift_a", 6.0))
 
-    # Porte dure de consensus structural avant Maturation : ne jamais maturer un parent
-    # dont le repliement global diverge entre Chai-1 et Boltz-2 (ex. RMSD(Chai↔B2) > 2.5 Å).
-    fold_consensus_ok = [
+    # Porte dure de consensus structural + poche avant Maturation : ne jamais maturer un parent
+    # dont le repliement diverge (RMSD(Chai↔B2) > 2.5 Å) OU dont la poche ligand est totalement
+    # désaccordée (LigΔ > 6.0 Å, ex. 16–29 Å où Chai-1 et Boltz-2 ne placent pas le fluo au même site).
+    pose_consensus_ok = [
         v for v in b2_tested
         if (v.boltz2_chai_rmsd is None or float(v.boltz2_chai_rmsd) <= mat_max_chai_b2_rmsd)
+        and (v.boltz2_ligand_shift_a is None or float(v.boltz2_ligand_shift_a) <= mat_max_lig_shift_a)
     ]
-    if not fold_consensus_ok:
+    if not pose_consensus_ok:
         logger.warning(
-            "  ⚠️ [BOLTZ-2 MATURATION] Aucun parent ne passe la porte de consensus structural "
-            "(RMSD(Chai↔B2) <= %.1f Å) — maturation ignorée.",
+            "  ⚠️ [BOLTZ-2 MATURATION] Aucun parent ne passe la porte de consensus poche/fold "
+            "(RMSD(Chai↔B2) <= %.1f Å et LigΔ <= %.1f Å) — maturation ignorée.",
             mat_max_chai_b2_rmsd,
+            mat_max_lig_shift_a,
         )
         return scaffolds, sequences, validation_results
 
     eligible = [
-        v for v in fold_consensus_ok
+        v for v in pose_consensus_ok
         if float(v.plddt_mean or 0.0) >= mat_min_plddt
         and (not has_metal_target or int(v.n_metal_coord or 0) >= min_metal_bonds)
-        and (v.boltz2_ligand_shift_a is None or float(v.boltz2_ligand_shift_a) <= mat_max_lig_shift_a)
     ]
     if not eligible:
-        eligible = [
-            v for v in fold_consensus_ok
-            if float(v.plddt_mean or 0.0) >= mat_min_plddt
-            and (not has_metal_target or int(v.n_metal_coord or 0) >= min_metal_bonds)
-        ] or list(fold_consensus_ok)
+        eligible = list(pose_consensus_ok)
 
     def _mat_parent_rank(v: ValidationResult) -> tuple[int, int, int, float, float]:
         # Priorité absolue : biosenseur couplé (<= 10,5 Å) + pose consensus serrée (LigΔ <= 2,5 Å)

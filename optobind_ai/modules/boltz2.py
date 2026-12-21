@@ -527,6 +527,21 @@ def _resolve_safe_boltz2_cache(b2_cfg: dict[str, Any], logger: logging.Logger) -
         if copied:
             logger.info("  ▸ [BOLTZ-2 CACHE] %d checkpoint(s) restauré(s) Drive → SSD POSIX (%s)", copied, ssd_dir)
 
+    # Pré-extraire mols.tar UNE seule fois avant de spawner plusieurs workers Boltz-2 parallèles :
+    # évite la race condition `ValueError: CCD component ALA not found!` lorsque W1/W2/W3
+    # décompressent simultanément le dictionnaire CCD dans le même dossier.
+    mols_tar = ssd_dir / "mols.tar"
+    ala_pkl = ssd_dir / "mols" / "ALA.pkl"
+    if mols_tar.is_file() and not ala_pkl.is_file():
+        try:
+            import tarfile
+            with tarfile.open(str(mols_tar), "r:*") as tf:
+                tf.extractall(path=str(ssd_dir))
+            if ala_pkl.is_file():
+                logger.info("  ▸ [BOLTZ-2 CACHE] Dictionnaire CCD pré-extrait (%s/mols) — 0 race condition multi-workers", ssd_dir)
+        except Exception as exc:
+            logger.debug("  [BOLTZ-2 CACHE] Pré-extraction mols.tar ignorée : %s", exc)
+
     return str(ssd_dir)
 
 
