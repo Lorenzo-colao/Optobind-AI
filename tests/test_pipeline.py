@@ -2917,6 +2917,11 @@ class TestPdbBuilderAndOptimizations:
         assert "solublempnn_v_48_020.pt" in nb_txt
         cw_txt = Path("optobind_ai/colab_worker.py").read_text(encoding="utf-8")
         assert "https://api.trycloudflare.com" in cw_txt
+        assert "chai-lab==0.6.1" in nb_txt
+        import inspect
+        from optobind_ai.modules.sequencing import score_ligandmpnn_logprobs_batch
+        assert inspect.signature(score_ligandmpnn_logprobs_batch).parameters["number_of_batches"].default == 10
+        assert "--inverse_fold_avoid" in Path("optobind_ai/modules/generators.py").read_text(encoding="utf-8")
 
     def test_scientific_liability_detector_1d_and_3d_aware(self):
         """

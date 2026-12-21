@@ -1658,6 +1658,14 @@ def run_boltzgen(
         joined = "\n".join(lines[-30:]).lower()
         return "unrecognized arguments" in joined and "diffusion_batch_size" in joined
 
+    avoid_aa = str(
+        cfg.get(
+            "inverse_fold_avoid",
+            (cfg.get("proteinmpnn") or {}).get("omit_aa", "C"),
+        )
+        or ""
+    ).strip().upper()
+
     def _build_cmd(out_p: Path, count: int, bsize: int | None) -> list[str]:
         c = [
             bg_bin, "run", str(spec_yaml.resolve()),
@@ -1668,6 +1676,8 @@ def run_boltzgen(
             "--devices", "1",
             "--steps", *steps,
         ]
+        if avoid_aa and "inverse_folding" in steps:
+            c += ["--inverse_fold_avoid", avoid_aa]
         if bsize is not None and bsize >= 1:
             c += ["--diffusion_batch_size", str(bsize)]
         if cache_dir:

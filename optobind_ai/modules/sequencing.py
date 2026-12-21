@@ -1411,18 +1411,20 @@ def run_solublempnn_surface_polish(
 
 
 def score_ligandmpnn_logprobs_batch(
-    pdb_paths     : list[Path],
-    output_dir    : Path,
-    model_weights : str,
-    logger        : logging.Logger,
+    pdb_paths        : list[Path],
+    output_dir       : Path,
+    model_weights    : str,
+    logger           : logging.Logger,
     *,
-    ligand_cutoff : float = 8.0,
-    seed          : int = 42,
+    ligand_cutoff    : float = 8.0,
+    seed             : int = 42,
+    number_of_batches: int = 10,
 ) -> dict[Path, dict[str, Any]]:
     """
     Exécute ``LigandMPNN/score.py`` en **une seule session GPU** (``--pdb_path_multi``
     + ``--single_aa_score 1 --use_sequence 1``) sur une liste de structures (ex. états
-    **Apo** et **Off-Target**) afin d'extraire les ``log_probs`` exacts par résidu et
+    **Apo** et **Off-Target**) afin d'extraire les ``log_probs`` exacts par résidu (moyennés
+    sur ``number_of_batches = 10`` ordres de décodage, conformément à la doc LigandMPNN) et
     alimenter le design négatif multi-états ``logits(Holo) − α·logP(Apo) − β·logP(Off)``.
 
     Chaque PDB est mis en scène sous un nom unique ``state_XX.pdb`` pour éviter toute
@@ -1461,6 +1463,7 @@ def score_ligandmpnn_logprobs_batch(
         pdb_json.write_text(json.dumps(pdb_multi, indent=2), encoding="utf-8")
 
         runner_script = (Path(__file__).resolve().parent.parent / "utils" / "runner.py").resolve()
+        n_batches = max(1, int(number_of_batches))
         cmd = [
             sys.executable, str(runner_script), str(score_script),
             "--model_type",                   "ligand_mpnn",
@@ -1470,7 +1473,7 @@ def score_ligandmpnn_logprobs_batch(
             "--single_aa_score",              "1",
             "--use_sequence",                 "1",
             "--batch_size",                   "1",
-            "--number_of_batches",            "1",
+            "--number_of_batches",            str(n_batches),
             "--seed",                         str(seed),
             "--ligand_mpnn_use_atom_context", "1",
             "--ligand_mpnn_cutoff_for_score", str(ligand_cutoff),

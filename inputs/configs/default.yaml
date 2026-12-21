@@ -67,7 +67,7 @@ proteinmpnn:
   # Verrouille automatiquement les résidus du motif (segments "A1-4" des contigs)
   # pour toute cible : le modèle ne les mute pas.
   fix_motif         : true
-  # Rayon de prise en compte du contexte atomique ligand/métal (Å) pour LigandMPNN
+  # Rayon (Å) pour le calcul du score ligand_confidence dans le FASTA LigandMPNN (le modèle utilise toujours les 25 atomes ligands les plus proches)
   ligand_cutoff     : 8.0
   # Acides aminés interdits hors résidus verrouillés du motif (évite les Cys orphelines)
   omit_aa           : "C"
