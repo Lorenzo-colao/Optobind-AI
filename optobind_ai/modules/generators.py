@@ -1461,15 +1461,11 @@ def detect_optimal_boltzgen_parallelism(
 
     # 1. Palier VRAM de base (1 worker BoltzGen design ≈ 2,8–4 Go selon batch_size)
     if avail_gb >= 65.0:        # A100 80 Go / H100 80 Go
-        auto_w = 8 if (n_des >= 32 and max_seq_len <= 180) else (6 if (n_des >= 24 and max_seq_len <= 180) else 4)
-        auto_b = 4 if auto_w <= 6 else 3
-    elif avail_gb >= 34.0:      # A100 40 Go (6 workers × batch=2 ≈ 17 Go / 40 Go + 2× diversité longueurs)
-        if n_des >= 24 and max_seq_len <= 180:
-            auto_w = 6
-            auto_b = 2
-        else:
-            auto_w = 4
-            auto_b = 3 if n_des >= 20 else 2
+        auto_w = 6 if (n_des >= 24 and max_seq_len <= 180) else 4
+        auto_b = 4 if n_des >= 24 else 3
+    elif avail_gb >= 34.0:      # A100 40 Go (4 workers × batch=3 évite 2m07s contention startup de 6w)
+        auto_w = 4
+        auto_b = 3 if n_des >= 20 else 2
     elif avail_gb >= 19.0:      # L4 22.5–24 Go
         auto_w = 2
         auto_b = 2
@@ -1616,6 +1612,7 @@ def run_boltzgen(
 
     base_env = os.environ.copy()
     base_env["MPLBACKEND"] = "Agg"
+    base_env["PYTHONWARNINGS"] = "ignore"
     base_env["TORCH_ALLOW_TF32_CUBLAS_OVERRIDE"] = "1"
     base_env["NVIDIA_TF32_OVERRIDE"] = "1"
     base_env.setdefault("TRITON_DEFAULT_FP_FUSION", "1")

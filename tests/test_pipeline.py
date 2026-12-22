@@ -2108,9 +2108,9 @@ class TestPdbBuilderAndOptimizations:
         # 2. Auto-scaling VRAM multi-GPU BoltzGen (T4 / L4 / A100-40 / A100-80 / >250 AA / CPU)
         assert detect_optimal_boltzgen_parallelism(32, 150, min_seq_len=120, free_vram_gb_override=14.8) == (1, 2)  # T4
         assert detect_optimal_boltzgen_parallelism(32, 150, min_seq_len=120, free_vram_gb_override=22.0) == (2, 2)  # L4
-        assert detect_optimal_boltzgen_parallelism(32, 150, min_seq_len=120, free_vram_gb_override=39.0) == (6, 2)  # A100-40 (6w × b=2, 2× diversité longueurs)
+        assert detect_optimal_boltzgen_parallelism(32, 150, min_seq_len=120, free_vram_gb_override=39.0) == (4, 3)  # A100-40 (4w × b=3, évite contention startup 6w)
         w80, b80 = detect_optimal_boltzgen_parallelism(48, 150, min_seq_len=120, free_vram_gb_override=78.0)        # A100-80 / H100
-        assert w80 == 8 and b80 == 3
+        assert w80 == 6 and b80 == 4
         # Garde-fou longueur > 250 AA et > 400 AA sur A100-40
         w_big, b_big = detect_optimal_boltzgen_parallelism(20, 300, min_seq_len=260, free_vram_gb_override=39.0)
         assert w_big == 2 and b_big <= 2
@@ -2528,10 +2528,10 @@ class TestPdbBuilderAndOptimizations:
 
         # 1bis. Auto-scaling adaptatif OpenMM (VRAM × longueur AA)
         assert detect_optimal_md_parallelism(8, 150, free_vram_gb_override=15.0) == 1   # T4
-        assert detect_optimal_md_parallelism(8, 150, free_vram_gb_override=22.0) == 3   # L4
-        assert detect_optimal_md_parallelism(8, 150, free_vram_gb_override=39.0) == 8   # A100-40 (<=200 AA -> 1 vague!)
-        assert detect_optimal_md_parallelism(8, 300, free_vram_gb_override=39.0) == 3   # A100-40 (201-400 AA)
-        assert detect_optimal_md_parallelism(8, 300, free_vram_gb_override=78.0) == 4   # A100-80 (201-400 AA)
+        assert detect_optimal_md_parallelism(8, 150, free_vram_gb_override=22.0) == 2   # L4
+        assert detect_optimal_md_parallelism(8, 150, free_vram_gb_override=39.0) == 4   # A100-40 (<=200 AA sans contention CUDA)
+        assert detect_optimal_md_parallelism(8, 300, free_vram_gb_override=39.0) == 2   # A100-40 (201-400 AA)
+        assert detect_optimal_md_parallelism(8, 300, free_vram_gb_override=78.0) == 3   # A100-80 (201-400 AA)
         assert detect_optimal_md_parallelism(8, 550, free_vram_gb_override=78.0) == 2   # A100-80 (401-700 AA)
         assert detect_optimal_md_parallelism(8, 550, free_vram_gb_override=39.0) == 1   # A100-40 (>400 AA)
         assert detect_optimal_md_parallelism(8, 800, free_vram_gb_override=78.0) == 1   # >700 AA -> 1w partout
@@ -2908,7 +2908,7 @@ class TestPdbBuilderAndOptimizations:
         assert def_yaml["validation"]["plddt_threshold"] == 85.0
         assert a100_yaml["validation"]["plddt_threshold"] == 85.0
         assert a100_yaml["pre_filter"]["top_k_per_scaffold"] == 2
-        assert a100_yaml["refinement"]["maturation_sampling_temp"] == 0.25
+        assert a100_yaml["refinement"]["maturation_sampling_temp"] >= 0.25
         assert a100_yaml["allostery"]["num_diffn_timesteps"] == 200
 
         inst_sh = Path("scripts/install_nextgen_generators.sh").read_text(encoding="utf-8")
@@ -3161,6 +3161,53 @@ class TestPdbBuilderAndOptimizations:
         mat_indices = [s.index for s in sc_mc if s.metadata.get("refinement_mode") == "boltz2_maturation"]
         assert mat_indices == [301, 321] and len(val_mc) == 3
         assert "boltzgen_max_designs" in Path("optobind_ai/modules/generators.py").read_text(encoding="utf-8")
+
+    def test_post_v8_fixes_switch_maturation_md_express_rmsd_and_nll_fallback(self, tmp_path: Path):
+        """Vérifie les correctifs post-v8 : tri _effective_nll_score, Express RMSD<=5 Å, MD combo Switch+B2, Allostery 7/7."""
+        from optobind_ai.modules.biophysics import _effective_nll_score
+        from optobind_ai.modules.md_relax import select_md_candidates
+        from optobind_ai.modules.validation import _shard_tasks_for_workers, select_chai_funnel_survivors
+        from optobind_ai.utils.io_helpers import DesignedSequence, Scaffold, ValidationResult
+
+        p = tmp_path / "dummy.pdb"
+        p.write_text("ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 90.00           C\nEND\n", encoding="utf-8")
+
+        # 1. Fallback LigandMPNN : confiance plus haute (0.80) doit passer avant 0.45 via _effective_nll_score
+        sc0 = Scaffold(index=0, pdb_path=p, run_id="v8t", n_residues=10)
+        s_bad = DesignedSequence(index=1, scaffold=sc0, sequence="A" * 10, fasta_path=p, mpnn_score=0.45, metadata={"model": "ligandmpnn-batch"})
+        s_good = DesignedSequence(index=2, scaffold=sc0, sequence="G" * 10, fasta_path=p, mpnn_score=0.80, metadata={"model": "ligandmpnn-batch"})
+        assert sorted([s_bad, s_good], key=_effective_nll_score)[0].index == 2
+
+        # 2. Express -> HQ : un candidat à RMSD=14.69 Å ne doit pas être promu quand des candidats RMSD<=5 Å existent
+        def _mk(idx: int, plddt: float, rmsd: float, b2_cons: float | None = None, b2_prob: float | None = None, sw: float | None = None):
+            sc = Scaffold(index=idx, pdb_path=p, run_id="v8t", n_residues=10, metadata={"root_scaffold_id": idx})
+            sq = DesignedSequence(index=1, scaffold=sc, sequence="A" * 10, fasta_path=p, mpnn_score=0.5)
+            return ValidationResult(
+                sequence=sq, pdb_path=p, plddt_mean=plddt, rmsd=rmsd, motif_rmsd=0.5,
+                composite_score=plddt - rmsd, boltz2_consensus_score=b2_cons,
+                boltz2_bind_prob=b2_prob, allosteric_switch_score=sw,
+                target_reporter_dist_a=8.0, n_metal_coord=5, passed=False,
+            )
+
+        v_ok = _mk(0, 88.0, 1.1)
+        v_collapsed = _mk(1, 76.0, 14.69)
+        surv = select_chai_funnel_survivors([v_ok, v_collapsed], top_k=2)
+        assert [v.sequence.scaffold.index for v in surv] == [0]
+
+        # 3. select_md_candidates : garantit le champion combiné Boltz-2 + Switch (type 321_seq_10) et évite RMSD > 2.5
+        v_combo = _mk(321, 85.3, 1.14, b2_cons=67.3, b2_prob=0.475, sw=34.1)
+        v_constit1 = _mk(10, 90.0, 0.70, b2_cons=75.0, b2_prob=0.25, sw=10.0)
+        v_constit2 = _mk(11, 90.0, 0.70, b2_cons=72.0, b2_prob=0.25, sw=10.0)
+        v_bad_rmsd = _mk(12, 85.1, 2.62, b2_cons=65.0, b2_prob=0.25, sw=None)
+        md_sel = select_md_candidates([v_constit1, v_constit2, v_bad_rmsd, v_combo], cfg={"md": {"top_k": 2, "max_eval": 3}})
+        assert v_combo in md_sel and v_bad_rmsd not in md_sel
+
+        # 4. Équilibrage Allostérie par tâche : 14 tâches sur 2 workers -> 7/7 (pas 8/6)
+        tasks_14 = [{"name": f"t{i}", "group": f"g{i // 2}"} for i in range(14)]
+        shards_14 = _shard_tasks_for_workers(tasks_14, 2, group_key=None)
+        assert [len(s) for s in shards_14] == [7, 7]
+        assert "PYTHONWARNINGS" in Path("optobind_ai/modules/generators.py").read_text(encoding="utf-8")
+        assert "PYTHONWARNINGS" in Path("optobind_ai/modules/boltz2.py").read_text(encoding="utf-8")
 
 
 

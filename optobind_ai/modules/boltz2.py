@@ -807,6 +807,7 @@ def run_boltz2_orthogonal_validation(
 
     cache_dir = _resolve_safe_boltz2_cache(b2_cfg, logger)
     base_env = _build_boltz2_env()
+    base_env["PYTHONWARNINGS"] = "ignore"
     threads_per_w = max(1, min(8, (os.cpu_count() or 4) // max(1, n_b2_workers)))
     base_env["OMP_NUM_THREADS"] = str(threads_per_w)
     base_env["MKL_NUM_THREADS"] = str(threads_per_w)

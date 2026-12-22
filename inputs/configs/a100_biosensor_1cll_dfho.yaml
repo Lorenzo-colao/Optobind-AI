@@ -120,11 +120,11 @@ refinement:
   boltz2_maturation              : true
   maturation_cycles              : 2
   maturation_top_k               : 2
-  maturation_sampling_temp       : 0.25
+  maturation_sampling_temp       : 0.35
   maturation_num_seq_per_parent  : 24
   maturation_batch_per_parent    : 16
   maturation_promote_top_k       : 3
-  maturation_photo_bias_strength : 1.45
+  maturation_photo_bias_strength : 0.90
   surface_soluble_polish         : true
   surface_polish_sap_threshold   : 0.45
 

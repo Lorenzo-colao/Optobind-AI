@@ -300,8 +300,9 @@ def _effective_nll_score(seq: Any) -> float:
     sc = float(getattr(seq, "mpnn_score", 0.0) or 0.0)
     meta = getattr(seq, "metadata", {}) or {}
     header = str(meta.get("mpnn_header", ""))
+    model_tag = str(meta.get("mpnn_model") or meta.get("model") or meta.get("source") or "").lower()
     is_ligand_conf = "overall_confidence=" in header or (
-        meta.get("mpnn_model") == "ligandmpnn" and 0.0 < sc <= 1.0
+        "ligandmpnn" in model_tag and 0.0 < sc <= 1.0
     )
     if is_ligand_conf:
         if sc <= 0.0:

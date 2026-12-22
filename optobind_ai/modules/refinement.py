@@ -1086,7 +1086,8 @@ def run_iterative_refinement(
             rescued = 0
             for sc_idx in missing_scafs:
                 pool = by_scaf.get(sc_idx) or []
-                pool.sort(key=lambda s: float(getattr(s, "mpnn_score", 9.9) or 9.9))
+                from optobind_ai.modules.biophysics import _effective_nll_score
+                pool.sort(key=_effective_nll_score)
                 if pool:
                     picked = pool[0]
                     picked.metadata.pop("rejection_reason", None)
@@ -1497,7 +1498,8 @@ def run_multistate_switch_refinement(
                 and s.index > 0
                 and str(s.sequence).strip().upper() not in kept_raw_seqs
             ]
-            pool.sort(key=lambda s: float(getattr(s, "mpnn_score", 9.9) or 9.9))
+            from optobind_ai.modules.biophysics import _effective_nll_score
+            pool.sort(key=_effective_nll_score)
             if pool:
                 pool[0].metadata.pop("rejection_reason", None)
                 sw_qualified.append(pool[0])
@@ -1748,8 +1750,8 @@ def _run_boltz2_pocket_maturation_round(
         return scaffolds, sequences, validation_results
 
     top_k = max(1, int(ref_cfg.get("maturation_top_k", 2)))
-    base_mat_temp = float(ref_cfg.get("maturation_sampling_temp", 0.25))
-    mat_temp = round(max(0.15, base_mat_temp - 0.05 * (cycle_num - 1)), 2)
+    base_mat_temp = float(ref_cfg.get("maturation_sampling_temp", 0.35))
+    mat_temp = round(max(0.18, base_mat_temp - 0.07 * (cycle_num - 1)), 2)
     mat_num_seq = max(4, int(ref_cfg.get("maturation_num_seq_per_parent", 12)))
     mat_batch_per_parent = max(2, int(ref_cfg.get("maturation_batch_per_parent", 6)))
     mat_promote_top_k = max(1, int(ref_cfg.get("maturation_promote_top_k", 2)))
@@ -1782,27 +1784,48 @@ def _run_boltz2_pocket_maturation_round(
     if not eligible:
         eligible = list(pose_consensus_ok)
 
+    def _has_real_switch(v: ValidationResult) -> bool:
+        return (
+            v.allosteric_switch_score is not None
+            and float(v.allosteric_switch_score) >= 20.0
+            and (v.delta_photophysics_on_off is None or float(v.delta_photophysics_on_off) >= -5.0)
+        )
+
     def _mat_parent_rank(v: ValidationResult) -> tuple[int, int, int, float, float]:
         # Priorité absolue : biosenseur couplé (<= 10,5 Å) + pose consensus serrée (LigΔ <= 2,5 Å)
-        # + signal allostérique vérifié (Switch >= 15) + score consensus Boltz-2 & affinité
+        # + vrai signal ON/OFF non inversé (Switch >= 20 et ΔPhoto >= -5) + consensus Boltz-2 & affinité
         dist_ok = 1 if (v.target_reporter_dist_a is None or float(v.target_reporter_dist_a) <= 10.5) else 0
         lig_tight = 1 if (v.boltz2_ligand_shift_a is not None and float(v.boltz2_ligand_shift_a) <= 2.5) else 0
-        sw_ok = 1 if (v.allosteric_switch_score is not None and float(v.allosteric_switch_score) >= 15.0) else 0
+        sw_ok = 1 if _has_real_switch(v) else 0
         cons = float(v.boltz2_consensus_score or 0.0)
         prob = float(v.boltz2_bind_prob or 0.0)
         sw = float(v.allosteric_switch_score or 0.0)
-        return (dist_ok, lig_tight, sw_ok, round(cons + 25.0 * prob + 0.25 * sw, 2), float(v.plddt_mean or 0.0))
+        sw_pen = 0.0
+        if is_biosensor_run and v.allosteric_switch_score is not None:
+            if sw < 20.0:
+                sw_pen -= 15.0
+            if v.delta_photophysics_on_off is not None and float(v.delta_photophysics_on_off) < -5.0:
+                sw_pen -= 20.0
+        return (dist_ok, lig_tight, sw_ok, round(cons + 25.0 * prob + 0.40 * sw + sw_pen, 2), float(v.plddt_mean or 0.0))
 
     ranked = sorted(eligible, key=_mat_parent_rank, reverse=True)
     parents: list[ValidationResult] = []
     seen_roots: set[int] = set()
+    # Garantir qu'au moins 1 parent sur top_k possède un vrai Switch ON/OFF (Switch >= 20, ΔPhoto >= -5)
+    # quand un candidat éligible existe, afin d'éviter la dérive constitutive en Maturation.
+    if is_biosensor_run:
+        sw_pool = [c for c in ranked if _has_real_switch(c)]
+        if sw_pool:
+            best_sw_p = sw_pool[0]
+            parents.append(best_sw_p)
+            seen_roots.add(get_root_scaffold_id(best_sw_p))
     for cand in ranked:
+        if len(parents) >= top_k:
+            break
         rid = get_root_scaffold_id(cand)
         if rid not in seen_roots:
             parents.append(cand)
             seen_roots.add(rid)
-            if len(parents) >= top_k:
-                break
     if len(parents) < top_k:
         for cand in ranked:
             if cand not in parents:
@@ -1904,18 +1927,20 @@ def _run_boltz2_pocket_maturation_round(
         merged_bias = merge_aa_biases(photo_bias, neg_bias, max_abs_bias=2.5)
 
         logger.info(
-            "    • Maturation Parent #%d : %s (B2_Cons=%s, P(bind)=%s, LigΔ=%s Å, Photo=%s) → %d/%d AA coquille fluo ouverts (π-π:%d, H-bond:%d, cage:%d, src=%s)",
+            "    • Maturation Parent #%d : %s (B2_Cons=%s, P(bind)=%s, LigΔ=%s Å, Switch=%s, Photo=%s) → %d/%d AA coquille fluo ouverts (π-π:%d, H-bond:%d, cage:%d, negApo:%d, src=%s)",
             rank_i,
             parent.sequence.name,
             f"{parent.boltz2_consensus_score:.1f}" if parent.boltz2_consensus_score is not None else "N/A",
             f"{parent.boltz2_bind_prob:.2f}" if parent.boltz2_bind_prob is not None else "N/A",
             f"{parent.boltz2_ligand_shift_a:.2f}" if parent.boltz2_ligand_shift_a is not None else "N/A",
+            f"{parent.allosteric_switch_score:.1f}" if parent.allosteric_switch_score is not None else "N/A",
             f"{parent.photophysics_score:.1f}" if parent.photophysics_score is not None else "N/A",
             len(redesign_pos),
             n_res,
             len(p_stats["pi_stack_positions"]),
             len(p_stats["hbond_positions"]),
             len(p_stats.get("hydrophobic_cage_positions", [])),
+            len(neg_bias),
             "Boltz-2" if use_b2_geom else "Chai-1",
         )
         mat_scaffolds.append(
@@ -1998,7 +2023,8 @@ def _run_boltz2_pocket_maturation_round(
                 and s.index > 0
                 and str(s.sequence).strip().upper() not in kept_raw
             ]
-            pool.sort(key=lambda s: float(getattr(s, "mpnn_score", 9.9) or 9.9))
+            from optobind_ai.modules.biophysics import _effective_nll_score
+            pool.sort(key=_effective_nll_score)
             if pool:
                 pool[0].metadata.pop("rejection_reason", None)
                 mat_qualified.append(pool[0])

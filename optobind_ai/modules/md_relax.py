@@ -144,18 +144,18 @@ def detect_optimal_md_parallelism(
 
     if max_seq_len <= 200:
         if avail_gb >= 65.0:
-            workers = 10
+            workers = 6
         elif avail_gb >= 34.0:
-            workers = 8  # A100-40 Go : 8 sims GBn2 ~6 Go VRAM → 1 seule vague Holo+Apo (×2 plus rapide)
+            workers = 4  # A100-40 Go : 4 sims GBn2 sans contention CUDA (~300s vs 622s à 8w)
         elif avail_gb >= 19.0:
-            workers = 3
+            workers = 2
         else:
             workers = 1
     elif max_seq_len <= 400:
         if avail_gb >= 65.0:
-            workers = 4
-        elif avail_gb >= 34.0:
             workers = 3
+        elif avail_gb >= 34.0:
+            workers = 2
         else:
             workers = 1
     elif max_seq_len <= 700:
@@ -312,6 +312,8 @@ def select_md_candidates(
     def _fold_consensus_ok(v: ValidationResult) -> int:
         if v.boltz2_chai_rmsd is not None and float(v.boltz2_chai_rmsd) > 3.0:
             return 0
+        if v.rmsd is not None and math.isfinite(float(v.rmsd)) and float(v.rmsd) > 2.5:
+            return 0
         return 1
 
     ranked = sorted(
@@ -320,9 +322,10 @@ def select_md_candidates(
             1 if v.passed else 0,
             1 if _viable(v) else 0,
             _fold_consensus_ok(v),
+            1 if v.allosteric_switch_score is not None else 0,
             float(v.boltz2_consensus_score or 0.0),
-            float(v.composite_score or 0.0),
             float(v.allosteric_switch_score or 0.0),
+            float(v.composite_score or 0.0),
             float(v.plddt_mean or 0.0),
         ),
         reverse=True,
@@ -336,6 +339,19 @@ def select_md_candidates(
         and float(v.allosteric_switch_score) >= 20.0
     ]
     if sw_viable:
+        # 1. Meilleur champion combiné Boltz-2 + Switch (ex. mutant de Maturation à P(bind)>=0.45 + Switch>=20)
+        b2_sw = [v for v in sw_viable if v.boltz2_consensus_score is not None]
+        if b2_sw:
+            best_combo = max(
+                b2_sw,
+                key=lambda v: (
+                    1 if (v.boltz2_bind_prob is not None and float(v.boltz2_bind_prob) >= 0.45) else 0,
+                    float(v.boltz2_consensus_score or 0.0) + 0.5 * float(v.allosteric_switch_score or 0.0),
+                    float(v.composite_score or 0.0),
+                ),
+            )
+            must_include.append(best_combo)
+        # 2. Meilleur Switch pur
         best_sw = max(
             sw_viable,
             key=lambda v: (
@@ -344,7 +360,8 @@ def select_md_candidates(
                 float(v.composite_score or 0.0),
             ),
         )
-        must_include.append(best_sw)
+        if best_sw not in must_include:
+            must_include.append(best_sw)
 
     return select_diverse_top_k(
         ranked,

@@ -23,6 +23,7 @@ Backend supporté via la clé ``alphafold.backend`` du fichier YAML :
 from __future__ import annotations
 
 import logging
+import math
 import os
 import subprocess
 import sys
@@ -703,8 +704,16 @@ def select_chai_funnel_survivors(
     min_metal = int(val_d.get("min_metal_coord", 2))
     max_dist_express = float(val_d.get("max_target_reporter_dist_a", 10.5)) + 2.0
     min_plddt = float(cfg_d.get("express_min_plddt", 75.0))
+    max_rmsd = float(cfg_d.get("express_max_rmsd", 5.0))
 
-    def _rank_key(v: ValidationResult) -> tuple[int, int, float, float]:
+    def _rmsd_ok(v: ValidationResult) -> bool:
+        try:
+            r = float(v.rmsd)
+            return math.isfinite(r) and r <= max_rmsd
+        except (TypeError, ValueError):
+            return False
+
+    def _rank_key(v: ValidationResult) -> tuple[int, int, int, float, float]:
         viable = 1 if is_geometrically_viable_biosensor(
             v,
             has_metal_target=has_metal,
@@ -712,11 +721,17 @@ def select_chai_funnel_survivors(
             max_target_reporter_dist_a=max_dist_express,
         ) else 0
         plddt_ok = 1 if float(v.plddt_mean or 0.0) >= min_plddt else 0
-        return (viable, plddt_ok, float(v.composite_score or 0.0), float(v.plddt_mean or 0.0))
+        rmsd_ok = 1 if _rmsd_ok(v) else 0
+        return (viable, plddt_ok, rmsd_ok, float(v.composite_score or 0.0), float(v.plddt_mean or 0.0))
 
-    # Filtrer les squelettes effondrés (pLDDT < express_min_plddt) avant promotion HQ,
-    # avec repli sûr uniquement si 0 candidat n'atteint ce plancher.
-    solid_pool = [v for v in express_results if float(v.plddt_mean or 0.0) >= min_plddt]
+    # Filtrer les squelettes effondrés (pLDDT < express_min_plddt ou RMSD > express_max_rmsd)
+    # avant promotion HQ, avec repli sûr uniquement si 0 candidat n'atteint ces bornes.
+    solid_pool = [
+        v for v in express_results
+        if float(v.plddt_mean or 0.0) >= min_plddt and _rmsd_ok(v)
+    ]
+    if not solid_pool:
+        solid_pool = [v for v in express_results if float(v.plddt_mean or 0.0) >= min_plddt]
     pool = solid_pool if solid_pool else list(express_results)
     k = max(1, min(int(top_k), len(pool)))
 
@@ -982,9 +997,17 @@ sys.exit(0)
                 )
                 evaluated_results[item_name] = res
                 status = "✓ PASS" if res.passed else "✗ FAIL"
+                extra_diag = ""
+                if not res.passed:
+                    m_str = f"mRMSD={res.motif_rmsd:.2f} Å" if math.isfinite(float(res.motif_rmsd)) else ""
+                    ml_str = f"Met-Lig={res.target_reporter_dist_a:.1f} Å" if res.target_reporter_dist_a is not None else ""
+                    reasons_str = "; ".join(res.fail_reasons[:4]) if getattr(res, "fail_reasons", None) else ""
+                    diag_parts = [p for p in (m_str, ml_str, reasons_str) if p]
+                    if diag_parts:
+                        extra_diag = f"  |  [{' | '.join(diag_parts)}]"
                 logger.info(
-                    "     ✓ [Chai-1 %d/%d | %s] %s replié%s → %s  |  pLDDT=%.1f  |  pTM=%.3f  |  ipTM=%.3f  |  PAE=%.1f Å  |  ΔSASA=%.0f Å²  |  RMSD=%.2f Å  |  clashes=%d",
-                    done_count, len(tasks), progress, item_name, dur_str, status, res.plddt_mean, res.ptm, res.iptm, res.pae_inter, res.delta_sasa, res.rmsd, res.n_clashes,
+                    "     ✓ [Chai-1 %d/%d | %s] %s replié%s → %s  |  pLDDT=%.1f  |  pTM=%.3f  |  ipTM=%.3f  |  PAE=%.1f Å  |  ΔSASA=%.0f Å²  |  RMSD=%.2f Å  |  clashes=%d%s",
+                    done_count, len(tasks), progress, item_name, dur_str, status, res.plddt_mean, res.ptm, res.iptm, res.pae_inter, res.delta_sasa, res.rmsd, res.n_clashes, extra_diag,
                 )
             else:
                 logger.info("     ✓ [Chai-1 %d/%d | %s] %s replié%s !", done_count, len(tasks), progress, item_name, dur_str)
@@ -2705,9 +2728,10 @@ def run_differential_allostery_validation(
     use_esm = bool(af_cfg.get("use_esm_embeddings", True))
 
     n_workers = _detect_optimal_chai_workers(
-        len(top_candidates), max_seq_len, use_cuda=bool(af_cfg.get("use_cuda", True)), cfg=af_cfg
+        len(tasks), max_seq_len, use_cuda=bool(af_cfg.get("use_cuda", True)), cfg=af_cfg
     )
-    shards = _shard_tasks_for_workers(tasks, n_workers, group_key="group")
+    # Équilibrage par tâche indépendante (7/7 au lieu de 8/6, 3/3 au lieu de 4/2) : ~2-3 min économisées
+    shards = _shard_tasks_for_workers(tasks, n_workers, group_key=None)
     n_active = len(shards)
 
     allo_prelude = _chai_vram_cache_prelude(max_seq_len)
