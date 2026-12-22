@@ -500,7 +500,9 @@ def build_rdkit_ligand_openmm_xml(
                     angle=f"{ang_rad:.5f}", k=f"{k_ang:.1f}",
                 )
 
-    # 5. PeriodicTorsionForce (cycles aromatiques rigides + pont méthine souple TICT)
+    # 5. PeriodicTorsionForce (paramètres calibrés GAFF2 S0 : cycles aromatiques rigides,
+    #    doubles liaisons exocycliques conjuguées réalistes, simple conjuguée permettant le TICT en Apo,
+    #    + dièdres impropres sp2 pour préserver la géométrie trigonale plane sans pyramidalisation)
     pt_el = ET.SubElement(root, "PeriodicTorsionForce")
     seen_tors: set[tuple[int, int, int, int]] = set()
     for bond in mol.GetBonds():
@@ -515,14 +517,15 @@ def build_rdkit_ligand_openmm_xml(
         if not nbrs_j or not nbrs_k:
             continue
         is_arom_or_double = bond.GetIsAromatic() or bond.GetBondTypeAsDouble() >= 1.5
+        is_conj_planar = is_arom_or_double or bond.GetIsConjugated()
         if bond.IsInRing() and is_arom_or_double:
-            k_tor = 18.0   # Anneau aromatique/hétérocycle plan
+            k_tor = 18.0   # Anneau aromatique/hétérocycle plan (GAFF2 ca-ca)
         elif is_arom_or_double:
-            k_tor = 10.0   # Double liaison exocyclique
+            k_tor = 26.0   # Double liaison exocyclique conjuguée (GAFF2 c2=c2, barrière S0 ~25 kcal/mol)
         elif bond.GetIsConjugated():
-            k_tor = 4.5    # Liaison simple conjuguée (ex. pont méthine : autorise torsion TICT si non contraint !)
+            k_tor = 8.5    # Simple liaison conjuguée sp2-sp2 (GAFF2 ca-ce, barrière S0 ~8 kcal/mol : autorise TICT en Apo)
         else:
-            k_tor = 1.5    # Liaison simple libre
+            k_tor = 1.5    # Liaison simple libre sp3
 
         for i in nbrs_j[:2]:
             for l_idx in nbrs_k[:2]:
@@ -532,12 +535,17 @@ def build_rdkit_ligand_openmm_xml(
                 if tkey in seen_tors:
                     continue
                 seen_tors.add(tkey)
-                dih = float(rdMolTransforms.GetDihedralRad(conf, i, j, k, l_idx))
-                if not math.isfinite(dih):
-                    dih = 0.0
-                # Puits harmonique périodique centré sur l'angle d'équilibre (périodicité 2 pour planaires, 3 sinon)
-                per = 2 if (is_arom_or_double or bond.GetIsConjugated()) else 3
-                phase = (math.pi - per * dih) % (2.0 * math.pi)
+                if is_conj_planar:
+                    # Conjugaison π : puits symétrique à 0° et 180° (phase = π pour périodicité 2),
+                    # sans jamais verrouiller la molécule dans un twist artificiel de la pose d'entrée.
+                    per = 2
+                    phase = math.pi
+                else:
+                    dih = float(rdMolTransforms.GetDihedralRad(conf, i, j, k, l_idx))
+                    if not math.isfinite(dih):
+                        dih = 0.0
+                    per = 3
+                    phase = (math.pi - per * dih) % (2.0 * math.pi)
                 ET.SubElement(
                     pt_el, "Proper",
                     type1=atom_types[i], type2=atom_types[j],
@@ -546,6 +554,27 @@ def build_rdkit_ligand_openmm_xml(
                     phase1=f"{phase:.5f}",
                     k1=f"{k_tor:.3f}",
                 )
+
+    # Dièdres impropres sp2 (maintien de la planarité trigonale des centres sp2 à 3 voisins : =CH-, C=O, jonctions de cycles)
+    for center in mol.GetAtoms():
+        if center.GetAtomicNum() == 1:
+            continue
+        if center.GetHybridization() != Chem.rdchem.HybridizationType.SP2:
+            continue
+        nbrs = [n.GetIdx() for n in center.GetNeighbors()]
+        if len(nbrs) != 3:
+            continue
+        c_idx = center.GetIdx()
+        ET.SubElement(
+            pt_el, "Improper",
+            type1=atom_types[c_idx],
+            type2=atom_types[nbrs[0]],
+            type3=atom_types[nbrs[1]],
+            type4=atom_types[nbrs[2]],
+            periodicity1="2",
+            phase1=f"{math.pi:.5f}",
+            k1="20.000",
+        )
 
     # 6. NonbondedForce (Lennard-Jones UFF — implicit/gbn2.xml dérive automatiquement les rayons GB par élément)
     nb_el = ET.SubElement(root, "NonbondedForce", coulomb14scale="0.833333", lj14scale="0.5")

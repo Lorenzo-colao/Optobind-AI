@@ -3209,6 +3209,51 @@ class TestPdbBuilderAndOptimizations:
         assert "PYTHONWARNINGS" in Path("optobind_ai/modules/generators.py").read_text(encoding="utf-8")
         assert "PYTHONWARNINGS" in Path("optobind_ai/modules/boltz2.py").read_text(encoding="utf-8")
 
+        # 5. Champ de force GAFF2 S0 pour DFHO (torsions conjuguées + impropres sp2) + zone grise Boltz-2 encadrée par MD
+        import xml.etree.ElementTree as ET
+        from rdkit import Chem
+        from optobind_ai.modules.md_relax import build_rdkit_ligand_openmm_xml
+        from optobind_ai.modules.validation import (
+            apply_post_md_biosensor_gate,
+            apply_post_validation_biosensor_gate,
+        )
+        import logging
+
+        dfho = Chem.AddHs(Chem.SDMolSupplier("inputs/ligands/DFHBI-1T.sdf", removeHs=False)[0], addCoords=True)
+        xml_s, _ = build_rdkit_ligand_openmm_xml(dfho, resname="LIG")
+        root = ET.fromstring(xml_s)
+        k_vals = {el.attrib["k1"] for el in root.findall(".//Proper")}
+        assert "26.000" in k_vals and "8.500" in k_vals and len(root.findall(".//Improper")) >= 8
+
+        log_g = logging.getLogger("test_gray_zone")
+        tgt_zn = Path("inputs/targets/zn2+_1a1l_auto.pdb")
+        cfg_g = {"validation": {"biosensor_integrity_gate": True}, "boltz2": {"use_msa_server": False}}
+
+        def _mk_gz(idx: int, prob: float, lig_d: float, dg: float, md_lig: float | None, md_sc: float | None, md_ph: float | None):
+            v = _mk(idx, 94.9, 0.67, b2_cons=67.7, b2_prob=prob, sw=28.2)
+            v.passed = True
+            v.boltz2_ligand_shift_a = lig_d
+            v.boltz2_metal_shift_a = 0.5
+            v.boltz2_delta_g_kcal = dg
+            v.photophysics_score = 56.0
+            v.delta_photophysics_on_off = 20.0
+            v.md_holo_lig_rmsd_a = md_lig
+            v.md_holo_prot_rmsd_a = 1.6 if md_lig is not None else None
+            v.md_stability_score = md_sc
+            v.md_holo_photo_mean = md_ph
+            return v
+
+        v_gz_pass = _mk_gz(401, 0.36, 0.45, -7.0, 3.03, 62.6, 38.0)   # Zone grise + preuve MD stricte -> PASS
+        v_gz_nomd = _mk_gz(402, 0.36, 0.45, -7.0, None, None, None)   # Zone grise sans MD -> FAIL
+        v_gz_badmd = _mk_gz(403, 0.36, 0.45, -7.0, 3.80, 50.0, 35.0)  # Zone grise MD_Lig > 3.5 -> FAIL
+        v_gz_badlig = _mk_gz(404, 0.36, 2.20, -7.0, 2.50, 65.0, 40.0) # LigΔ > 1.5 -> recalé dès Anti-Illusion
+        v_low_prob = _mk_gz(405, 0.33, 0.45, -7.0, 2.50, 65.0, 40.0)  # P(bind) < 0.35 -> FAIL
+        gz_all = [v_gz_pass, v_gz_nomd, v_gz_badmd, v_gz_badlig, v_low_prob]
+        apply_post_validation_biosensor_gate(gz_all, tgt_zn, cfg_g, log_g)
+        apply_post_md_biosensor_gate(gz_all, cfg_g, log_g)
+        assert v_gz_pass.passed is True
+        assert all(v.passed is False for v in (v_gz_nomd, v_gz_badmd, v_gz_badlig, v_low_prob))
+
 
 
 

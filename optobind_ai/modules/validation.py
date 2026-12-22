@@ -3029,7 +3029,27 @@ def apply_post_validation_biosensor_gate(
         if res.boltz2_ligand_shift_a is not None and res.boltz2_ligand_shift_a > max_b2_lig_shift:
             reasons.append(f"Boltz2 LigΔ={res.boltz2_ligand_shift_a:.2f}Å (>{max_b2_lig_shift:.1f}Å)")
         if res.boltz2_bind_prob is not None and res.boltz2_bind_prob < min_b2_bind_prob:
-            reasons.append(f"Boltz2 P(bind)={res.boltz2_bind_prob:.2f} (<{min_b2_bind_prob:.2f})")
+            # Zone grise scientifiquement encadrée pour protéines de novo sans MSA (Boltz-2 single-sequence) :
+            # si 0.35 <= P(bind) < 0.45 MAIS double preuve orthogonale forte (LigΔ <= 1.5 Å, MetΔ <= 1.5 Å,
+            # ΔG <= -6.8 kcal/mol soit Kd <= 10 µM), on laisse le juge physique OpenMM MD trancher
+            # (qui exigera alors des bornes MD renforcées : Holo Lig <= 3.5 Å et MD_Score >= 45).
+            b2_cfg = cfg.get("boltz2", {}) or {}
+            is_single_seq_b2 = not bool(b2_cfg.get("use_msa_server", False))
+            allow_gray_zone = bool(val_cfg.get("boltz2_denovo_gray_zone", True))
+            strong_cross_proof = (
+                is_single_seq_b2
+                and allow_gray_zone
+                and float(res.boltz2_bind_prob) >= 0.35
+                and res.boltz2_ligand_shift_a is not None
+                and float(res.boltz2_ligand_shift_a) <= 1.5
+                and (res.boltz2_metal_shift_a is None or float(res.boltz2_metal_shift_a) <= 1.5)
+                and res.boltz2_delta_g_kcal is not None
+                and float(res.boltz2_delta_g_kcal) <= -6.8
+            )
+            if strong_cross_proof:
+                res.metadata["boltz2_gray_zone_pending_md"] = True
+            else:
+                reasons.append(f"Boltz2 P(bind)={res.boltz2_bind_prob:.2f} (<{min_b2_bind_prob:.2f})")
 
         if is_biosensor_run:
             eff_photo, photo_src = compute_effective_photophysics_score(res)
@@ -3079,20 +3099,30 @@ def apply_post_md_biosensor_gate(
 
     demoted = 0
     for res in validation_results:
+        gray_zone_md = bool(res.metadata.get("boltz2_gray_zone_pending_md"))
         if (
             res.md_holo_lig_rmsd_a is None
             and res.md_holo_prot_rmsd_a is None
             and res.md_stability_score is None
             and res.md_holo_photo_mean is None
         ):
+            # Un candidat en zone grise Boltz-2 P(bind) ∈ [0.35, 0.45) ne peut jamais rester PASS sans preuve MD !
+            if gray_zone_md and res.passed:
+                res.passed = False
+                demoted += 1
+                msg = f"Boltz2 P(bind)={res.boltz2_bind_prob:.2f} (<0.45, non confirmé par MD)"
+                res.metadata["md_gate_reasons"] = msg
+                logger.warning("  🛡️ [GATE POST-MD] %s rétrogradé PASS → FAIL : %s", res.sequence.name, msg)
             continue
+        eff_max_md_lig = min(max_md_lig, 3.5) if gray_zone_md else max_md_lig
+        eff_min_md_score = max(min_md_score, 45.0) if gray_zone_md else min_md_score
         md_reasons: list[str] = []
-        if res.md_holo_lig_rmsd_a is not None and float(res.md_holo_lig_rmsd_a) > max_md_lig:
-            md_reasons.append(f"MD_Holo_Lig={res.md_holo_lig_rmsd_a:.2f}Å (>{max_md_lig:.1f}Å)")
+        if res.md_holo_lig_rmsd_a is not None and float(res.md_holo_lig_rmsd_a) > eff_max_md_lig:
+            md_reasons.append(f"MD_Holo_Lig={res.md_holo_lig_rmsd_a:.2f}Å (>{eff_max_md_lig:.1f}Å)")
         if res.md_holo_prot_rmsd_a is not None and float(res.md_holo_prot_rmsd_a) > max_md_prot:
             md_reasons.append(f"MD_Holo_Prot={res.md_holo_prot_rmsd_a:.2f}Å (>{max_md_prot:.1f}Å)")
-        if res.md_stability_score is not None and float(res.md_stability_score) < min_md_score:
-            md_reasons.append(f"MD_Score={res.md_stability_score:.1f} (<{min_md_score:.0f})")
+        if res.md_stability_score is not None and float(res.md_stability_score) < eff_min_md_score:
+            md_reasons.append(f"MD_Score={res.md_stability_score:.1f} (<{eff_min_md_score:.0f})")
         if res.md_holo_photo_mean is not None and float(res.md_holo_photo_mean) < min_md_photo:
             std_s = (
                 f", σ={res.metadata['md_holo_twist_std_deg']:.1f}°"
