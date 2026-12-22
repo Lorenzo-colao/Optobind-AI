@@ -143,17 +143,19 @@ def detect_optimal_md_parallelism(
         return 1
 
     if max_seq_len <= 200:
-        if avail_gb >= 34.0:
-            workers = 4
+        if avail_gb >= 65.0:
+            workers = 10
+        elif avail_gb >= 34.0:
+            workers = 8  # A100-40 Go : 8 sims GBn2 ~6 Go VRAM → 1 seule vague Holo+Apo (×2 plus rapide)
         elif avail_gb >= 19.0:
-            workers = 2
+            workers = 3
         else:
             workers = 1
     elif max_seq_len <= 400:
         if avail_gb >= 65.0:
-            workers = 3
+            workers = 4
         elif avail_gb >= 34.0:
-            workers = 2
+            workers = 3
         else:
             workers = 1
     elif max_seq_len <= 700:

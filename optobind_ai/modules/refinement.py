@@ -784,10 +784,14 @@ def build_pocket_maturation_fixed_positions(
 
     open_list: list[int] = list(shell_sorted[:max_open])
     if extra_defects:
+        # Toujours ouvrir jusqu'à 2 défauts majeurs (BUNS poche / DP liability hors motif)
+        # même si la coquille atteint déjà max_open (évite de garder ARG116:NE / DP108 figés).
+        added_def = 0
         for d_pos in sorted(extra_defects):
             if d_pos in valid_range and d_pos not in motif_set and d_pos not in open_list:
-                if len(open_list) < max_open:
+                if len(open_list) < max_open or added_def < 2:
                     open_list.append(d_pos)
+                    added_def += 1
 
     if not open_list:
         fallback = [p for p in range(1, n_res + 1) if p not in motif_set][:min_open]
@@ -2039,6 +2043,8 @@ def _run_boltz2_pocket_maturation_round(
             "top_k": len(b2_stubs),
             "include_all_passed": True,
             "max_passed_eval": len(b2_stubs),
+            "recycling_steps": min(2, int(b2_cfg.get("recycling_steps", 3))),
+            "sampling_steps": min(75, int(b2_cfg.get("sampling_steps", 100))),
         },
     }
     logger.info(

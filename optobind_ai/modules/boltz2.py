@@ -584,9 +584,9 @@ def detect_optimal_boltz2_parallelism(
 
     avail_gb = free_gb if free_gb > 0.0 else total_gb
     if avail_gb >= 65.0:
-        workers = 4
+        workers = 6
     elif avail_gb >= 34.0:
-        workers = 3
+        workers = 4
     elif avail_gb >= 19.0:
         workers = 2
     else:

@@ -873,7 +873,7 @@ for i, t in enumerate(task_list, 1):
                 constraint_path=constraint_p if (constraint_p and constraint_p.exists()) else None,
                 num_trunk_recycles={recycles},
                 num_diffn_timesteps={diffn_steps},
-                num_diffn_samples={samples},
+                num_diffn_samples=min({samples}, int(t.get('samples', {samples}))),
                 use_esm_embeddings={use_esm},
                 low_memory=not is_high_vram,
             )
@@ -2671,6 +2671,7 @@ def run_differential_allostery_validation(
                 "fasta": str(apo_fa.resolve()),
                 "out": str(apo_out.resolve()),
                 "constraint": None,  # État OFF strictement non contraint
+                "samples": 2,
             })
             task_meta[apo_key] = (cand, "apo", has_rep)
 
@@ -2685,6 +2686,7 @@ def run_differential_allostery_validation(
                 "fasta": str(comp_fa.resolve()),
                 "out": str(comp_out.resolve()),
                 "constraint": None,  # Compétiteur strictement non contraint
+                "samples": 1,        # 1 sample suffit pour Sel(Mg2+) (poids 8/108 ; économise ~35 % sur Allostérie)
             })
             task_meta[comp_key] = (cand, "offtarget", True)
 
@@ -2743,7 +2745,7 @@ for i, t in enumerate(task_list, 1):
                 constraint_path=None,
                 num_trunk_recycles={recycles},
                 num_diffn_timesteps={diffn_steps},
-                num_diffn_samples={samples},
+                num_diffn_samples=min({samples}, int(t.get('samples', {samples}))),
                 use_esm_embeddings={use_esm},
                 low_memory=not is_high_vram,
             )
@@ -3171,19 +3173,26 @@ def run_unconstrained_chai_verification(
         task_map[t_key] = cand
 
     max_len = max((len(c.sequence.sequence) for c in finalists), default=150)
+    n_unc_workers = _detect_optimal_chai_workers(
+        len(tasks), max_len, use_cuda=bool(af_cfg.get("use_cuda", True)), cfg=af_cfg
+    )
+    unc_shards = _shard_tasks_for_workers(tasks, n_unc_workers)
+    n_active_unc = len(unc_shards)
     prelude = _chai_vram_cache_prelude(max_len)
     base_env = _resolve_chai_env()
-    sf = fasta_dir / "unconstrained_tasks.json"
-    sf.write_text(_json.dumps(tasks), encoding="utf-8")
+    threads_per_w = max(1, (os.cpu_count() or 4) // max(1, n_active_unc))
+    base_env["OMP_NUM_THREADS"] = str(threads_per_w)
+    base_env["MKL_NUM_THREADS"] = str(threads_per_w)
 
-    py_code = f"""
+    def _build_unc_py(sf_path: Path) -> str:
+        return f"""
 try:
 {textwrap.indent(prelude, "    ")}
 except Exception as exc:
     print(f"UNC_INIT_FAIL: {{exc}}", file=sys.stderr, flush=True)
     sys.exit(1)
 
-with open('{sf.as_posix()}', 'r', encoding='utf-8') as f:
+with open('{sf_path.as_posix()}', 'r', encoding='utf-8') as f:
     task_list = json.load(f)
 
 for t in task_list:
@@ -3207,13 +3216,40 @@ for t in task_list:
     except Exception as exc:
         print(f"UNC_FAIL:{{t['name']}}:{{exc}}", file=sys.stderr, flush=True)
 """
-    try:
-        proc_res = subprocess.run([sys.executable, "-u", "-c", py_code], env=base_env, check=False, capture_output=True, text=True)
-        if proc_res.returncode != 0 and proc_res.stderr:
-            logger.warning("  ⚠️ [UNCONSTRAINED] Code retour %d : %s", proc_res.returncode, proc_res.stderr.strip()[-200:])
-    except Exception as exc:
-        logger.warning("  ⚠️ [UNCONSTRAINED] Vérification libre interrompue : %s", exc)
-        return validation_results
+
+    if n_active_unc <= 1:
+        sf = fasta_dir / "unconstrained_tasks.json"
+        sf.write_text(_json.dumps(tasks), encoding="utf-8")
+        try:
+            proc_res = subprocess.run([sys.executable, "-u", "-c", _build_unc_py(sf)], env=base_env, check=False, capture_output=True, text=True)
+            if proc_res.returncode != 0 and proc_res.stderr:
+                logger.warning("  ⚠️ [UNCONSTRAINED] Code retour %d : %s", proc_res.returncode, proc_res.stderr.strip()[-200:])
+        except Exception as exc:
+            logger.warning("  ⚠️ [UNCONSTRAINED] Vérification libre interrompue : %s", exc)
+            return validation_results
+    else:
+        logger.info("  ⚡ [UNCONSTRAINED BATCH] %d worker(s) Chai-1 parallèles pour %d finaliste(s)...", n_active_unc, len(tasks))
+        procs: list[subprocess.Popen] = []
+        try:
+            for w_i, shard in enumerate(unc_shards):
+                sf_i = fasta_dir / f"unconstrained_tasks_w{w_i}.json"
+                sf_i.write_text(_json.dumps(shard), encoding="utf-8")
+                procs.append(
+                    subprocess.Popen(
+                        [sys.executable, "-u", "-c", _build_unc_py(sf_i)],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        env=base_env,
+                    )
+                )
+            for p_obj in procs:
+                out_txt, _ = p_obj.communicate()
+                if p_obj.returncode != 0 and out_txt:
+                    logger.warning("  ⚠️ [UNCONSTRAINED] Worker code %d : %s", p_obj.returncode, out_txt.strip()[-200:])
+        except Exception as exc:
+            logger.warning("  ⚠️ [UNCONSTRAINED] Vérification libre interrompue : %s", exc)
+            return validation_results
 
     for t_key, cand in task_map.items():
         t_dir = output_dir / t_key

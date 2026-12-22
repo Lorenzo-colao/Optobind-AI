@@ -2108,9 +2108,9 @@ class TestPdbBuilderAndOptimizations:
         # 2. Auto-scaling VRAM multi-GPU BoltzGen (T4 / L4 / A100-40 / A100-80 / >250 AA / CPU)
         assert detect_optimal_boltzgen_parallelism(32, 150, min_seq_len=120, free_vram_gb_override=14.8) == (1, 2)  # T4
         assert detect_optimal_boltzgen_parallelism(32, 150, min_seq_len=120, free_vram_gb_override=22.0) == (2, 2)  # L4
-        assert detect_optimal_boltzgen_parallelism(32, 150, min_seq_len=120, free_vram_gb_override=39.0) == (4, 3)  # A100-40
+        assert detect_optimal_boltzgen_parallelism(32, 150, min_seq_len=120, free_vram_gb_override=39.0) == (6, 2)  # A100-40 (6w × b=2, 2× diversité longueurs)
         w80, b80 = detect_optimal_boltzgen_parallelism(48, 150, min_seq_len=120, free_vram_gb_override=78.0)        # A100-80 / H100
-        assert w80 == 6 and b80 == 4
+        assert w80 == 8 and b80 == 3
         # Garde-fou longueur > 250 AA et > 400 AA sur A100-40
         w_big, b_big = detect_optimal_boltzgen_parallelism(20, 300, min_seq_len=260, free_vram_gb_override=39.0)
         assert w_big == 2 and b_big <= 2
@@ -2362,9 +2362,9 @@ class TestPdbBuilderAndOptimizations:
         # ── 2. Boltz-2 multi-workers auto-VRAM + repli anti-OOM réel ─────────
         assert detect_optimal_boltz2_parallelism(12, 150, free_vram_gb_override=15.0) == 1  # T4
         assert detect_optimal_boltz2_parallelism(12, 150, free_vram_gb_override=22.0) == 2  # L4
-        assert detect_optimal_boltz2_parallelism(12, 150, free_vram_gb_override=39.0) == 3  # A100-40
-        assert detect_optimal_boltz2_parallelism(12, 150, free_vram_gb_override=78.0) == 4  # A100-80 / H100
-        assert detect_optimal_boltz2_parallelism(12, 300, free_vram_gb_override=78.0) == 2  # >250 AA
+        assert detect_optimal_boltz2_parallelism(12, 150, free_vram_gb_override=39.0) == 4  # A100-40
+        assert detect_optimal_boltz2_parallelism(12, 150, free_vram_gb_override=78.0) == 6  # A100-80 / H100
+        assert detect_optimal_boltz2_parallelism(12, 300, free_vram_gb_override=78.0) == 3  # >250 AA
         assert detect_optimal_boltz2_parallelism(12, 450, free_vram_gb_override=78.0) == 1  # >400 AA
         assert detect_optimal_boltz2_parallelism(12, 150, use_cuda=False) == 1
 
@@ -2528,10 +2528,10 @@ class TestPdbBuilderAndOptimizations:
 
         # 1bis. Auto-scaling adaptatif OpenMM (VRAM × longueur AA)
         assert detect_optimal_md_parallelism(8, 150, free_vram_gb_override=15.0) == 1   # T4
-        assert detect_optimal_md_parallelism(8, 150, free_vram_gb_override=22.0) == 2   # L4
-        assert detect_optimal_md_parallelism(8, 150, free_vram_gb_override=39.0) == 4   # A100-40 (<=200 AA)
-        assert detect_optimal_md_parallelism(8, 300, free_vram_gb_override=39.0) == 2   # A100-40 (201-400 AA)
-        assert detect_optimal_md_parallelism(8, 300, free_vram_gb_override=78.0) == 3   # A100-80 (201-400 AA)
+        assert detect_optimal_md_parallelism(8, 150, free_vram_gb_override=22.0) == 3   # L4
+        assert detect_optimal_md_parallelism(8, 150, free_vram_gb_override=39.0) == 8   # A100-40 (<=200 AA -> 1 vague!)
+        assert detect_optimal_md_parallelism(8, 300, free_vram_gb_override=39.0) == 3   # A100-40 (201-400 AA)
+        assert detect_optimal_md_parallelism(8, 300, free_vram_gb_override=78.0) == 4   # A100-80 (201-400 AA)
         assert detect_optimal_md_parallelism(8, 550, free_vram_gb_override=78.0) == 2   # A100-80 (401-700 AA)
         assert detect_optimal_md_parallelism(8, 550, free_vram_gb_override=39.0) == 1   # A100-40 (>400 AA)
         assert detect_optimal_md_parallelism(8, 800, free_vram_gb_override=78.0) == 1   # >700 AA -> 1w partout
