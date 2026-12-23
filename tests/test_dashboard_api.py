@@ -514,5 +514,58 @@ class TestDashboardAPI(unittest.TestCase):
         self.assertLess(body2["ca_rmsd_a"], 0.05)
 
 
+class TestContigRescaling(unittest.TestCase):
+    """Vérifie que la taille AA choisie dans Pipeline Studio pilote les contigs auto."""
+
+    def test_single_motif_rescaling(self) -> None:
+        from optobind_ai.modules.pdb_builder import rescale_contigs_to_length
+
+        res = rescale_contigs_to_length("20-25,A1-12,38-63", 140, 170)
+        parts = res.split(",")
+        self.assertEqual(parts[1], "A1-12")
+        n_lo, n_hi = map(int, parts[0].split("-"))
+        c_lo, c_hi = map(int, parts[2].split("-"))
+        self.assertEqual(n_lo + 12 + c_lo, 140)
+        self.assertEqual(n_hi + 12 + c_hi, 170)
+
+    def test_multi_block_preserves_internal_linkers(self) -> None:
+        from optobind_ai.modules.pdb_builder import rescale_contigs_to_length
+
+        orig = "20-25,A1-1,3-7,A2-2,4-10,A3-3,3-8,A4-4,36-46"
+        res = rescale_contigs_to_length(orig, 130, 160)
+        self.assertIn("A1-1,3-7,A2-2,4-10,A3-3,3-8,A4-4", res)
+        parts = res.split(",")
+        n_lo, n_hi = map(int, parts[0].split("-"))
+        c_lo, c_hi = map(int, parts[-1].split("-"))
+        # 4 motif AA + (3+4+3=10) internal min, (7+10+8=25) internal max
+        self.assertEqual(n_lo + 4 + 10 + c_lo, 130)
+        self.assertEqual(n_hi + 4 + 25 + c_hi, 160)
+
+    def test_protein_binder_rescaling(self) -> None:
+        from optobind_ai.modules.pdb_builder import rescale_contigs_to_length
+
+        res = rescale_contigs_to_length("A1-144/0 70-100", 120, 150)
+        self.assertEqual(res, "A1-144/0 120-150")
+
+    def test_scaffolding_auto_uses_pipeline_length_and_respects_manual_override(self) -> None:
+        from optobind_ai.modules.scaffolding import _build_contigs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdb = Path(tmp) / "target.pdb"
+            pdb.write_text(
+                "REMARK   OPTOBIND CONTIGS: 20-25,A1-12,38-63\nEND\n",
+                encoding="utf-8",
+            )
+            # Mode auto -> rescalé sur backbone_len (140, 170)
+            auto_c = _build_contigs({"contigs": "auto"}, (140, 170), target_pdb=pdb)
+            self.assertIn(",A1-12,", auto_c)
+            parts = auto_c.split(",")
+            self.assertEqual(int(parts[0].split("-")[0]) + 12 + int(parts[2].split("-")[0]), 140)
+
+            # Override manuel -> strictement respecté
+            manual_c = _build_contigs({"contigs": "15-20,A1-12,25-35"}, (140, 170), target_pdb=pdb)
+            self.assertEqual(manual_c, "15-20,A1-12,25-35")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

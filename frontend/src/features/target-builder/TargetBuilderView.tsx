@@ -30,7 +30,7 @@ import {
 } from "lucide-react";
 import { api } from "@/api/client";
 import { ApiError, type PdbBuildResult, type PdbInspectResult } from "@/api/types";
-import { parseContigs, validateContigsAgainstLength } from "@/schemas/pipelineConfig";
+import { validateContigsAgainstLength } from "@/schemas/pipelineConfig";
 import { useStudioStore } from "@/store/useStudioStore";
 import { Badge, Button, InfoTooltip, PanelHeader, Slider, Switch, cn } from "@/ui/design-system";
 import type { MolstarFocusTarget } from "@/features/viewer-3d/MolstarViewport";
@@ -100,7 +100,7 @@ const MODE_CARDS: Array<{
 const WIZARD_STEPS: Array<{ id: WizardStep; title: string; short: string }> = [
   { id: 1, title: "1. PDB source", short: "Entrée" },
   { id: 2, title: "2. Site & Fluo", short: "Extraction" },
-  { id: 3, title: "3. Contigs & PDB", short: "Générer" },
+  { id: 3, title: "3. Construire", short: "Générer" },
 ];
 
 const SPRING = { type: "spring" as const, stiffness: 420, damping: 34, mass: 0.9 };
@@ -174,11 +174,9 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
   );
   const [outputName, setOutputName] = useState("");
 
-  const [lengthRange, setLengthRange] = useState<[number, number]>([
-    draftConfig.design.min_length || 120,
-    draftConfig.design.max_length || 150,
-  ]);
-  const [contigs, setContigs] = useState(draftConfig.rfdiffusion.contigs || "auto");
+  const pipelineMinLen = draftConfig.design.min_length || 120;
+  const pipelineMaxLen = draftConfig.design.max_length || 150;
+  const [contigs, setContigs] = useState("auto");
 
   const [inspectResult, setInspectResult] = useState<PdbInspectResult | null>(null);
   const [buildResult, setBuildResult] = useState<PdbBuildResult | null>(null);
@@ -222,20 +220,6 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
         setPreviewText(res.pdb_text);
         setPreviewFormat(res.format);
         setPreviewFilename(res.filename);
-        if (res.embedded_contigs && contigs === "auto") {
-          setContigs(res.embedded_contigs);
-          const parsed = parseContigs(res.embedded_contigs);
-          if (
-            parsed.ok &&
-            !parsed.isAuto &&
-            (parsed.totalMax < lengthRange[0] || parsed.totalMin > lengthRange[1])
-          ) {
-            setLengthRange([
-              Math.max(30, parsed.totalMin),
-              Math.min(500, Math.max(parsed.totalMin + 1, parsed.totalMax)),
-            ]);
-          }
-        }
       })
       .catch(() => {
         /* ignore if file doesn't exist yet */
@@ -270,7 +254,6 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
     setMode(tpl.mode);
     setBiosensorMode(true);
     setReporterDistance(tpl.reporterDistance);
-    setLengthRange(tpl.lengthRange);
     setPocketCutoff(tpl.pocketCutoff);
     setMaxAnchorResidues(tpl.maxAnchors);
     setHighlightedResidue(null);
@@ -321,7 +304,6 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
       setInspectResult(res);
       setBuildResult(null);
       setContigs("auto");
-      setLengthRange([120, 150]);
       setShowAdvancedContigs(false);
       setPreviewText(res.pdb_text);
       setPreviewFormat("pdb");
@@ -392,16 +374,8 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
       setPreviewText(prev.pdb_text);
       setPreviewFormat(prev.format);
       setPreviewFilename(prev.filename);
-      if (prev.embedded_contigs) {
-        setContigs(prev.embedded_contigs);
-        const parsed = parseContigs(prev.embedded_contigs);
-        if (parsed.ok && !parsed.isAuto) {
-          setLengthRange([
-            Math.max(30, parsed.totalMin),
-            Math.min(500, Math.max(parsed.totalMin + 1, parsed.totalMax)),
-          ]);
-        }
-      }
+      setContigs("auto");
+      setShowAdvancedContigs(false);
       setSuccessMsg(`PDB existant chargé (${prev.filename}) — prêt pour le pipeline ou modifiable.`);
     } catch (err) {
       setErr(err);
@@ -462,8 +436,8 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
         output_name: outputName.trim(),
         pocket_cutoff: pocketCutoff,
         max_anchor_residues: maxAnchorResidues,
-        min_length: lengthRange[0],
-        max_length: lengthRange[1],
+        min_length: pipelineMinLen,
+        max_length: pipelineMaxLen,
         reporter_distance: reporterDistance,
       };
       if (mode === "metal_site" && selectedEntity) payload.metal_id = selectedEntity;
@@ -483,7 +457,6 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
       setSource(res.output_pdb);
       setHighlightedResidue(null);
       if (res.ligand_sdf) setLigandPath(res.ligand_sdf);
-      if (res.contigs) setContigs(res.contigs);
       workspaceQuery.refetch();
       setSuccessMsg(`PDB créé : ${res.output_pdb} — vérifiez en 3D puis envoyez au Pipeline Studio.`);
     } catch (err) {
@@ -507,8 +480,8 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
   };
 
   const contigValidation = useMemo(
-    () => validateContigsAgainstLength(contigs, lengthRange[0], lengthRange[1]),
-    [contigs, lengthRange],
+    () => validateContigsAgainstLength(contigs, pipelineMinLen, pipelineMaxLen),
+    [contigs, pipelineMinLen, pipelineMaxLen],
   );
 
   const handleApplyToPipeline = () => {
@@ -529,11 +502,6 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
         ...cur.inputs,
         target: resolvedTarget,
         ligand: resolvedLigand,
-      },
-      design: {
-        ...cur.design,
-        min_length: lengthRange[0],
-        max_length: lengthRange[1],
       },
       rfdiffusion: {
         ...cur.rfdiffusion,
@@ -1302,34 +1270,6 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                       />
                     </div>
 
-                    {/* Dual-thumb AA Length slider */}
-                    <div className="space-y-2 rounded-[10px] bg-[var(--bg-subtle)]/70 px-4 py-3">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
-                          Taille de la protéine de novo
-                        </span>
-                        <Badge mono tone="accent">
-                          {lengthRange[0]} – {lengthRange[1]} AA
-                        </Badge>
-                      </div>
-                      <Slider
-                        value={lengthRange}
-                        min={30}
-                        max={500}
-                        step={1}
-                        minStepsBetweenThumbs={1}
-                        onValueChange={(vals) => {
-                          if (vals.length === 2) setLengthRange([vals[0], vals[1]]);
-                        }}
-                        aria-label="Plage de longueur en acides aminés"
-                      />
-                      <div className="font-mono-num flex justify-between text-[11px] text-[var(--text-muted)]">
-                        <span>30 AA</span>
-                        <span>265 AA</span>
-                        <span>500 AA</span>
-                      </div>
-                    </div>
-
                     {/* Primary Build Action Card with 1-glance summary */}
                     <div className="rounded-[12px] border border-[var(--accent)]/30 bg-[var(--accent-soft)]/50 p-4 space-y-3">
                       <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11.5px]">
@@ -1357,10 +1297,14 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                         <div className="truncate text-[var(--text-muted)]">
                           Taille :{" "}
                           <strong className="text-[var(--text-primary)]">
-                            {lengthRange[0]}–{lengthRange[1]} AA
+                            {pipelineMinLen}–{pipelineMaxLen} AA (Pipeline)
                           </strong>
                         </div>
                       </div>
+
+                      <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                        Le PDB généré contient uniquement ton site verrouillé{biosensorMode ? " + le fluorophore" : ""}. La taille finale en AA se règle librement dans <strong className="text-[var(--text-secondary)]">Pipeline Studio</strong> pour chaque run.
+                      </p>
 
                       <Button
                         variant="primary"
@@ -1400,7 +1344,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                       >
                         <div className="flex min-w-0 items-center gap-2">
                           <span className="text-[12px] font-semibold text-[var(--text-secondary)]">
-                            Contigs (plan d&apos;assemblage)
+                            Contigs avancés
                           </span>
                           <Badge
                             tone={!contigValidation.ok ? "fail" : contigs === "auto" ? "accent" : "pass"}
@@ -1424,9 +1368,8 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                           <ContigEditor
                             value={contigs}
                             onChange={setContigs}
-                            minLength={lengthRange[0]}
-                            maxLength={lengthRange[1]}
-                            onSyncLengthRange={setLengthRange}
+                            minLength={pipelineMinLen}
+                            maxLength={pipelineMaxLen}
                             onFocusResidue={(res) => setHighlightedResidue(res)}
                             defaultChain={defaultChain}
                           />

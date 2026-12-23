@@ -260,11 +260,13 @@ def _build_contigs(
                 _group_residues,
                 _parse_clean_pdb_atoms,
                 extract_embedded_contigs,
+                rescale_contigs_to_length,
                 synthesize_optimal_contigs,
             )
             embedded = extract_embedded_contigs(Path(target_pdb))
             if embedded:
-                return _normalize_contigs_for_rfdiffusion(embedded)
+                rescaled = rescale_contigs_to_length(embedded, lo, hi)
+                return _normalize_contigs_for_rfdiffusion(rescaled)
             atoms = _parse_clean_pdb_atoms(Path(target_pdb))
             prot_res = [r for r in _group_residues(atoms) if r["is_protein"]]
             if prot_res:

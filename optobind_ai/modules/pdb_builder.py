@@ -964,6 +964,76 @@ def synthesize_optimal_contigs(
     return ",".join(contig_parts), gap_details
 
 
+def rescale_contigs_to_length(
+    contigs_str: str,
+    min_length: int,
+    max_length: int,
+) -> str:
+    """
+    Adapte une chaîne de contigs embarquée dans un PDB cible (ex. ``20-25,A1-12,36-46``
+    ou ``20-25,A1-1,3-7,A2-2,4-10,A3-3,3-8,A4-4,36-46`` ou ``A1-144/0 70-100``) à la
+    taille cible ``[min_length, max_length]`` choisie dans Pipeline Studio.
+
+    - Les blocs de motif verrouillés (``A1-12``, ``A1-1``, …) et TOUS les linkers
+      internes calibrés sur les distances 3D Cα–Cα entre résidus du motif restent
+      strictement intacts (zéro distorsion stérique).
+    - Seules les extrémités d'échafaudage N-terminale (~35 %) et C-terminale (~65 %)
+      sont réajustées au budget AA demandé par le run.
+    - Un même PDB cible peut ainsi être réutilisé pour n'importe quelle longueur AA.
+    """
+    lo_tot = int(min_length)
+    hi_tot = max(lo_tot, int(max_length))
+    raw = str(contigs_str or "").strip().strip("[]'\" ")
+    if not raw:
+        return f"{lo_tot}-{hi_tot}"
+
+    # Cas 1 : Mode protein_binder ("A1-144/0 70-100" ou "A1-144/0,70-100")
+    if "/0" in raw:
+        prefix = raw.split("/0", 1)[0].strip()
+        return f"{prefix}/0 {lo_tot}-{hi_tot}" if prefix else f"{lo_tot}-{hi_tot}"
+
+    # Cas 2 : Mode motif scaffolding ("N-ter,A1-12,C-ter" ou multi-blocs avec linkers internes)
+    tokens = [t.strip() for t in re.split(r"[,/\s]+", raw) if t.strip() and t.strip() != "0"]
+    motif_indices: list[int] = []
+    n_motif = 0
+    for idx, tok in enumerate(tokens):
+        m = re.fullmatch(r"[A-Za-z](\d+)(?:-(\d+))?", tok)
+        if m:
+            a = int(m.group(1))
+            b = int(m.group(2) or a)
+            n_motif += max(1, b - a + 1)
+            motif_indices.append(idx)
+
+    if not motif_indices:
+        return f"{lo_tot}-{hi_tot}"
+
+    first_m = motif_indices[0]
+    last_m = motif_indices[-1]
+    core_tokens = tokens[first_m : last_m + 1]
+
+    # Calculer le budget des linkers internes (qui restent strictement intacts)
+    sum_internal_min = 0
+    sum_internal_max = 0
+    for tok in core_tokens:
+        m_rng = re.fullmatch(r"(\d+)(?:-(\d+))?", tok)
+        if m_rng:
+            r_lo = int(m_rng.group(1))
+            r_hi = int(m_rng.group(2) or r_lo)
+            sum_internal_min += r_lo
+            sum_internal_max += max(r_lo, r_hi)
+
+    rem_min = max(16, lo_tot - n_motif - sum_internal_min)
+    rem_max = max(rem_min + 8, hi_tot - n_motif - sum_internal_max)
+
+    n_ter_min = max(6, int(round(rem_min * 0.35)))
+    n_ter_max = max(n_ter_min + 4, int(round(rem_max * 0.35)))
+    c_ter_min = max(10, rem_min - n_ter_min)
+    c_ter_max = max(c_ter_min + 6, rem_max - n_ter_max)
+
+    out_parts = [f"{n_ter_min}-{n_ter_max}", *core_tokens, f"{c_ter_min}-{c_ter_max}"]
+    return ",".join(out_parts)
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # 6. Positionnement Allostérique Optimal sans Clash d'un Fluorophore Rapporteur
 # ──────────────────────────────────────────────────────────────────────────────

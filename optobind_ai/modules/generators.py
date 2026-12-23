@@ -39,6 +39,7 @@ from optobind_ai.modules.pdb_builder import (
     AA_3TO1,
     extract_biosensor_metadata,
     extract_embedded_contigs,
+    rescale_contigs_to_length,
 )
 from optobind_ai.utils.io_helpers import Scaffold, count_pdb_residues
 
@@ -896,10 +897,22 @@ def build_boltzgen_yaml(
     is_biosensor = meta.get("biosensor")
     target_lig_sdf = meta.get("target_ligand_sdf")
     reporter_sdf = meta.get("reporter_sdf")
-    embedded_contigs = pdb_summary["embedded_contigs"] or extract_embedded_contigs(target_pdb) or ""
+    raw_embedded = pdb_summary["embedded_contigs"] or extract_embedded_contigs(target_pdb) or ""
     metals = detect_target_metals(target_pdb)
 
     lo, hi = backbone_len
+    explicit_contigs = str((cfg or {}).get("contigs", "") or "").strip()
+    if explicit_contigs and explicit_contigs.lower() != "auto":
+        embedded_contigs = explicit_contigs
+    elif raw_embedded:
+        embedded_contigs = rescale_contigs_to_length(raw_embedded, lo, hi)
+        if embedded_contigs != raw_embedded:
+            _log.info(
+                f"  [BoltzGen] Contigs adaptés à la taille du run ({lo}-{hi} AA) : "
+                f"{raw_embedded} → {embedded_contigs}"
+            )
+    else:
+        embedded_contigs = ""
     entities: list[dict[str, Any]] = []
     next_id_ord = ord("A")
     use_3d_motif = bool((cfg or {}).get("boltzgen_3d_motif", True))
