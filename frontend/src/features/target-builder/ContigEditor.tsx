@@ -278,8 +278,8 @@ export function ContigEditor({
                     "font-mono-num flex min-w-[26px] cursor-pointer items-center justify-center gap-0.5 overflow-hidden rounded-[3px] px-1 text-[10px] font-semibold transition-all",
                     seg.kind === "fixed"
                       ? active
-                        ? "bg-[var(--accent)] text-white ring-1 ring-[var(--text-primary)]"
-                        : "bg-[var(--accent)]/85 text-white hover:bg-[var(--accent)]"
+                        ? "bg-[var(--accent-solid)] text-white ring-1 ring-[var(--text-primary)]"
+                        : "bg-[var(--accent-solid)]/85 text-white hover:bg-[var(--accent-solid)]"
                       : active
                         ? "border border-[var(--accent)] bg-[var(--bg-hover)] text-[var(--text-primary)]"
                         : "border border-[var(--border)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]",
