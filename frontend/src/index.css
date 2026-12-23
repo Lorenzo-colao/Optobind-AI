@@ -110,8 +110,36 @@
 
 .bento-card {
   background-color: var(--bg-surface);
+  border: 1px solid var(--card-border);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-card);
+}
+
+/* Native dark-mode styling for Mol* built-in right viewport toolbar & popovers */
+[data-theme="dark"] .msp-plugin .msp-viewport-controls-buttons {
+  background: transparent !important;
+}
+[data-theme="dark"] .msp-plugin .msp-viewport-controls-buttons button,
+[data-theme="dark"] .msp-plugin .msp-viewport-controls-buttons .msp-btn,
+[data-theme="dark"] .msp-plugin .msp-viewport-controls-buttons .msp-btn-icon,
+[data-theme="dark"] .msp-plugin .msp-viewport-controls-buttons .msp-btn-link-toggle-off {
+  background-color: rgba(22, 28, 42, 0.92) !important;
+  border: 1px solid rgba(125, 155, 210, 0.18) !important;
+  border-radius: 8px !important;
+  color: #cbd5e8 !important;
+}
+[data-theme="dark"] .msp-plugin .msp-viewport-controls-buttons button:hover,
+[data-theme="dark"] .msp-plugin .msp-viewport-controls-buttons .msp-btn:hover,
+[data-theme="dark"] .msp-plugin .msp-viewport-controls-buttons .msp-btn-icon:hover {
+  background-color: #1d2538 !important;
+  border-color: rgba(104, 160, 255, 0.45) !important;
+  color: #68a0ff !important;
+}
+[data-theme="dark"] .msp-plugin .msp-viewport-controls-panel {
+  background-color: #151b29 !important;
+  border: 1px solid rgba(125, 155, 210, 0.22) !important;
+  border-radius: 10px !important;
+  color: #f1f5ff !important;
 }
 
 /* Split pane resize handles — invisible gutter that reveals a soft accent handle on hover */

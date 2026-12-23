@@ -494,7 +494,7 @@ export function ScatterParetoChart({
         yAxisIndex: 0,
         brushStyle: {
           borderWidth: 1,
-          color: "rgba(99, 102, 241, 0.14)",
+          color: "rgba(104, 160, 255, 0.16)",
           borderColor: c.accent,
         },
         throttleType: "debounce",

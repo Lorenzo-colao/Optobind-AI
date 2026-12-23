@@ -583,7 +583,7 @@ export function OverviewView() {
               iconBg="var(--accent-soft)"
               iconColor="var(--accent)"
               sparkValues={stats.sparkScores}
-              sparkColor="#6366f1"
+              sparkColor="#68a0ff"
               loading={runsQuery.isLoading}
             />
 
@@ -611,7 +611,7 @@ export function OverviewView() {
               iconBg="var(--status-pass-soft)"
               iconColor="var(--status-pass)"
               sparkValues={stats.sparkPassed}
-              sparkColor="#10b981"
+              sparkColor="#38d9c0"
               valueClassName={stats.totalPassed > 0 ? "text-[var(--status-pass)]" : undefined}
               loading={runsQuery.isLoading}
             />
@@ -636,7 +636,7 @@ export function OverviewView() {
               iconBg="var(--status-warn-soft)"
               iconColor="var(--status-warn)"
               sparkValues={stats.sparkPlddt}
-              sparkColor="#f59e0b"
+              sparkColor="#f5b742"
               loading={runsQuery.isLoading}
             />
           </section>

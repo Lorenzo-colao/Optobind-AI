@@ -122,11 +122,11 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
     const areaGradient = new echarts.graphic.LinearGradient(0, 0, 0, 1, [
       {
         offset: 0,
-        color: isPassMetric ? "rgba(16, 185, 129, 0.22)" : "rgba(99, 102, 241, 0.20)",
+        color: isPassMetric ? "rgba(56, 217, 192, 0.24)" : "rgba(104, 160, 255, 0.24)",
       },
       {
         offset: 1,
-        color: isPassMetric ? "rgba(16, 185, 129, 0.0)" : "rgba(99, 102, 241, 0.0)",
+        color: isPassMetric ? "rgba(56, 217, 192, 0.0)" : "rgba(104, 160, 255, 0.0)",
       },
     ]);
 

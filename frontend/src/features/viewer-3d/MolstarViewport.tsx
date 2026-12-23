@@ -202,8 +202,8 @@ export function MolstarViewport({
   filename,
 }: MolstarViewportProps) {
   const theme = useStudioStore((s) => s.theme);
-  const bgHex = theme === "light" ? 0xf8fafc : 0x111622;
-  const bgCss = theme === "light" ? "#f8fafc" : "#111622";
+  const bgHex = theme === "light" ? 0xf8fafc : 0x121622;
+  const bgCss = theme === "light" ? "#f8fafc" : "#121622";
 
   const isSuperposeMode = Array.isArray(structures) && structures.length > 0;
 

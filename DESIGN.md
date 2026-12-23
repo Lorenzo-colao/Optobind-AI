@@ -24,26 +24,27 @@ OptoBind Studio v3 pairs **modern Bento analytics ergonomics** with **clinical s
 
 ## 2. Color Tokens (CSS Variables)
 
-### Dark Mode (`[data-theme="dark"]` — Midnight Obsidian, never `#000000`)
+### Dark Mode (`[data-theme="dark"]` — Deep Midnight Obsidian & Cobalt Sapphire)
 | Token | Hex | Role |
 |---|---|---|
-| `--bg-canvas` | `#0B0E14` | Primary workspace ground |
-| `--bg-rail` | `#10141E` | Left navigation rail |
-| `--bg-surface` | `#141925` | Floating `.bento-card` panels, inspector, data grid |
-| `--bg-subtle` | `#1B2232` | Segmented pill wells, inputs, recessed headers |
-| `--bg-hover` | `#222B3E` | Interactive hover surface |
-| `--molstar-bg` | `#111622` | Calibrated Mol* 3D dark canvas |
-| `--border` | `rgba(148,163,184,0.14)` | Subtle dividers & card edges |
-| `--border-strong` | `rgba(148,163,184,0.24)` | Active outlines & grabber pills |
-| `--text-primary` | `#F8FAFC` | Primary ink, headings, KPI numerals |
-| `--text-secondary` | `#CBD5E1` | Descriptions, body labels, table cells |
-| `--text-muted` | `#8B9BB4` | Units, metadata, placeholders |
-| `--accent` | `#6366F1` | Luminous Indigo primary accent |
-| `--accent-hover` | `#7579F7` | Hover state for primary accent |
-| `--accent-soft` | `rgba(99, 102, 241, 0.16)` | Selected pills, active nav tint |
-| `--status-pass` | `#10B981` | Validated / PASS / connected GPU |
-| `--status-warn` | `#F59E0B` | Warning / Apo superposition contrast |
-| `--status-fail` | `#F43F5E` | Rejected / FAIL / clash / error |
+| `--bg-canvas` | `#090C11` | Deep midnight workspace ground |
+| `--bg-rail` | `#0E111A` | Left navigation rail |
+| `--bg-surface` | `#111520` | Floating `.bento-card` panels, inspector, data grid |
+| `--bg-subtle` | `#161C2A` | Segmented pill wells, KPI tiles, inputs |
+| `--bg-hover` | `#1D2538` | Interactive hover surface |
+| `--molstar-bg` | `#121622` | Calibrated Mol* 3D dark canvas |
+| `--border` | `rgba(125,155,210,0.14)` | Crisp sapphire-slate hairlines |
+| `--border-strong` | `rgba(125,155,210,0.26)` | Active outlines & grabber pills |
+| `--text-primary` | `#F1F5FF` | Primary ink, headings, KPI numerals |
+| `--text-secondary` | `#CBD5E8` | Descriptions, body labels, table cells |
+| `--text-muted` | `#8292B0` | Units, metadata, placeholders |
+| `--accent` | `#68A0FF` | Luminous Cobalt-Sapphire text, icons & active pills |
+| `--accent-solid` | `#3B6EF5` | Solid primary CTAs & brand mark |
+| `--accent-hover` | `#4E7EF7` | Hover state for primary CTA |
+| `--accent-soft` | `rgba(59, 110, 245, 0.17)` | Selected rows, active nav tint |
+| `--status-pass` | `#38D9C0` | Validated / PASS / Aqua-Mint metrics |
+| `--status-warn` | `#F5B742` | Warm Gold warnings & thresholds |
+| `--status-fail` | `#F66282` | Coral-Rose FAIL / clash / error |
 
 ### Light Mode (`[data-theme="light"]` — Airy Cool Alabaster)
 | Token | Hex | Role |

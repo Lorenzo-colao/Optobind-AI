@@ -86,11 +86,11 @@ export function PlddtChart({
 
     const isDark = theme === "dark";
     const chartFont = '"Inter Variable", "Inter", system-ui, -apple-system, sans-serif';
-    const textPrimary = isDark ? "#f8fafc" : "#0f172a";
-    const textMuted = isDark ? "#8b9bb4" : "#64748b";
-    const borderCol = isDark ? "rgba(148,163,184,0.16)" : "#e5e9f2";
-    const surfaceBg = isDark ? "#141925" : "#ffffff";
-    const accent = isDark ? "#6366f1" : "#4f46e5";
+    const textPrimary = isDark ? "#f1f5ff" : "#0f172a";
+    const textMuted = isDark ? "#8292b0" : "#64748b";
+    const borderCol = isDark ? "rgba(125,155,210,0.16)" : "#e5e9f2";
+    const surfaceBg = isDark ? "#111520" : "#ffffff";
+    const accent = isDark ? "#68a0ff" : "#3b6ef5";
 
     const xLabels = values.map((_, i) => String(i + 1));
 
