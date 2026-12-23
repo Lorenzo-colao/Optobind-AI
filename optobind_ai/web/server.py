@@ -9,10 +9,13 @@ Serveur Web local Starlette + Uvicorn pour **OptoBind Studio** :
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import csv
 import io
 import json
+import math
+import mimetypes
 import os
 from pathlib import Path
 import re
@@ -31,9 +34,20 @@ with warnings.catch_warnings():
 import yaml
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from starlette.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    Response,
+    StreamingResponse,
+)
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
+
+try:
+    import numpy as np
+except Exception:  # pragma: no cover
+    np = None  # type: ignore[assignment]
 
 from optobind_ai.modules.biophysics import (
     analyze_cysteines,
@@ -50,10 +64,26 @@ from optobind_ai.modules.pdb_builder import (
 )
 from optobind_ai.utils.config import DEFAULT_CONFIG, load_config
 from optobind_ai.utils.io_helpers import count_pdb_residues, read_fasta
+from optobind_ai.web import presets as preset_store
+
+try:
+    from optobind_ai.web.schemas import export_config_json_schema
+except Exception:  # pragma: no cover - pydantic may be absent in minimal envs
+    export_config_json_schema = None  # type: ignore[assignment]
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+DIST_DIR = Path(__file__).resolve().parent / "dist"
 BRIDGE_STATE_FILE = PROJECT_ROOT / "outputs" / ".colab_bridge.json"
+
+ALL_STRUCTURE_KINDS: tuple[str, ...] = (
+    "predicted",
+    "boltz2",
+    "apo",
+    "md_holo",
+    "md_apo",
+    "scaffold",
+)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -205,32 +235,291 @@ def _compute_fallback_composite(row: dict[str, Any]) -> float:
 
 
 def _resolve_variant_pdb(run_dir: Path, variant_name: str, kind: str = "predicted") -> Path | None:
-    """Localise le fichier PDB/CIF d'un variant (indépendamment des chemins Linux Colab d'origine)."""
+    """
+    Localise le fichier PDB/CIF d'un variant selon ``kind`` :
+      - ``predicted`` : ``pdbs/<variant>/pred.pdb`` ou ``*.pdb``/``*.cif`` (hors ``boltz2*``)
+      - ``boltz2``    : ``pdbs/<variant>/boltz2_pred.pdb`` ou ``pdbs/<variant>/*boltz2*.cif|pdb``
+      - ``apo``       : ``pdbs/<variant>__apo/pred.pdb`` ou ``*.cif|pdb``
+      - ``md_holo``   : ``pdbs/<variant>/_openmm_md/holo/pred_md_final.pdb``
+      - ``md_apo``    : ``pdbs/<variant>/_openmm_md/apo/pred_md_final.pdb``
+      - ``scaffold``  : ``pdbs/<scaffold>.pdb``
+    """
     pdbs_dir = run_dir / "pdbs"
     if not pdbs_dir.is_dir():
         return None
 
-    if kind == "predicted":
-        v_dir = pdbs_dir / variant_name
+    k = str(kind or "predicted").strip().lower()
+    v_dir = pdbs_dir / variant_name
+
+    if k == "predicted":
         if v_dir.is_dir():
-            for pat in ("pred.pdb", "*.pdb", "pred.model_idx_0.cif", "*.cif"):
-                matches = sorted(v_dir.glob(pat))
+            exact = v_dir / "pred.pdb"
+            if exact.is_file():
+                return exact
+            for pat in ("*.pdb", "pred.model_idx_0.cif", "*.cif"):
+                matches = [
+                    p for p in sorted(v_dir.glob(pat))
+                    if p.is_file() and "boltz2" not in p.name.lower()
+                ]
                 if matches:
                     return matches[0]
         direct = pdbs_dir / f"{variant_name}_pred.pdb"
         if direct.is_file():
             return direct
+        return None
 
-    # Fallback scaffold
-    m = re.match(r"(.+_scaffold_\d+)_seq_\d+", variant_name)
-    scaf_stem = m.group(1) if m else variant_name
-    for cand in (
-        pdbs_dir / f"{scaf_stem}.pdb",
-        *sorted(pdbs_dir.glob(f"{scaf_stem}*.pdb")),
-    ):
-        if cand.is_file():
-            return cand
+    if k == "boltz2":
+        if v_dir.is_dir():
+            exact = v_dir / "boltz2_pred.pdb"
+            if exact.is_file():
+                return exact
+            for pat in ("*boltz2*.pdb", "*boltz2*.cif"):
+                matches = [p for p in sorted(v_dir.glob(pat)) if p.is_file()]
+                if matches:
+                    return matches[0]
+        return None
+
+    if k == "apo":
+        apo_dir = pdbs_dir / f"{variant_name}__apo"
+        if apo_dir.is_dir():
+            exact = apo_dir / "pred.pdb"
+            if exact.is_file():
+                return exact
+            for pat in ("*.pdb", "pred.model_idx_0.cif", "*.cif"):
+                matches = [p for p in sorted(apo_dir.glob(pat)) if p.is_file()]
+                if matches:
+                    return matches[0]
+        direct = pdbs_dir / f"{variant_name}__apo_pred.pdb"
+        if direct.is_file():
+            return direct
+        return None
+
+    if k == "md_holo":
+        cand = v_dir / "_openmm_md" / "holo" / "pred_md_final.pdb"
+        return cand if cand.is_file() else None
+
+    if k == "md_apo":
+        cand = v_dir / "_openmm_md" / "apo" / "pred_md_final.pdb"
+        return cand if cand.is_file() else None
+
+    if k == "scaffold":
+        m = re.match(r"(.+_scaffold_\d+)_seq_\d+", variant_name)
+        scaf_stem = m.group(1) if m else variant_name
+        for cand in (
+            pdbs_dir / f"{scaf_stem}.pdb",
+            *sorted(pdbs_dir.glob(f"{scaf_stem}*.pdb")),
+        ):
+            if cand.is_file():
+                return cand
+        return None
+
     return None
+
+
+def _available_structures(run_dir: Path, variant_name: str) -> list[str]:
+    return [k for k in ALL_STRUCTURE_KINDS if _resolve_variant_pdb(run_dir, variant_name, kind=k) is not None]
+
+
+def _load_md_validation_map(run_dir: Path) -> dict[str, dict[str, str]]:
+    md_csv = run_dir / "reports" / "md_validation.csv"
+    if not md_csv.is_file():
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    try:
+        with md_csv.open("r", encoding="utf-8-sig", errors="ignore") as fh:
+            for row in csv.DictReader(fh):
+                vn = str(row.get("variant_name", "")).strip()
+                if vn:
+                    out[vn] = row
+    except Exception:
+        return {}
+    return out
+
+
+def _enrich_row_with_md(row: dict[str, Any], md_row: dict[str, str] | None) -> dict[str, Any]:
+    if not md_row:
+        return row
+    merged = dict(row)
+    for k, v in md_row.items():
+        if k in ("variant_name", "passed"):
+            continue
+        cur = merged.get(k)
+        if cur in (None, "", "N/A", "None") and v not in (None, "", "None"):
+            merged[k] = v
+    return merged
+
+
+def _parse_per_residue_plddt(pdb_path: Path) -> tuple[list[float], list[int]]:
+    """Extrait les B-factors des atomes CA (pLDDT par résidu) arrondis à 1 décimale."""
+    plddts: list[float] = []
+    resnums: list[int] = []
+    seen: set[tuple[str, int, str]] = set()
+    try:
+        if pdb_path.suffix.lower() in (".cif", ".mmcif"):
+            lines = pdb_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+            headers: list[str] = []
+            in_atom = False
+            for ln in lines:
+                s = ln.strip()
+                if s.startswith("_atom_site."):
+                    in_atom = True
+                    headers.append(s)
+                    continue
+                if in_atom and (not s or s.startswith("#") or s.startswith("loop_")):
+                    if plddts:
+                        break
+                    in_atom = False
+                    headers = []
+                    continue
+                if in_atom and headers and (s.startswith("ATOM") or s.startswith("HETATM")):
+                    parts = s.split()
+                    if len(parts) < len(headers):
+                        continue
+                    idx_map = {h: i for i, h in enumerate(headers)}
+                    if parts[idx_map.get("_atom_site.group_PDB", 0)] != "ATOM":
+                        continue
+                    atom_name = parts[idx_map.get("_atom_site.label_atom_id", idx_map.get("_atom_site.auth_atom_id", 0))]
+                    if atom_name != "CA":
+                        continue
+                    ch_i = idx_map.get("_atom_site.auth_asym_id", idx_map.get("_atom_site.label_asym_id"))
+                    seq_i = idx_map.get("_atom_site.auth_seq_id", idx_map.get("_atom_site.label_seq_id"))
+                    b_i = idx_map.get("_atom_site.B_iso_or_equiv")
+                    if seq_i is None or b_i is None:
+                        continue
+                    ch = parts[ch_i] if ch_i is not None else "A"
+                    try:
+                        rseq = int(parts[seq_i])
+                        bval = float(parts[b_i])
+                    except ValueError:
+                        continue
+                    key = (ch, rseq, "")
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    if 0.0 < bval <= 1.0:
+                        bval *= 100.0
+                    plddts.append(round(bval, 1))
+                    resnums.append(rseq)
+            return plddts, resnums
+
+        for ln in pdb_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if not ln.startswith("ATOM  "):
+                continue
+            if ln[12:16].strip() != "CA":
+                continue
+            ch = ln[21]
+            ins = ln[26].strip()
+            try:
+                rseq = int(ln[22:26].strip())
+                bval = float(ln[60:66].strip())
+            except ValueError:
+                continue
+            key = (ch, rseq, ins)
+            if key in seen:
+                continue
+            seen.add(key)
+            plddts.append(round(bval, 1))
+            resnums.append(rseq)
+    except Exception:
+        return [], []
+    if plddts and max(plddts) <= 1.0:
+        plddts = [round(v * 100.0, 1) for v in plddts]
+    return plddts, resnums
+
+
+def _parse_pocket_positions(pdb_path: Path, cutoff_a: float = 5.0) -> list[int]:
+    """Retourne les numéros de résidus protéiques ayant au moins un atome à <= 5 Å d'un ligand HETATM."""
+    water_res = {"HOH", "WAT", "TIP", "DOD"}
+    lig_coords: list[tuple[float, float, float]] = []
+    prot_atoms: list[tuple[int, float, float, float]] = []
+    cutoff_sq = cutoff_a * cutoff_a
+    if pdb_path.suffix.lower() != ".pdb":
+        return []
+    try:
+        for ln in pdb_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if ln.startswith("HETATM"):
+                rname = ln[17:20].strip().upper()
+                if rname in water_res:
+                    continue
+                try:
+                    lig_coords.append((float(ln[30:38]), float(ln[38:46]), float(ln[46:54])))
+                except ValueError:
+                    continue
+            elif ln.startswith("ATOM  "):
+                try:
+                    rseq = int(ln[22:26].strip())
+                    prot_atoms.append((rseq, float(ln[30:38]), float(ln[38:46]), float(ln[46:54])))
+                except ValueError:
+                    continue
+    except Exception:
+        return []
+    if not lig_coords or not prot_atoms:
+        return []
+    pocket: set[int] = set()
+    for rseq, px, py, pz in prot_atoms:
+        if rseq in pocket:
+            continue
+        for lx, ly, lz in lig_coords:
+            dx = px - lx
+            dy = py - ly
+            dz = pz - lz
+            if dx * dx + dy * dy + dz * dz <= cutoff_sq:
+                pocket.add(rseq)
+                break
+    return sorted(pocket)
+
+
+def _parse_motif_positions(contigs: str | None) -> list[int]:
+    """Extrait les numéros de résidus verrouillés depuis une chaîne de contigs."""
+    if not contigs or contigs.strip().lower() == "auto":
+        return []
+    positions: set[int] = set()
+    for chain_seg in contigs.split("/"):
+        for tok in chain_seg.split(","):
+            m = re.match(r"^[A-Za-z](\d+)(?:-(\d+))?$", tok.strip())
+            if m:
+                start = int(m.group(1))
+                end = int(m.group(2)) if m.group(2) else start
+                if start <= end and (end - start) < 500:
+                    positions.update(range(start, end + 1))
+    return sorted(positions)
+
+
+def _parse_liability_positions(details: str | None) -> list[int]:
+    """Extrait les positions de résidus depuis ``liabilities_details`` (ex. 'NG(12), DG45, pos 78')."""
+    if not details or str(details).strip() in ("", "N/A", "None", "OK"):
+        return []
+    positions: set[int] = set()
+    text = str(details)
+    for m in re.finditer(r"(?:[A-Z]{2,3}\s*\(?(\d+)\)?|pos(?:ition)?\s*[:=]?\s*(\d+)|[A-Z](\d+))", text):
+        grp = m.group(1) or m.group(2) or m.group(3)
+        if grp:
+            try:
+                val = int(grp)
+                if 1 <= val <= 5000:
+                    positions.add(val)
+            except ValueError:
+                continue
+    return sorted(positions)
+
+
+def _load_pae_matrix(pae_path: Path, max_dim: int = 64) -> tuple[list[list[float]] | None, int | None, int | None]:
+    """Charge ``pae.npy``, sous-échantillonne si N > 64 (stride ceil(N/64)) et arrondit à 1 décimale."""
+    if np is None or not pae_path.is_file():
+        return None, None, None
+    try:
+        arr = np.load(str(pae_path), allow_pickle=False)
+        if arr.ndim == 3:
+            arr = arr[0]
+        if arr.ndim != 2 or arr.shape[0] == 0 or arr.shape[1] == 0:
+            return None, None, None
+        n = int(max(arr.shape[0], arr.shape[1]))
+        stride = int(math.ceil(n / float(max_dim))) if n > max_dim else 1
+        sub = arr[::stride, ::stride]
+        rounded = np.round(sub.astype(np.float64), 1)
+        return rounded.tolist(), stride, int(arr.shape[0])
+    except Exception:
+        return None, None, None
 
 
 def _parse_run_summary(run_id: str, run_dir: Path, origin: str) -> dict[str, Any]:
@@ -248,7 +537,10 @@ def _parse_run_summary(run_id: str, run_dir: Path, origin: str) -> dict[str, Any
     is_dry = False
     if validated:
         first_v = validated[0]["variant_name"]
-        pred_p = _resolve_variant_pdb(run_dir, first_v, "predicted")
+        pred_p = (
+            _resolve_variant_pdb(run_dir, first_v, "predicted")
+            or _resolve_variant_pdb(run_dir, first_v, "boltz2")
+        )
         if pred_p and pred_p.is_file():
             head = pred_p.read_text(encoding="utf-8", errors="ignore")[:120]
             if "DRY-RUN" in head:
@@ -276,8 +568,83 @@ def _parse_run_summary(run_id: str, run_dir: Path, origin: str) -> dict[str, Any
 # ──────────────────────────────────────────────────────────────────────────────
 
 async def homepage(request: Request) -> Response:
+    dist_index = DIST_DIR / "index.html"
+    use_legacy = request.query_params.get("legacy") == "1"
+    if dist_index.is_file() and not use_legacy:
+        return HTMLResponse(dist_index.read_text(encoding="utf-8"))
     index_file = STATIC_DIR / "index.html"
     return HTMLResponse(index_file.read_text(encoding="utf-8"))
+
+
+async def serve_dist_asset(request: Request) -> Response:
+    """Sert dynamiquement ``optobind_ai/web/dist/assets/*`` (sans redémarrage après rebuild)."""
+    asset_rel = request.path_params.get("asset_path", "")
+    assets_root = (DIST_DIR / "assets").resolve()
+    if not assets_root.is_dir():
+        return JSONResponse({"error": "Assets dist introuvables."}, status_code=404)
+    cand = (assets_root / asset_rel).resolve()
+    if not cand.is_relative_to(assets_root) or not cand.is_file():
+        return JSONResponse({"error": "Asset introuvable."}, status_code=404)
+    media_type, _ = mimetypes.guess_type(str(cand))
+    return FileResponse(cand, media_type=media_type or "application/octet-stream")
+
+
+async def api_schema(request: Request) -> JSONResponse:
+    if export_config_json_schema is None:
+        return JSONResponse(
+            {"error": "Pydantic v2 requis pour exporter le schéma de configuration."},
+            status_code=503,
+        )
+    return JSONResponse({
+        "schema": export_config_json_schema(),
+        "defaults": DEFAULT_CONFIG,
+    })
+
+
+async def api_presets_list(request: Request) -> JSONResponse:
+    return JSONResponse({"presets": preset_store.list_presets()})
+
+
+async def api_presets_get(request: Request) -> JSONResponse:
+    preset_id = request.path_params["preset_id"]
+    preset = preset_store.get_preset(preset_id)
+    if preset is None:
+        return JSONResponse({"error": f"Preset '{preset_id}' introuvable."}, status_code=404)
+    return JSONResponse(preset)
+
+
+async def api_presets_save(request: Request) -> JSONResponse:
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Corps JSON invalide."}, status_code=400)
+    name = str(body.get("name", "")).strip()
+    description = str(body.get("description", "")).strip()
+    config = body.get("config")
+    preset_id = body.get("preset_id") or body.get("id") or None
+    try:
+        saved = preset_store.save_preset(
+            name=name,
+            config=config,
+            description=description,
+            preset_id=str(preset_id) if preset_id else None,
+        )
+        return JSONResponse(saved, status_code=201)
+    except PermissionError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_presets_delete(request: Request) -> JSONResponse:
+    preset_id = request.path_params["preset_id"]
+    try:
+        deleted = preset_store.delete_preset(preset_id)
+    except PermissionError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    if not deleted:
+        return JSONResponse({"error": f"Preset '{preset_id}' introuvable."}, status_code=404)
+    return JSONResponse({"deleted": preset_id})
 
 
 async def api_workspace(request: Request) -> JSONResponse:
@@ -502,57 +869,86 @@ def _strip_ansi(s: str) -> str:
 
 
 def _stage_from_log_line(line: str, cur_stage: str, cur_pct: int) -> tuple[str, int]:
-    if "MODULE 1" in line or "Scaffolding" in line:
-        return "scaffolding", max(cur_pct, 12)
-    if "Scaffold [" in line:
-        return cur_stage, min(35, cur_pct + 6)
-    if "MODULE 2" in line or "Séquençage" in line:
-        return "sequencing", max(cur_pct, 40)
-    if "Smart Pre-Filter" in line:
-        return "prefilter", max(cur_pct, 55)
-    if "MODULE 3-Refine" in line or "AUTO-REFINE" in line:
-        return "refinement", max(cur_pct, 80)
-    if "MODULE 4" in line or "OpenMM Relaxation" in line:
-        return "md", max(cur_pct, 96)
-    if "MODULE 3quater" in line or "BOLTZ-2 MATURATION" in line:
-        return "boltz2", max(cur_pct, 93)
-    if "MODULE 3ter" in line or "BOLTZ-2 BATCH" in line or "Validation Orthogonale & Affinité Boltz-2" in line:
-        return "boltz2", max(cur_pct, 90)
-    if "MODULE 3bis" in line or "ALLOSTERY BATCH" in line or "Validation Allostérique" in line:
-        return "allostery", max(cur_pct, 85)
-    if "[Allostery " in line and "terminé" in line:
-        return cur_stage, min(89, cur_pct + 2)
-    if "MODULE 3" in line or "Validation (" in line:
-        return "validation", max(cur_pct, 62)
-    if "pLDDT=" in line and ("PASS" in line or "FAIL" in line):
-        return cur_stage, min(84, cur_pct + 6)
-    if "Solubilité Protein-Sol" in line:
-        return "solubility", max(cur_pct, 93)
-    if "RAPPORT :" in line or "Rapport sauvegardé" in line:
-        return "reporting", max(cur_pct, 97)
+    """Détecte les 11 étapes du pipeline OptoBind-AI depuis les logs temps réel."""
     if "Pipeline OptoBind-AI terminé avec succès" in line or "Pipeline terminé avec succès" in line or "Run terminé avec succès" in line:
         return "completed", 100
+    if "MODULE 4" in line or "OpenMM Relaxation" in line or "Mini-MD" in line or "Solubilité Protein-Sol" in line or "RAPPORT :" in line or "Rapport sauvegardé" in line:
+        return "md_reporting", max(cur_pct, 94)
+    if "MODULE 3quater" in line or "BOLTZ-2 MATURATION" in line or "Maturation Poche" in line:
+        return "maturation", max(cur_pct, 88)
+    if "MODULE 3ter" in line or "BOLTZ-2 BATCH" in line or "Validation Orthogonale & Affinité Boltz-2" in line:
+        return "boltz2", max(cur_pct, 82)
+    if "MULTI-STATE SWITCH" in line or "Multi-State Switch" in line or "SWITCH DESIGN" in line or "Design Négatif" in line:
+        return "switch_design", max(cur_pct, 76)
+    if "MODULE 3bis" in line or "ALLOSTERY BATCH" in line or "Validation Allostérique" in line:
+        return "allostery", max(cur_pct, 70)
+    if "[Allostery " in line and "terminé" in line:
+        return cur_stage, min(75, cur_pct + 2)
+    if "MODULE 3-Refine" in line or "AUTO-REFINE" in line or "SolubleMPNN" in line:
+        return "auto_refine", max(cur_pct, 64)
+    if "Haute Précision" in line or "Chai-1 HQ" in line or "MODULE 3" in line or "Validation (" in line:
+        if "Express" in line:
+            return "chai_express", max(cur_pct, 46)
+        return "chai_hq", max(cur_pct, 55)
+    if "Express" in line and ("Chai" in line or "Entonnoir" in line or "Passe 1" in line):
+        return "chai_express", max(cur_pct, 46)
+    if "pLDDT=" in line and ("PASS" in line or "FAIL" in line):
+        return cur_stage, min(63, cur_pct + 4)
+    if "Smart Pre-Filter" in line or "Pre-Filter" in line:
+        return "prefilter", max(cur_pct, 36)
+    if "MODULE 2" in line or "Séquençage" in line or "LigandMPNN" in line or "ProteinMPNN" in line:
+        return "ligandmpnn", max(cur_pct, 26)
+    if "MODULE 1" in line or "Scaffolding" in line or "BoltzGen" in line or "RFdiffusion" in line or "BindCraft" in line:
+        return "boltzgen", max(cur_pct, 10)
+    if "Scaffold [" in line:
+        return cur_stage, min(24, cur_pct + 4)
     return cur_stage, cur_pct
 
 
-async def api_job_start(request: Request) -> JSONResponse:
-    body = await request.json()
-    exec_mode = str(body.get("execution_mode", "colab")).strip()  # colab | local_wsl | dry_run
-    cfg_dict = body.get("config") or DEFAULT_CONFIG
-    target_rel = str(body.get("target", "inputs/targets/zn2+_site.pdb"))
-    ligand_rel = str(body.get("ligand", "inputs/ligands/DFHBI-1T.sdf"))
-    skip_val = bool(body.get("skip_validation", False))
+def _deep_merge_dicts(base: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
+    merged = json.loads(json.dumps(base))
+    for k, v in overrides.items():
+        if isinstance(v, dict) and isinstance(merged.get(k), dict):
+            merged[k] = _deep_merge_dicts(merged[k], v)
+        else:
+            merged[k] = v
+    return merged
 
-    target_path = (PROJECT_ROOT / target_rel).resolve()
-    ligand_path = (PROJECT_ROOT / ligand_rel).resolve()
-    if not target_path.is_file():
-        return JSONResponse({"error": f"Fichier PDB cible introuvable : {target_rel}"}, status_code=400)
-    if not ligand_path.is_file():
-        return JSONResponse({"error": f"Fichier ligand introuvable : {ligand_rel}"}, status_code=400)
 
-    run_id = body.get("run_id") or f"run_{int(time.time())}"
+def _serialize_job_status(run_id: str, job: dict[str, Any], offset: int = 0) -> dict[str, Any]:
+    logs = job["logs"]
+    end_t = job["finished_at"] or time.time()
+    return {
+        "run_id": run_id,
+        "mode": job["mode"],
+        "status": job["status"],
+        "stage": job["stage"],
+        "progress_pct": job["progress_pct"],
+        "elapsed_sec": round(end_t - job["started_at"], 1),
+        "started_at": job["started_at"],
+        "finished_at": job["finished_at"],
+        "logs": logs[offset:] if offset < len(logs) else [],
+        "next_offset": len(logs),
+    }
+
+
+def _to_project_rel_or_abs(path: Path) -> str:
+    try:
+        return path.resolve().relative_to(PROJECT_ROOT.resolve()).as_posix()
+    except ValueError:
+        return str(path.resolve())
+
+
+def _launch_job(
+    *,
+    run_id: str,
+    exec_mode: str,
+    cfg_dict: dict[str, Any],
+    target_path: Path,
+    ligand_path: Path,
+    skip_val: bool = False,
+) -> JSONResponse:
     run_id = re.sub(r"[^A-Za-z0-9_-]+", "_", str(run_id))
-
     cfg_yaml_str = yaml.safe_dump(cfg_dict, sort_keys=False, allow_unicode=True)
 
     # ── MODE 1 : Exécution GPU distante sur Google Colab ─────────────────────
@@ -638,6 +1034,9 @@ async def api_job_start(request: Request) -> JSONResponse:
     cfg_file = run_cfg_dir / f"{run_id}.yaml"
     cfg_file.write_text(cfg_yaml_str, encoding="utf-8")
 
+    target_arg = _to_project_rel_or_abs(target_path)
+    ligand_arg = _to_project_rel_or_abs(ligand_path)
+
     job_state = {
         "run_id": run_id,
         "mode": exec_mode,
@@ -669,21 +1068,20 @@ async def api_job_start(request: Request) -> JSONResponse:
                 f"cd /tmp/optobind_project && "
                 f'PYTHONIOENCODING=utf-8 "$WSL_PY" -u orchestrator.py '
                 f"--run-id {run_id} --config '{rel_cfg_posix}' "
-                f"--target '{target_rel}' --ligand '{ligand_rel}' --output-dir outputs"
+                f"--target '{target_arg}' --ligand '{ligand_arg}' --output-dir outputs"
             )
             if skip_val:
                 bash_cmd += " --skip-validation"
             cmd = ["wsl", "-d", "Ubuntu", "-e", "bash", "-c", bash_cmd]
         else:
-            # Chemins POSIX relatifs à PROJECT_ROOT pour compatibilité totale Windows natif ET redirection WSL2
             cmd = [
                 sys.executable,
                 "-u",
                 "orchestrator.py",
                 "--run-id", run_id,
                 "--config", rel_cfg_posix,
-                "--target", target_rel,
-                "--ligand", ligand_rel,
+                "--target", target_arg,
+                "--ligand", ligand_arg,
                 "--output-dir", "outputs",
             ]
             if is_dry:
@@ -694,7 +1092,6 @@ async def api_job_start(request: Request) -> JSONResponse:
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
         if is_dry:
-            # Exécuter le dry-run directement en Python natif ultra-rapide sans détour WSL2 inutile
             env["OPTOBIND_NO_WSL_REDIRECT"] = "1"
 
         try:
@@ -736,6 +1133,162 @@ async def api_job_start(request: Request) -> JSONResponse:
     return JSONResponse({"run_id": run_id, "status": "running", "mode": exec_mode})
 
 
+async def api_job_start(request: Request) -> JSONResponse:
+    body = await request.json()
+    exec_mode = str(body.get("execution_mode", "colab")).strip()  # colab | local_wsl | dry_run
+    cfg_dict = body.get("config") or DEFAULT_CONFIG
+    target_rel = str(body.get("target", "inputs/targets/zn2+_site.pdb"))
+    ligand_rel = str(body.get("ligand", "inputs/ligands/DFHBI-1T.sdf"))
+    skip_val = bool(body.get("skip_validation", False))
+
+    target_path = (PROJECT_ROOT / target_rel).resolve()
+    ligand_path = (PROJECT_ROOT / ligand_rel).resolve()
+    if not target_path.is_file():
+        return JSONResponse({"error": f"Fichier PDB cible introuvable : {target_rel}"}, status_code=400)
+    if not ligand_path.is_file():
+        return JSONResponse({"error": f"Fichier ligand introuvable : {ligand_rel}"}, status_code=400)
+
+    run_id = body.get("run_id") or f"run_{int(time.time())}"
+    return _launch_job(
+        run_id=str(run_id),
+        exec_mode=exec_mode,
+        cfg_dict=cfg_dict,
+        target_path=target_path,
+        ligand_path=ligand_path,
+        skip_val=skip_val,
+    )
+
+
+async def api_jobs_list(request: Request) -> JSONResponse:
+    items = [
+        _serialize_job_status(rid, job, offset=0)
+        for rid, job in sorted(
+            RUNTIME.jobs.items(),
+            key=lambda kv: kv[1].get("started_at", 0.0),
+            reverse=True,
+        )
+    ]
+    return JSONResponse({"jobs": items})
+
+
+async def api_job_stream(request: Request) -> Response:
+    """Flux SSE temps réel (``text/event-stream``) poussant ``JobStatus`` toutes les ~0.8s."""
+    run_id = request.path_params["run_id"]
+    if run_id not in RUNTIME.jobs:
+        return JSONResponse({"error": "Job inconnu."}, status_code=404)
+    try:
+        start_offset = max(0, int(request.query_params.get("offset", "0")))
+    except ValueError:
+        start_offset = 0
+
+    async def _event_gen():
+        offset = start_offset
+        while True:
+            job = RUNTIME.jobs.get(run_id)
+            if job is None:
+                break
+            payload = _serialize_job_status(run_id, job, offset=offset)
+            offset = int(payload["next_offset"])
+            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            if payload["status"] in ("completed", "failed", "cancelled"):
+                break
+            if await request.is_disconnected():
+                break
+            await asyncio.sleep(0.8)
+
+    return StreamingResponse(
+        _event_gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+async def api_job_rerun_stage(request: Request) -> JSONResponse:
+    """Clone un run existant depuis son snapshot ``inputs/``, fusionne ``overrides`` et relance."""
+    src_run_id = request.path_params["run_id"]
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+
+    runs_map = _discover_run_directories()
+    if src_run_id in runs_map:
+        run_dir = runs_map[src_run_id][0]
+    else:
+        cand_dir = PROJECT_ROOT / "outputs" / src_run_id
+        run_dir = cand_dir if cand_dir.is_dir() else None  # type: ignore[assignment]
+
+    if run_dir is None or not run_dir.is_dir():
+        return JSONResponse({"error": f"Run source '{src_run_id}' introuvable."}, status_code=404)
+
+    inputs_dir = run_dir / "inputs"
+    cfg_dict: dict[str, Any] | None = None
+    cfg_candidates = [
+        inputs_dir / "default.yaml",
+        inputs_dir / "config.yaml",
+        *(sorted(inputs_dir.glob("*.yaml")) + sorted(inputs_dir.glob("*.yml")) if inputs_dir.is_dir() else []),
+        PROJECT_ROOT / "outputs" / "_job_configs" / f"{src_run_id}.yaml",
+    ]
+    for c_path in cfg_candidates:
+        if c_path.is_file():
+            try:
+                loaded = yaml.safe_load(c_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    cfg_dict = loaded
+                    break
+            except Exception:
+                continue
+
+    if cfg_dict is None:
+        cfg_dict = json.loads(json.dumps(DEFAULT_CONFIG))
+
+    overrides = body.get("overrides")
+    if isinstance(overrides, dict):
+        cfg_dict = _deep_merge_dicts(cfg_dict, overrides)
+
+    # Localiser PDB cible et ligand depuis le snapshot (ou fallback config)
+    target_path: Path | None = None
+    ligand_path: Path | None = None
+    if inputs_dir.is_dir():
+        pdbs = sorted(inputs_dir.glob("*.pdb"))
+        ligs = sorted(list(inputs_dir.glob("*.sdf")) + list(inputs_dir.glob("*.mol")))
+        if pdbs:
+            target_path = pdbs[0]
+        if ligs:
+            ligand_path = ligs[0]
+
+    if target_path is None:
+        rel_t = str(body.get("target") or cfg_dict.get("inputs", {}).get("target", ""))
+        if rel_t and (PROJECT_ROOT / rel_t).is_file():
+            target_path = (PROJECT_ROOT / rel_t).resolve()
+    if ligand_path is None:
+        rel_l = str(body.get("ligand") or cfg_dict.get("inputs", {}).get("ligand", ""))
+        if rel_l and (PROJECT_ROOT / rel_l).is_file():
+            ligand_path = (PROJECT_ROOT / rel_l).resolve()
+
+    if target_path is None or not target_path.is_file():
+        return JSONResponse({"error": f"PDB cible introuvable dans le snapshot de '{src_run_id}'."}, status_code=400)
+    if ligand_path is None or not ligand_path.is_file():
+        return JSONResponse({"error": f"Ligand introuvable dans le snapshot de '{src_run_id}'."}, status_code=400)
+
+    exec_mode = str(body.get("execution_mode", "dry_run" if not RUNTIME.colab_url else "colab")).strip()
+    skip_val = bool(body.get("skip_validation", False))
+    new_run_id = body.get("new_run_id") or f"{src_run_id}_rerun_{int(time.time())}"
+
+    return _launch_job(
+        run_id=str(new_run_id),
+        exec_mode=exec_mode,
+        cfg_dict=cfg_dict,
+        target_path=target_path,
+        ligand_path=ligand_path,
+        skip_val=skip_val,
+    )
+
+
 def _sync_colab_archive(run_id: str, job_state: dict[str, Any]) -> None:
     """Télécharge et extrait automatiquement l'archive complète du run Colab dans outputs/<run_id>/."""
     try:
@@ -763,18 +1316,7 @@ async def api_job_status(request: Request) -> JSONResponse:
     if not job:
         return JSONResponse({"error": "Job inconnu."}, status_code=404)
     offset = int(request.query_params.get("offset", "0"))
-    logs = job["logs"]
-    end_t = job["finished_at"] or time.time()
-    return JSONResponse({
-        "run_id": run_id,
-        "mode": job["mode"],
-        "status": job["status"],
-        "stage": job["stage"],
-        "progress_pct": job["progress_pct"],
-        "elapsed_sec": round(end_t - job["started_at"], 1),
-        "logs": logs[offset:] if offset < len(logs) else [],
-        "next_offset": len(logs),
-    })
+    return JSONResponse(_serialize_job_status(run_id, job, offset=offset))
 
 
 async def api_job_cancel(request: Request) -> JSONResponse:
@@ -826,6 +1368,8 @@ async def api_run_detail(request: Request) -> JSONResponse:
     with csv_path.open("r", encoding="utf-8-sig", errors="ignore") as fh:
         raw_rows = list(csv.DictReader(fh))
 
+    md_map = _load_md_validation_map(run_dir)
+
     enriched: list[dict[str, Any]] = []
     for r in raw_rows:
         v_name = r.get("variant_name", "")
@@ -837,16 +1381,25 @@ async def api_run_detail(request: Request) -> JSONResponse:
                 if entries:
                     seq_str = entries[0][1]
 
-        pred_file = _resolve_variant_pdb(run_dir, v_name, "predicted")
-        scaf_file = _resolve_variant_pdb(run_dir, v_name, "scaffold")
-        comp = _compute_fallback_composite(r)
+        r_merged = _enrich_row_with_md(r, md_map.get(v_name))
+        avail = _available_structures(run_dir, v_name)
+        comp = _compute_fallback_composite(r_merged)
+        fail_reasons = r_merged.get("fail_reasons")
+        if fail_reasons in (None, ""):
+            fail_reasons = "OK" if r_merged.get("passed") == "True" else ""
 
         enriched.append({
-            **r,
+            **r_merged,
             "sequence": seq_str,
             "composite_score": f"{comp:.1f}",
-            "has_predicted_pdb": pred_file is not None,
-            "has_scaffold_pdb": scaf_file is not None,
+            "fail_reasons": fail_reasons,
+            "available_structures": avail,
+            "has_predicted_pdb": ("predicted" in avail) or ("boltz2" in avail),
+            "has_boltz2_pdb": "boltz2" in avail,
+            "has_apo_pdb": "apo" in avail,
+            "has_md_holo_pdb": "md_holo" in avail,
+            "has_md_apo_pdb": "md_apo" in avail,
+            "has_scaffold_pdb": "scaffold" in avail,
         })
 
     enriched.sort(
@@ -877,7 +1430,13 @@ async def api_run_detail(request: Request) -> JSONResponse:
 async def api_run_structure(request: Request) -> JSONResponse:
     run_id = request.path_params["run_id"]
     variant_name = request.path_params["variant_name"]
-    kind = request.query_params.get("kind", "predicted")
+    kind = str(request.query_params.get("kind", "predicted")).strip().lower()
+
+    if kind not in ALL_STRUCTURE_KINDS:
+        return JSONResponse(
+            {"error": f"Type de structure invalide '{kind}'. Attendu : {', '.join(ALL_STRUCTURE_KINDS)}."},
+            status_code=400,
+        )
 
     runs_map = _discover_run_directories()
     if run_id not in runs_map:
@@ -885,12 +1444,20 @@ async def api_run_structure(request: Request) -> JSONResponse:
 
     run_dir, _ = runs_map[run_id]
     pdb_p = _resolve_variant_pdb(run_dir, variant_name, kind=kind)
+    resolved_kind = kind
     if pdb_p is None and kind == "predicted":
-        pdb_p = _resolve_variant_pdb(run_dir, variant_name, kind="scaffold")
-        kind = "scaffold"
+        for fallback_kind in ("boltz2", "scaffold"):
+            cand = _resolve_variant_pdb(run_dir, variant_name, kind=fallback_kind)
+            if cand is not None:
+                pdb_p = cand
+                resolved_kind = fallback_kind
+                break
 
     if pdb_p is None or not pdb_p.is_file():
-        return JSONResponse({"error": f"Aucune structure 3D disponible pour {variant_name}."}, status_code=404)
+        return JSONResponse(
+            {"error": f"Aucune structure 3D '{kind}' disponible pour {variant_name}."},
+            status_code=404,
+        )
 
     if pdb_p.suffix.lower() == ".pdb":
         try:
@@ -904,13 +1471,219 @@ async def api_run_structure(request: Request) -> JSONResponse:
 
     return JSONResponse({
         "variant_name": variant_name,
-        "kind": kind,
+        "kind": resolved_kind,
+        "requested_kind": kind,
         "filename": pdb_p.name,
         "format": "cif" if pdb_p.suffix.lower() in (".cif", ".mmcif") else "pdb",
         "pdb_text": pdb_p.read_text(encoding="utf-8", errors="ignore"),
         "metal_coordination": metal_info,
         "cysteines": cys_info,
     })
+
+
+async def api_run_variant_diagnostics(request: Request) -> JSONResponse:
+    """Retourne les diagnostics détaillés d'un variant (pLDDT par résidu, PAE, poche, MD)."""
+    run_id = request.path_params["run_id"]
+    variant_name = request.path_params["variant_name"]
+
+    runs_map = _discover_run_directories()
+    if run_id not in runs_map:
+        return JSONResponse({"error": f"Run '{run_id}' introuvable."}, status_code=404)
+
+    run_dir, _ = runs_map[run_id]
+    csv_path = run_dir / "reports" / "report.csv"
+    variant_row: dict[str, str] = {}
+    if csv_path.is_file():
+        with csv_path.open("r", encoding="utf-8-sig", errors="ignore") as fh:
+            for row in csv.DictReader(fh):
+                if row.get("variant_name") == variant_name:
+                    variant_row = row
+                    break
+
+    avail = _available_structures(run_dir, variant_name)
+    if not variant_row and not avail:
+        return JSONResponse({"error": f"Variant '{variant_name}' introuvable dans '{run_id}'."}, status_code=404)
+
+    seq_str = variant_row.get("sequence", "")
+    if not seq_str:
+        fa_file = run_dir / "fasta" / f"{variant_name}.fasta"
+        if fa_file.is_file():
+            entries = list(read_fasta(fa_file))
+            if entries:
+                seq_str = entries[0][1]
+
+    # Source structure pour pLDDT par résidu & détection de poche
+    plddt_source = None
+    diag_pdb: Path | None = None
+    for cand_kind in ("predicted", "boltz2", "md_holo", "scaffold"):
+        p = _resolve_variant_pdb(run_dir, variant_name, kind=cand_kind)
+        if p is not None and p.is_file():
+            diag_pdb = p
+            plddt_source = cand_kind
+            break
+
+    per_res_plddt: list[float] = []
+    per_res_nums: list[int] = []
+    pocket_positions: list[int] = []
+    motif_positions: list[int] = []
+    if diag_pdb is not None:
+        per_res_plddt, per_res_nums = _parse_per_residue_plddt(diag_pdb)
+        pocket_positions = _parse_pocket_positions(diag_pdb, cutoff_a=5.0)
+        embedded = extract_embedded_contigs(diag_pdb)
+        motif_positions = _parse_motif_positions(embedded)
+
+    if not motif_positions:
+        scaf_pdb = _resolve_variant_pdb(run_dir, variant_name, kind="scaffold")
+        if scaf_pdb is not None and scaf_pdb.is_file():
+            motif_positions = _parse_motif_positions(extract_embedded_contigs(scaf_pdb))
+    if not motif_positions:
+        inputs_dir = run_dir / "inputs"
+        if inputs_dir.is_dir():
+            for tgt in sorted(inputs_dir.glob("*.pdb")):
+                motif_positions = _parse_motif_positions(extract_embedded_contigs(tgt))
+                if motif_positions:
+                    break
+
+    liability_positions = _parse_liability_positions(variant_row.get("liabilities_details"))
+
+    # Matrice PAE (sous-échantillonnée si N > 64, arrondie à 1 décimale)
+    pae_path = run_dir / "pdbs" / variant_name / "pae.npy"
+    pae_matrix, pae_stride, pae_size = _load_pae_matrix(pae_path, max_dim=64)
+
+    md_map = _load_md_validation_map(run_dir)
+    md_metrics = md_map.get(variant_name)
+
+    seq_len = len(seq_str) if seq_str else (
+        int(_safe_float(variant_row.get("sequence_length"), 0.0)) or len(per_res_plddt)
+    )
+
+    return JSONResponse({
+        "run_id": run_id,
+        "variant_name": variant_name,
+        "available_structures": avail,
+        "sequence": seq_str,
+        "sequence_length": seq_len,
+        "plddt_source": plddt_source,
+        "per_residue_plddt": per_res_plddt,
+        "per_residue_resnums": per_res_nums,
+        "pae_matrix": pae_matrix,
+        "pae_stride": pae_stride,
+        "pae_size": pae_size,
+        "motif_positions": motif_positions,
+        "pocket_positions": pocket_positions,
+        "liability_positions": liability_positions,
+        "md_metrics": md_metrics,
+        "fail_reasons": variant_row.get("fail_reasons", ""),
+    })
+
+
+async def api_run_export(request: Request) -> Response:
+    """Exporte une sélection de variants aux formats ``fasta``, ``csv``, ``json`` ou ``pdb_zip``."""
+    run_id = request.path_params["run_id"]
+    runs_map = _discover_run_directories()
+    if run_id not in runs_map:
+        return JSONResponse({"error": f"Run '{run_id}' introuvable."}, status_code=404)
+
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Corps JSON invalide."}, status_code=400)
+
+    fmt = str(body.get("format", "csv")).strip().lower()
+    raw_names = body.get("variant_names")
+    wanted: set[str] | None = None
+    if isinstance(raw_names, list) and len(raw_names) > 0:
+        wanted = {str(n).strip() for n in raw_names if str(n).strip()}
+
+    if fmt not in ("fasta", "csv", "json", "pdb_zip"):
+        return JSONResponse(
+            {"error": f"Format d'export invalide '{fmt}'. Attendu : fasta, csv, json, pdb_zip."},
+            status_code=400,
+        )
+
+    run_dir, _ = runs_map[run_id]
+    csv_path = run_dir / "reports" / "report.csv"
+    md_map = _load_md_validation_map(run_dir)
+    selected_rows: list[dict[str, Any]] = []
+    with csv_path.open("r", encoding="utf-8-sig", errors="ignore") as fh:
+        for r in csv.DictReader(fh):
+            vn = r.get("variant_name", "")
+            if wanted is not None and vn not in wanted:
+                continue
+            r_merged = _enrich_row_with_md(r, md_map.get(vn))
+            if not r_merged.get("sequence"):
+                fa_file = run_dir / "fasta" / f"{vn}.fasta"
+                if fa_file.is_file():
+                    entries = list(read_fasta(fa_file))
+                    if entries:
+                        r_merged["sequence"] = entries[0][1]
+            selected_rows.append(r_merged)
+
+    if not selected_rows:
+        return JSONResponse({"error": "Aucun variant correspondant à la sélection."}, status_code=404)
+
+    if fmt == "fasta":
+        lines = []
+        for r in selected_rows:
+            vn = r.get("variant_name", "variant")
+            comp = r.get("composite_score", "")
+            seq = r.get("sequence", "")
+            lines.append(f">{vn} composite={comp}\n{seq}\n")
+        content = "".join(lines).encode("utf-8")
+        return Response(
+            content=content,
+            media_type="text/plain; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{run_id}_selected.fasta"'},
+        )
+
+    if fmt == "csv":
+        fieldnames: list[str] = []
+        for r in selected_rows:
+            for k in r.keys():
+                if k not in fieldnames:
+                    fieldnames.append(k)
+        buf = io.StringIO()
+        writer = csv.DictWriter(buf, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(selected_rows)
+        return Response(
+            content=buf.getvalue().encode("utf-8-sig"),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{run_id}_selected.csv"'},
+        )
+
+    if fmt == "json":
+        payload = json.dumps(
+            {"run_id": run_id, "count": len(selected_rows), "variants": selected_rows},
+            indent=2,
+            ensure_ascii=False,
+        ).encode("utf-8")
+        return Response(
+            content=payload,
+            media_type="application/json; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{run_id}_selected.json"'},
+        )
+
+    # pdb_zip
+    zbuf = io.BytesIO()
+    n_files = 0
+    with zipfile.ZipFile(zbuf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for r in selected_rows:
+            vn = r.get("variant_name", "")
+            if not vn:
+                continue
+            for kind in ALL_STRUCTURE_KINDS:
+                p = _resolve_variant_pdb(run_dir, vn, kind=kind)
+                if p is not None and p.is_file():
+                    zf.write(p, arcname=f"{vn}/{kind}_{p.name}")
+                    n_files += 1
+    if n_files == 0:
+        return JSONResponse({"error": "Aucune structure PDB/CIF trouvée pour la sélection."}, status_code=404)
+    return Response(
+        content=zbuf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{run_id}_selected_pdbs.zip"'},
+    )
 
 
 async def api_run_download(request: Request) -> Response:
@@ -965,7 +1738,13 @@ STATIC_DIR.mkdir(parents=True, exist_ok=True)
 
 routes = [
     Route("/", homepage, methods=["GET"]),
+    Route("/assets/{asset_path:path}", serve_dist_asset, methods=["GET"]),
     Route("/api/workspace", api_workspace, methods=["GET"]),
+    Route("/api/schema", api_schema, methods=["GET"]),
+    Route("/api/presets", api_presets_list, methods=["GET"]),
+    Route("/api/presets", api_presets_save, methods=["POST"]),
+    Route("/api/presets/{preset_id}", api_presets_get, methods=["GET"]),
+    Route("/api/presets/{preset_id}", api_presets_delete, methods=["DELETE"]),
     Route("/api/pdb/preview", api_pdb_preview, methods=["GET"]),
     Route("/api/pdb/inspect", api_pdb_inspect, methods=["POST"]),
     Route("/api/pdb/build", api_pdb_build, methods=["POST"]),
@@ -974,12 +1753,17 @@ routes = [
     Route("/api/colab/connect", api_colab_connect, methods=["POST"]),
     Route("/api/colab/disconnect", api_colab_disconnect, methods=["POST"]),
     Route("/api/colab/status", api_colab_status, methods=["GET"]),
+    Route("/api/jobs", api_jobs_list, methods=["GET"]),
     Route("/api/jobs/start", api_job_start, methods=["POST"]),
-    Route("/api/jobs/{run_id}", api_job_status, methods=["GET"]),
+    Route("/api/jobs/{run_id}/stream", api_job_stream, methods=["GET"]),
+    Route("/api/jobs/{run_id}/rerun-stage", api_job_rerun_stage, methods=["POST"]),
     Route("/api/jobs/{run_id}/cancel", api_job_cancel, methods=["POST"]),
+    Route("/api/jobs/{run_id}", api_job_status, methods=["GET"]),
     Route("/api/runs", api_list_runs, methods=["GET"]),
     Route("/api/runs/{run_id}", api_run_detail, methods=["GET"]),
     Route("/api/runs/{run_id}/structure/{variant_name}", api_run_structure, methods=["GET"]),
+    Route("/api/runs/{run_id}/variant/{variant_name}/diagnostics", api_run_variant_diagnostics, methods=["GET"]),
+    Route("/api/runs/{run_id}/export", api_run_export, methods=["POST"]),
     Route("/api/runs/{run_id}/download/{file_kind}", api_run_download, methods=["GET"]),
     Route("/api/dna/optimize", api_dna_optimize, methods=["POST"]),
     Mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static"),

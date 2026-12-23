@@ -31,20 +31,11 @@ export default defineConfig({
     chunkSizeWarningLimit: 1200,
     rollupOptions: {
       output: {
-        manualChunks: {
-          echarts: ["echarts"],
-          motion: ["framer-motion"],
-          tanstack: ["@tanstack/react-table", "@tanstack/react-virtual", "@tanstack/react-query"],
-          radix: [
-            "@radix-ui/react-dialog",
-            "@radix-ui/react-dropdown-menu",
-            "@radix-ui/react-popover",
-            "@radix-ui/react-select",
-            "@radix-ui/react-slider",
-            "@radix-ui/react-switch",
-            "@radix-ui/react-tabs",
-            "@radix-ui/react-tooltip",
-          ],
+        manualChunks(id) {
+          if (id.includes("node_modules/echarts") || id.includes("node_modules/zrender")) return "echarts";
+          if (id.includes("node_modules/framer-motion") || id.includes("node_modules/motion")) return "motion";
+          if (id.includes("node_modules/@tanstack")) return "tanstack";
+          return undefined;
         },
       },
     },

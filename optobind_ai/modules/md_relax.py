@@ -215,6 +215,7 @@ def compute_md_stability_score(
     apo_lig_rmsd_a    : float | None = None,
     apo_photo_mean    : float | None = None,
     holo_clashes      : int = 0,
+    scoring_weights   : dict[str, float] | None = None,
 ) -> float:
     """
     Calcule le score **Wet-Lab Readiness MD (0–100)** à partir de la trajectoire
@@ -228,18 +229,25 @@ def compute_md_stability_score(
     def _cl(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
         return max(lo, min(hi, v))
 
+    w = scoring_weights or {}
+    w_lig = float(w.get("holo_lig_rmsd", 35.0))
+    w_prot = float(w.get("holo_prot_rmsd", 25.0))
+    w_photo = float(w.get("holo_photo_mean", 20.0))
+    w_on_off = float(w.get("on_off_contrast", 20.0))
+    p_clash = float(w.get("penalty_clash", 8.0))
+
     total_w = 0.0
     acc = 0.0
 
     if holo_lig_rmsd_a is not None and math.isfinite(holo_lig_rmsd_a):
-        acc += 35.0 * _cl(1.0 - max(0.0, holo_lig_rmsd_a - 1.5) / 3.5)
-        total_w += 35.0
+        acc += w_lig * _cl(1.0 - max(0.0, holo_lig_rmsd_a - 1.5) / 3.5)
+        total_w += w_lig
     if holo_prot_rmsd_a is not None and math.isfinite(holo_prot_rmsd_a):
-        acc += 25.0 * _cl(1.0 - max(0.0, holo_prot_rmsd_a - 1.5) / 3.0)
-        total_w += 25.0
+        acc += w_prot * _cl(1.0 - max(0.0, holo_prot_rmsd_a - 1.5) / 3.0)
+        total_w += w_prot
     if holo_photo_mean is not None and math.isfinite(holo_photo_mean):
-        acc += 20.0 * _cl(holo_photo_mean / 75.0)
-        total_w += 20.0
+        acc += w_photo * _cl(holo_photo_mean / 75.0)
+        total_w += w_photo
 
     # Contraste dynamique ON/OFF (si état Apo simulé)
     dyn_parts: list[float] = []
@@ -260,13 +268,13 @@ def compute_md_stability_score(
         delta_p = holo_photo_mean - apo_photo_mean
         dyn_parts.append(_cl(delta_p / 25.0))
     if dyn_parts:
-        acc += 20.0 * (sum(dyn_parts) / len(dyn_parts))
-        total_w += 20.0
+        acc += w_on_off * (sum(dyn_parts) / len(dyn_parts))
+        total_w += w_on_off
 
     if total_w <= 0.0:
         return 0.0
 
-    raw = 100.0 * (acc / total_w) - 8.0 * max(0, int(holo_clashes))
+    raw = 100.0 * (acc / total_w) - p_clash * max(0, int(holo_clashes))
     return round(_cl(raw, 0.0, 100.0), 1)
 
 

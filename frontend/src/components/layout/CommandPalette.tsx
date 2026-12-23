@@ -63,6 +63,9 @@ export function CommandPalette({
       onMouseDown={() => setOpen(false)}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Palette de commandes"
         className="w-[min(92vw,540px)] overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)]"
         onMouseDown={(e) => e.stopPropagation()}
       >

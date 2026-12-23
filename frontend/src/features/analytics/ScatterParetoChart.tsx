@@ -1,0 +1,605 @@
+import * as React from "react";
+import * as echarts from "echarts";
+import { BoxSelect, TrendingUp, X } from "lucide-react";
+import type { VariantRow } from "@/api/types";
+import { useStudioStore } from "@/store/useStudioStore";
+import { Button, cn } from "@/ui/design-system";
+import {
+  AXIS_CANDIDATES,
+  COMPARE_TINTS,
+  VIRIDIS_STOPS,
+  computeParetoFrontier,
+  formatMetricValue,
+  getMetricDef,
+  isPassed,
+  parseNum,
+  readThemeColors,
+} from "./metrics";
+
+export interface ScatterParetoChartProps {
+  /** All rows for the current run (used for reference & Pareto calculation when unfiltered). */
+  allRows: VariantRow[];
+  /** Currently filtered rows displayed prominently. */
+  filteredRows: VariantRow[];
+  className?: string;
+}
+
+const COLOR_BY_OPTIONS = [
+  "composite_score",
+  "passed",
+  "plddt_mean",
+  "iptm",
+  "motif_rmsd_angstrom",
+  "rmsd_angstrom",
+  "allosteric_switch_score",
+  "photophysics_score",
+  "boltz2_ligand_shift_a",
+  "boltz2_bind_prob",
+  "boltz2_kd_um",
+  "md_stability_score",
+] as const;
+
+interface PointDatum {
+  value: [number, number, number];
+  variantName: string;
+  passed: boolean;
+  colorRaw: string | number | boolean | undefined;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function isValidCoord(key: string, v: number | null): v is number {
+  if (v === null) return false;
+  if (key === "plddt_mean" && v <= 0) return false;
+  if (key.includes("rmsd") && v >= 90) return false;
+  return true;
+}
+
+export function ScatterParetoChart({
+  allRows,
+  filteredRows,
+  className,
+}: ScatterParetoChartProps) {
+  const theme = useStudioStore((s) => s.theme);
+  const selectedVariantId = useStudioStore((s) => s.selectedVariantId);
+  const setSelectedVariantId = useStudioStore((s) => s.setSelectedVariantId);
+  const compareSelection = useStudioStore((s) => s.compareSelection);
+  const brushedVariantNames = useStudioStore((s) => s.activeFilters.brushedVariantNames);
+  const updateFilters = useStudioStore((s) => s.updateFilters);
+
+  const [xKey, setXKey] = React.useState<string>("plddt_mean");
+  const [yKey, setYKey] = React.useState<string>("motif_rmsd_angstrom");
+  const [colorKey, setColorKey] = React.useState<string>("composite_score");
+  const [showPareto, setShowPareto] = React.useState<boolean>(true);
+  const [brushMode, setBrushMode] = React.useState<boolean>(false);
+
+  const containerRef = React.useRef<HTMLDivElement | null>(null);
+  const chartRef = React.useRef<echarts.ECharts | null>(null);
+  const mainPointsRef = React.useRef<PointDatum[]>([]);
+
+  const xDef = React.useMemo(() => getMetricDef(xKey), [xKey]);
+  const yDef = React.useMemo(() => getMetricDef(yKey), [yKey]);
+  const colorDef = React.useMemo(() => getMetricDef(colorKey), [colorKey]);
+
+  const isBooleanColor = colorKey === "passed";
+
+  // Build scatter points from filtered rows (if brush is active, plot all non-brushed rows as muted context)
+  const plotSource = React.useMemo(() => {
+    return brushedVariantNames && brushedVariantNames.length > 0 ? allRows : filteredRows;
+  }, [allRows, filteredRows, brushedVariantNames]);
+
+  const mainPoints = React.useMemo<PointDatum[]>(() => {
+    const out: PointDatum[] = [];
+    for (const r of plotSource) {
+      const xv = parseNum(r[xKey]);
+      const yv = parseNum(r[yKey]);
+      if (!isValidCoord(xKey, xv) || !isValidCoord(yKey, yv)) continue;
+      const passed = isPassed(r);
+      const cv = isBooleanColor ? (passed ? 1 : 0) : (parseNum(r[colorKey]) ?? NaN);
+      out.push({
+        value: [xv, yv, cv],
+        variantName: r.variant_name,
+        passed,
+        colorRaw: r[colorKey],
+      });
+    }
+    return out;
+  }, [plotSource, xKey, yKey, colorKey, isBooleanColor]);
+
+  // Keep ref in sync for event handlers without rebinding
+  React.useEffect(() => {
+    mainPointsRef.current = mainPoints;
+  }, [mainPoints]);
+
+  const colorBounds = React.useMemo<[number, number]>(() => {
+    if (isBooleanColor) return [0, 1];
+    let min = Infinity;
+    let max = -Infinity;
+    for (const p of mainPoints) {
+      const c = p.value[2];
+      if (!Number.isFinite(c)) continue;
+      if (c < min) min = c;
+      if (c > max) max = c;
+    }
+    if (!Number.isFinite(min) || !Number.isFinite(max)) return [0, 1];
+    if (min === max) return [min - 1, max + 1];
+    return [min, max];
+  }, [mainPoints, isBooleanColor]);
+
+  const paretoPoints = React.useMemo(() => {
+    if (!showPareto) return [];
+    const frontier = computeParetoFrontier(
+      filteredRows,
+      xKey,
+      yKey,
+      xDef.direction ?? "higher",
+      yDef.direction ?? "lower",
+    );
+    return frontier
+      .map((r) => {
+        const xv = parseNum(r[xKey]);
+        const yv = parseNum(r[yKey]);
+        if (xv === null || yv === null) return null;
+        return { value: [xv, yv] as [number, number], variantName: r.variant_name };
+      })
+      .filter((d): d is { value: [number, number]; variantName: string } => d !== null);
+  }, [filteredRows, showPareto, xKey, yKey, xDef.direction, yDef.direction]);
+
+  const comparePoints = React.useMemo(() => {
+    if (compareSelection.length === 0) return [];
+    const byName = new Map(allRows.map((r) => [r.variant_name, r]));
+    return compareSelection
+      .map((name, idx) => {
+        const r = byName.get(name);
+        if (!r) return null;
+        const xv = parseNum(r[xKey]);
+        const yv = parseNum(r[yKey]);
+        if (!isValidCoord(xKey, xv) || !isValidCoord(yKey, yv)) return null;
+        return {
+          value: [xv, yv] as [number, number],
+          variantName: name,
+          itemStyle: {
+            color: "transparent",
+            borderColor: COMPARE_TINTS[idx % COMPARE_TINTS.length].css,
+            borderWidth: 2.5,
+          },
+        };
+      })
+      .filter((d): d is NonNullable<typeof d> => d !== null);
+  }, [allRows, compareSelection, xKey, yKey]);
+
+  const selectedPoint = React.useMemo(() => {
+    if (!selectedVariantId) return [];
+    const r = allRows.find((row) => row.variant_name === selectedVariantId);
+    if (!r) return [];
+    const xv = parseNum(r[xKey]);
+    const yv = parseNum(r[yKey]);
+    if (!isValidCoord(xKey, xv) || !isValidCoord(yKey, yv)) return [];
+    return [{ value: [xv, yv] as [number, number], variantName: r.variant_name }];
+  }, [allRows, selectedVariantId, xKey, yKey]);
+
+  // Initialize ECharts Canvas 2D once (explicitly never WebGL / echarts-gl)
+  React.useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const chart = echarts.init(el, undefined, { renderer: "canvas" });
+    chartRef.current = chart;
+
+    const handleClick = (params: echarts.ECElementEvent) => {
+      const data = params.data as { variantName?: string } | [number, number, number] | undefined;
+      if (data && !Array.isArray(data) && typeof data.variantName === "string") {
+        setSelectedVariantId(data.variantName);
+        return;
+      }
+      if (params.seriesIndex === 0 && typeof params.dataIndex === "number") {
+        const pt = mainPointsRef.current[params.dataIndex];
+        if (pt) setSelectedVariantId(pt.variantName);
+      }
+    };
+
+    const handleBrushEnd = (params: unknown) => {
+      const p = params as {
+        areas?: Array<{
+          coordRange?: [[number, number], [number, number]] | number[][];
+        }>;
+      };
+      const areas = p?.areas ?? [];
+      if (areas.length === 0) return;
+      const range = areas[0]?.coordRange;
+      if (!range || range.length < 2) return;
+      const xBounds = range[0] as [number, number];
+      const yBounds = range[1] as [number, number];
+      const xMin = Math.min(xBounds[0], xBounds[1]);
+      const xMax = Math.max(xBounds[0], xBounds[1]);
+      const yMin = Math.min(yBounds[0], yBounds[1]);
+      const yMax = Math.max(yBounds[0], yBounds[1]);
+
+      const picked: string[] = [];
+      for (const pt of mainPointsRef.current) {
+        const [vx, vy] = pt.value;
+        if (vx >= xMin && vx <= xMax && vy >= yMin && vy <= yMax) {
+          picked.push(pt.variantName);
+        }
+      }
+      if (picked.length > 0) {
+        updateFilters({ brushedVariantNames: picked });
+      }
+    };
+
+    chart.on("click", handleClick);
+    chart.on("brushEnd", handleBrushEnd);
+
+    const ro = new ResizeObserver(() => {
+      chart.resize();
+    });
+    ro.observe(el);
+
+    return () => {
+      ro.disconnect();
+      chart.off("click", handleClick);
+      chart.off("brushEnd", handleBrushEnd);
+      chart.dispose();
+      chartRef.current = null;
+    };
+  }, [setSelectedVariantId, updateFilters]);
+
+  // Toggle brush cursor mode
+  React.useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    chart.dispatchAction({
+      type: "takeGlobalCursor",
+      key: "brush",
+      brushOption: brushMode
+        ? { brushType: "rect", brushMode: "single" }
+        : { brushType: false },
+    });
+  }, [brushMode]);
+
+  // Clear visual brush rectangle when external filter resets
+  React.useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    if (!brushedVariantNames || brushedVariantNames.length === 0) {
+      chart.dispatchAction({ type: "brush", areas: [] });
+    }
+  }, [brushedVariantNames]);
+
+  // Update option cleanly whenever data, axes, overlays, or theme change
+  React.useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const c = readThemeColors();
+
+    const brushedSet =
+      brushedVariantNames && brushedVariantNames.length > 0
+        ? new Set(brushedVariantNames)
+        : null;
+
+    const mainSeriesData = mainPoints.map((p) => {
+      const inBrush = !brushedSet || brushedSet.has(p.variantName);
+      if (isBooleanColor) {
+        return {
+          value: p.value,
+          variantName: p.variantName,
+          passed: p.passed,
+          colorRaw: p.colorRaw,
+          itemStyle: {
+            color: p.passed ? c.pass : c.textMuted,
+            opacity: inBrush ? (p.passed ? 0.92 : 0.45) : 0.14,
+          },
+        };
+      }
+      return {
+        value: p.value,
+        variantName: p.variantName,
+        passed: p.passed,
+        colorRaw: p.colorRaw,
+        itemStyle: {
+          opacity: inBrush ? 0.85 : 0.14,
+        },
+      };
+    });
+
+    const axisLabelStyle = {
+      color: c.textMuted,
+      fontFamily: '"Geist Mono Variable", "Geist Mono", ui-monospace, monospace',
+      fontSize: 10,
+    };
+
+    const option: echarts.EChartsOption = {
+      animation: mainPoints.length < 400,
+      animationDuration: 180,
+      backgroundColor: "transparent",
+      grid: {
+        top: 16,
+        right: isBooleanColor ? 20 : 68,
+        bottom: 38,
+        left: 52,
+      },
+      tooltip: {
+        trigger: "item",
+        confine: true,
+        backgroundColor: c.bgSurface,
+        borderColor: c.borderStrong,
+        borderWidth: 1,
+        padding: [8, 10],
+        textStyle: {
+          color: c.textPrimary,
+          fontSize: 11,
+          fontFamily: '"Geist Variable", "Geist", system-ui, sans-serif',
+        },
+        formatter: (params: unknown) => {
+          const p = params as {
+            data?: { variantName?: string; value?: number[]; passed?: boolean; colorRaw?: unknown };
+          };
+          const d = p?.data;
+          if (!d?.variantName || !Array.isArray(d.value)) return "";
+          const badgeColor = d.passed ? c.pass : c.textMuted;
+          const badgeTxt = d.passed ? "PASS" : "FAIL";
+          const colorLine = !isBooleanColor
+            ? `<div style="display:flex;justify-content:space-between;gap:14px;">
+                 <span style="color:${c.textMuted};">${escapeHtml(colorDef.shortLabel ?? colorDef.label)}</span>
+                 <span style="font-family:var(--font-mono);font-variant-numeric:tabular-nums;">${escapeHtml(formatMetricValue(colorDef, d.colorRaw))}</span>
+               </div>`
+            : "";
+          return `<div style="min-width:170px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px;">
+              <span style="font-weight:600;font-family:var(--font-mono);font-size:11px;">${escapeHtml(d.variantName)}</span>
+              <span style="color:${badgeColor};font-weight:600;font-size:10px;">${badgeTxt}</span>
+            </div>
+            <div style="display:flex;justify-content:space-between;gap:14px;">
+              <span style="color:${c.textMuted};">${escapeHtml(xDef.shortLabel ?? xDef.label)}</span>
+              <span style="font-family:var(--font-mono);font-variant-numeric:tabular-nums;">${escapeHtml(formatMetricValue(xDef, d.value[0]))}${xDef.unit ? ` ${escapeHtml(xDef.unit)}` : ""}</span>
+            </div>
+            <div style="display:flex;justify-content:space-between;gap:14px;">
+              <span style="color:${c.textMuted};">${escapeHtml(yDef.shortLabel ?? yDef.label)}</span>
+              <span style="font-family:var(--font-mono);font-variant-numeric:tabular-nums;">${escapeHtml(formatMetricValue(yDef, d.value[1]))}${yDef.unit ? ` ${escapeHtml(yDef.unit)}` : ""}</span>
+            </div>
+            ${colorLine}
+          </div>`;
+        },
+      },
+      brush: {
+        xAxisIndex: 0,
+        yAxisIndex: 0,
+        brushStyle: {
+          borderWidth: 1,
+          color: "rgba(47, 143, 157, 0.14)",
+          borderColor: c.accent,
+        },
+        throttleType: "debounce",
+        throttleDelay: 120,
+      },
+      xAxis: {
+        type: "value",
+        name: `${xDef.shortLabel ?? xDef.label}${xDef.unit ? ` (${xDef.unit})` : ""}`,
+        nameLocation: "middle",
+        nameGap: 24,
+        nameTextStyle: { color: c.textSecondary, fontSize: 11, fontWeight: 500 },
+        scale: true,
+        axisLine: { lineStyle: { color: c.borderStrong } },
+        axisTick: { lineStyle: { color: c.borderStrong } },
+        splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.55 } },
+        axisLabel: axisLabelStyle,
+      },
+      yAxis: {
+        type: "value",
+        name: `${yDef.shortLabel ?? yDef.label}${yDef.unit ? ` (${yDef.unit})` : ""}`,
+        nameLocation: "middle",
+        nameGap: 36,
+        nameTextStyle: { color: c.textSecondary, fontSize: 11, fontWeight: 500 },
+        scale: true,
+        axisLine: { lineStyle: { color: c.borderStrong } },
+        axisTick: { lineStyle: { color: c.borderStrong } },
+        splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.55 } },
+        axisLabel: axisLabelStyle,
+      },
+      visualMap: isBooleanColor
+        ? undefined
+        : {
+            type: "continuous",
+            seriesIndex: 0,
+            dimension: 2,
+            min: colorBounds[0],
+            max: colorBounds[1],
+            orient: "vertical",
+            right: 4,
+            top: "middle",
+            itemHeight: 130,
+            itemWidth: 10,
+            text: [colorDef.shortLabel ?? "", ""],
+            textStyle: { color: c.textMuted, fontSize: 10, fontFamily: "var(--font-mono)" },
+            inRange: { color: VIRIDIS_STOPS },
+            outOfRange: { color: c.textMuted },
+            calculable: false,
+            formatter: (v: unknown) => {
+              const n = Number(v);
+              return Number.isFinite(n) ? n.toFixed(colorDef.decimals === 0 ? 0 : 1) : "";
+            },
+          },
+      series: [
+        {
+          name: "Variants",
+          type: "scatter",
+          large: true,
+          largeThreshold: 200,
+          symbolSize: mainPoints.length > 1000 ? 5 : 7,
+          data: mainSeriesData,
+          emphasis: {
+            scale: 1.45,
+            itemStyle: { borderColor: c.textPrimary, borderWidth: 1.5 },
+          },
+          z: 2,
+        },
+        {
+          name: "Pareto",
+          type: "line",
+          showSymbol: true,
+          symbol: "circle",
+          symbolSize: 6,
+          smooth: false,
+          silent: false,
+          data: paretoPoints,
+          lineStyle: {
+            color: c.accent,
+            width: 1.5,
+            type: "dashed",
+          },
+          itemStyle: {
+            color: c.bgSurface,
+            borderColor: c.accent,
+            borderWidth: 1.5,
+          },
+          z: 4,
+        },
+        {
+          name: "Comparés",
+          type: "scatter",
+          symbol: "circle",
+          symbolSize: 15,
+          data: comparePoints,
+          z: 5,
+        },
+        {
+          name: "Sélection",
+          type: "scatter",
+          symbol: "circle",
+          symbolSize: 17,
+          data: selectedPoint,
+          itemStyle: {
+            color: "transparent",
+            borderColor: c.textPrimary,
+            borderWidth: 2,
+          },
+          z: 6,
+        },
+      ],
+    };
+
+    chart.setOption(option, { notMerge: true });
+  }, [
+    mainPoints,
+    paretoPoints,
+    comparePoints,
+    selectedPoint,
+    xDef,
+    yDef,
+    colorDef,
+    colorBounds,
+    isBooleanColor,
+    brushedVariantNames,
+    theme,
+  ]);
+
+  const handleClearBrush = () => {
+    updateFilters({ brushedVariantNames: null });
+    chartRef.current?.dispatchAction({ type: "brush", areas: [] });
+  };
+
+  const selectCls =
+    "h-6 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]";
+
+  return (
+    <div className={cn("flex h-full min-h-[210px] flex-col bg-[var(--bg-surface)]", className)}>
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+            <span>X</span>
+            <select value={xKey} onChange={(e) => setXKey(e.target.value)} className={selectCls} aria-label="Axe X">
+              {AXIS_CANDIDATES.map((m) => (
+                <option key={m.key} value={m.key}>
+                  {m.shortLabel ?? m.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+            <span>Y</span>
+            <select value={yKey} onChange={(e) => setYKey(e.target.value)} className={selectCls} aria-label="Axe Y">
+              {AXIS_CANDIDATES.map((m) => (
+                <option key={m.key} value={m.key}>
+                  {m.shortLabel ?? m.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+            <span>Couleur</span>
+            <select
+              value={colorKey}
+              onChange={(e) => setColorKey(e.target.value)}
+              className={selectCls}
+              aria-label="Couleur des points"
+            >
+              {COLOR_BY_OPTIONS.map((k) => {
+                const def = getMetricDef(k);
+                return (
+                  <option key={k} value={k}>
+                    {k === "passed" ? "Statut PASS/FAIL" : def.shortLabel ?? def.label}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {brushedVariantNames && brushedVariantNames.length > 0 && (
+            <Button
+              size="sm"
+              variant="subtle"
+              className="h-6 border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2 text-[11px] text-[var(--accent)]"
+              onClick={handleClearBrush}
+            >
+              <X className="h-3 w-3" />
+              Effacer sélection ({brushedVariantNames.length})
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant={showPareto ? "secondary" : "ghost"}
+            className={cn(
+              "h-6 px-2 text-[11px]",
+              showPareto && "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]",
+            )}
+            onClick={() => setShowPareto((v) => !v)}
+            title="Afficher la frontière de Pareto"
+          >
+            <TrendingUp className="h-3 w-3" />
+            Pareto
+          </Button>
+          <Button
+            size="sm"
+            variant={brushMode ? "secondary" : "ghost"}
+            className={cn(
+              "h-6 px-2 text-[11px]",
+              brushMode && "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]",
+            )}
+            onClick={() => setBrushMode((v) => !v)}
+            title="Activer la sélection rectangulaire (brush)"
+          >
+            <BoxSelect className="h-3 w-3" />
+            Brush
+          </Button>
+        </div>
+      </div>
+
+      <div className="relative min-h-0 flex-1">
+        <div ref={containerRef} className="h-full w-full" />
+        {mainPoints.length === 0 && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-[12px] text-[var(--text-muted)]">
+            Aucun point valide pour les axes sélectionnés.
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

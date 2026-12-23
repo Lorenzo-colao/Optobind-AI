@@ -159,29 +159,45 @@ class ValidationResult:
 
         return delta
 
-    def compute_composite_score(self) -> float:
+    def compute_composite_score(self, scoring_weights: dict[str, float] | None = None) -> float:
         """Calcule un score composite biophysique calibré sur 100 pour classer les candidats."""
         def _clamp(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
             return max(lo, min(hi, v))
 
-        s_plddt = 25.0 * _clamp((self.plddt_mean - 50.0) / 45.0)
-        s_pocket = 15.0 * _clamp((self.plddt_pocket - 50.0) / 45.0) + 10.0 * _clamp(self.iptm if self.iptm > 0 else self.ptm)
+        w = scoring_weights or {}
+        w_plddt = float(w.get("plddt", 25.0))
+        w_pocket = float(w.get("pocket_plddt", 15.0))
+        w_iptm = float(w.get("iptm", 10.0))
+        w_motif = float(w.get("motif_rmsd", 12.0))
+        w_rmsd = float(w.get("rmsd", 8.0))
+        w_hbd = float(w.get("hbond_density", 8.0))
+        w_burial = float(w.get("burial_or_dsasa", 7.0))
+        w_hydro = float(w.get("hydrophobic_sasa", 5.0))
+        w_rama = float(w.get("ramachandran", 5.0))
+        w_coil = float(w.get("coil", 5.0))
+        p_clash = float(w.get("penalty_clash", 5.0))
+        p_cys = float(w.get("penalty_unpaired_cys", 10.0))
+        p_liab = float(w.get("penalty_liability", 5.0))
+        p_buns = float(w.get("penalty_buns", 2.0))
+
+        s_plddt = w_plddt * _clamp((self.plddt_mean - 50.0) / 45.0)
+        s_pocket = w_pocket * _clamp((self.plddt_pocket - 50.0) / 45.0) + w_iptm * _clamp(self.iptm if self.iptm > 0 else self.ptm)
         m_val = self.motif_rmsd if self.motif_rmsd != float("inf") else self.rmsd
         r_val = self.rmsd if self.rmsd != float("inf") else 5.0
-        s_rmsd = 12.0 * _clamp(1.0 - m_val / 2.5) + 8.0 * _clamp(1.0 - r_val / 3.5)
+        s_rmsd = w_motif * _clamp(1.0 - m_val / 2.5) + w_rmsd * _clamp(1.0 - r_val / 3.5)
 
         burial_ref = (self.ligand_burial_pct / 80.0) if self.ligand_burial_pct > 0 else (self.delta_sasa / 600.0)
-        s_inter = 8.0 * _clamp(self.hbond_density / 0.40) + 7.0 * _clamp(burial_ref)
+        s_inter = w_hbd * _clamp(self.hbond_density / 0.40) + w_burial * _clamp(burial_ref)
 
-        s_hydro = 5.0 * _clamp(1.0 - max(0.0, self.hydrophobic_sasa_pct - 20.0) / 25.0)
-        s_rama = 5.0 * _clamp(1.0 - self.ramachandran_outliers_pct / 4.0)
-        s_coil = 5.0 * _clamp(1.0 - max(0.0, self.coil_pct - 25.0) / 35.0)
+        s_hydro = w_hydro * _clamp(1.0 - max(0.0, self.hydrophobic_sasa_pct - 20.0) / 25.0)
+        s_rama = w_rama * _clamp(1.0 - self.ramachandran_outliers_pct / 4.0)
+        s_coil = w_coil * _clamp(1.0 - max(0.0, self.coil_pct - 25.0) / 35.0)
 
         penalties = (
-            5.0 * self.n_clashes
-            + 10.0 * self.n_unpaired_cys
-            + 5.0 * self.n_liabilities
-            + 2.0 * max(0, self.n_buns - 2)
+            p_clash * self.n_clashes
+            + p_cys * self.n_unpaired_cys
+            + p_liab * self.n_liabilities
+            + p_buns * max(0, self.n_buns - 2)
             + min(6.0, 12.0 * max(0.0, self.sap_max - 0.45))
         )
         base = round(_clamp(s_plddt + s_pocket + s_rmsd + s_inter + s_hydro + s_rama + s_coil - penalties, 0.0, 100.0), 1)
@@ -189,11 +205,13 @@ class ValidationResult:
         self.composite_score = round(_clamp(base + self._orthogonal_score_delta(), 0.0, 100.0), 1)
         return self.composite_score
 
-    def refresh_composite_score(self) -> float:
+    def refresh_composite_score(self, scoring_weights: dict[str, float] | None = None) -> float:
         """
         Met à jour ``composite_score`` de façon idempotente après Boltz-2 / OpenMM MD
         en préservant la base structurale initiale (y compris sur objets simulés en test).
         """
+        if scoring_weights is not None:
+            return self.compute_composite_score(scoring_weights=scoring_weights)
         if "base_composite_score" in self.metadata:
             base = float(self.metadata["base_composite_score"])
         elif (

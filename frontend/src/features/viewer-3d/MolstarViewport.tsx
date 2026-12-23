@@ -1,0 +1,926 @@
+import * as React from "react";
+import {
+  AlertTriangle,
+  Atom,
+  Box,
+  Crosshair,
+  Link2,
+  Loader2,
+  RefreshCw,
+  RotateCw,
+  Sparkles,
+  Layers,
+} from "lucide-react";
+import { useStudioStore } from "@/store/useStudioStore";
+import { cn } from "@/ui/design-system";
+import {
+  detectEntitiesFromText,
+  loadMolstar,
+  METAL_DISPLAY,
+  SUPERPOSE_PALETTE,
+  type DetectedEntities,
+  type MolstarComponentRef,
+  type MolstarPlugin,
+  type MolstarStructureRef,
+  type MolstarViewer,
+} from "./molstarLoader";
+
+export interface SuperposedStructure {
+  id: string;
+  label: string;
+  pdbText: string;
+  format: "pdb" | "cif";
+  color?: number;
+  visible?: boolean;
+}
+
+export interface MolstarViewportProps {
+  pdbText?: string | null;
+  format?: "pdb" | "cif";
+  colorMode?: "plddt" | "chain" | "spectrum" | "illustrative";
+  reprMode?: "cartoon" | "sticks";
+  surface?: boolean;
+  showBonds?: boolean;
+  spin?: boolean;
+  highlightedResidue?: number | null;
+  structures?: SuperposedStructure[];
+  emptyMessage?: string;
+  className?: string;
+  filename?: string;
+}
+
+function getPolymerComponents(struct: MolstarStructureRef | null): MolstarComponentRef[] {
+  if (!struct) return [];
+  const all = struct.components ?? [];
+  const poly = all.filter((c) => {
+    const keyStr = String(c.key ?? c.cell?.obj?.label ?? "").toLowerCase();
+    return keyStr.includes("polymer");
+  });
+  return poly.length ? poly : all;
+}
+
+async function deleteRefs(plugin: MolstarPlugin, refs: string[]): Promise<void> {
+  if (!refs.length) return;
+  const update = plugin.state.data.build();
+  let hasWork = false;
+  for (const ref of refs) {
+    if (ref && plugin.state.data.cells.has(ref)) {
+      update.delete(ref);
+      hasWork = true;
+    }
+  }
+  if (hasWork) {
+    try {
+      await update.commit();
+    } catch {
+      /* ignore stale cell refs */
+    }
+  }
+}
+
+function applyStudioPostProcessing(plugin: MolstarPlugin, bgHex: number): void {
+  try {
+    const c3d = plugin.canvas3d;
+    if (!c3d) return;
+    const curPP = c3d.props?.postprocessing ?? {};
+    const curOutline = curPP.outline?.params ?? {};
+    const curOcc = curPP.occlusion?.params ?? {};
+    const curSmaa = curPP.antialiasing?.name === "smaa" ? curPP.antialiasing.params ?? {} : {};
+    c3d.setProps({
+      renderer: { backgroundColor: bgHex },
+      camera: { helper: { axes: { name: "off", params: {} } } },
+      postprocessing: {
+        occlusion: {
+          name: "on",
+          params: { ...curOcc, samples: 24, radius: 5, bias: 0.85 },
+        },
+        outline: {
+          name: "on",
+          params: { ...curOutline, scale: 1, threshold: 0.33, includeTransparent: true },
+        },
+        antialiasing: { name: "smaa", params: curSmaa },
+      },
+    });
+  } catch {
+    /* fallback gracefully on limited GPUs */
+  }
+}
+
+async function applyThemeToComponents(
+  plugin: MolstarPlugin,
+  comps: MolstarComponentRef[],
+  mode: NonNullable<MolstarViewportProps["colorMode"]>,
+): Promise<void> {
+  if (!comps.length) return;
+  let themeName = "chain-id";
+  if (mode === "plddt") themeName = "plddt-confidence";
+  else if (mode === "spectrum") themeName = "sequence-id";
+  else if (mode === "illustrative") themeName = "illustrative";
+
+  try {
+    await plugin.managers.structure.component.updateRepresentationsTheme(comps, {
+      color: themeName,
+    });
+  } catch {
+    if (themeName === "plddt-confidence") {
+      try {
+        await plugin.managers.structure.component.updateRepresentationsTheme(comps, {
+          color: "chain-id",
+        });
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+function hexToCss(hex: number): string {
+  return `#${hex.toString(16).padStart(6, "0")}`;
+}
+
+export function MolstarViewport({
+  pdbText = null,
+  format = "pdb",
+  colorMode = "plddt",
+  reprMode = "cartoon",
+  surface: surfaceProp = false,
+  showBonds: showBondsProp = true,
+  spin: spinProp = false,
+  highlightedResidue = null,
+  structures,
+  emptyMessage = "Aucune structure 3D disponible pour cette sélection.",
+  className,
+  filename,
+}: MolstarViewportProps) {
+  const theme = useStudioStore((s) => s.theme);
+  const bgHex = theme === "light" ? 0xf8f9fb : 0x0b0d10;
+  const bgCss = theme === "light" ? "#f8f9fb" : "#0b0d10";
+
+  const isSuperposeMode = Array.isArray(structures) && structures.length > 0;
+
+  const containerRef = React.useRef<HTMLDivElement | null>(null);
+  const canvasHostRef = React.useRef<HTMLDivElement | null>(null);
+  const viewerRef = React.useRef<MolstarViewer | null>(null);
+  const initPromiseRef = React.useRef<Promise<MolstarViewer | null> | null>(null);
+  const loadTokenRef = React.useRef(0);
+  const surfaceRefsRef = React.useRef<string[]>([]);
+  const bondRefsRef = React.useRef<string[]>([]);
+  const superposedMapRef = React.useRef<
+    Map<string, { cellRef?: string; comps: MolstarComponentRef[] }>
+  >(new Map());
+  const mountedRef = React.useRef(true);
+  const spinningRef = React.useRef(spinProp);
+
+  const [loading, setLoading] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+  const [contextLost, setContextLost] = React.useState(false);
+  const [localBonds, setLocalBonds] = React.useState(showBondsProp);
+  const [localSurface, setLocalSurface] = React.useState(surfaceProp);
+  const [localSpin, setLocalSpin] = React.useState(spinProp);
+  const [activeFocus, setActiveFocus] = React.useState<"all" | "metal" | "ligand">("all");
+  const [entities, setEntities] = React.useState<DetectedEntities>({
+    metals: [],
+    ligands: [],
+    polymerCount: 0,
+  });
+  const [retryKey, setRetryKey] = React.useState(0);
+
+  // Sync controlled props into local toolbar toggles
+  React.useEffect(() => {
+    setLocalBonds(showBondsProp);
+  }, [showBondsProp]);
+  React.useEffect(() => {
+    setLocalSurface(surfaceProp);
+  }, [surfaceProp]);
+  React.useEffect(() => {
+    setLocalSpin(spinProp);
+    spinningRef.current = spinProp;
+  }, [spinProp]);
+
+  const setSpinInternal = React.useCallback((active: boolean) => {
+    spinningRef.current = active;
+    setLocalSpin(active);
+    const c3d = viewerRef.current?.plugin.canvas3d;
+    if (c3d) {
+      try {
+        c3d.setProps({
+          trackball: {
+            animate: active
+              ? { name: "spin", params: { speed: 0.08 } }
+              : { name: "off", params: {} },
+          },
+        });
+      } catch {
+        /* ignore */
+      }
+    }
+  }, []);
+
+  const ensureViewer = React.useCallback(async (): Promise<MolstarViewer | null> => {
+    if (viewerRef.current) return viewerRef.current;
+    if (initPromiseRef.current) return initPromiseRef.current;
+
+    const host = canvasHostRef.current;
+    if (!host) return null;
+
+    initPromiseRef.current = (async () => {
+      const molstar = await loadMolstar();
+      if (!mountedRef.current || !canvasHostRef.current) return null;
+
+      const viewer = await molstar.Viewer.create(canvasHostRef.current, {
+        layoutIsExpanded: false,
+        layoutShowControls: false,
+        layoutShowRemoteState: false,
+        layoutShowSequence: false,
+        layoutShowLog: false,
+        layoutShowLeftPanel: false,
+        collapseLeftPanel: true,
+        collapseRightPanel: true,
+        viewportShowReset: false,
+        viewportShowScreenshotControls: true,
+        viewportShowControls: false,
+        viewportShowExpand: true,
+        viewportShowToggleFullscreen: true,
+        viewportShowSettings: false,
+        viewportShowSelectionMode: false,
+        viewportShowAnimation: false,
+        viewportShowTrajectoryControls: false,
+        viewportBackgroundColor: bgCss,
+        transparency: "wboit",
+        powerPreference: "high-performance",
+        illumination: false,
+      });
+
+      if (!mountedRef.current) {
+        try {
+          viewer.dispose?.();
+        } catch {
+          /* ignore */
+        }
+        return null;
+      }
+
+      viewerRef.current = viewer;
+      applyStudioPostProcessing(viewer.plugin, bgHex);
+
+      // Listen for WebGL context loss on the underlying canvas
+      const glCanvas = host.querySelector("canvas");
+      if (glCanvas) {
+        glCanvas.addEventListener("webglcontextlost", (ev) => {
+          ev.preventDefault();
+          if (mountedRef.current) setContextLost(true);
+        });
+        glCanvas.addEventListener("webglcontextrestored", () => {
+          if (mountedRef.current) setContextLost(false);
+        });
+      }
+
+      host.addEventListener("pointerdown", () => {
+        if (spinningRef.current) setSpinInternal(false);
+      });
+
+      return viewer;
+    })();
+
+    try {
+      return await initPromiseRef.current;
+    } finally {
+      initPromiseRef.current = null;
+    }
+  }, [bgCss, bgHex, setSpinInternal]);
+
+  // Dispose cleanly on unmount & observe container resizes
+  React.useEffect(() => {
+    mountedRef.current = true;
+    const el = containerRef.current;
+    let ro: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => {
+        if (viewerRef.current && el.offsetWidth > 20 && el.offsetHeight > 20) {
+          viewerRef.current.handleResize();
+        }
+      });
+      ro.observe(el);
+    }
+
+    return () => {
+      mountedRef.current = false;
+      loadTokenRef.current += 1;
+      ro?.disconnect();
+      if (viewerRef.current) {
+        try {
+          viewerRef.current.dispose?.();
+        } catch {
+          /* ignore disposal error */
+        }
+        viewerRef.current = null;
+      }
+      initPromiseRef.current = null;
+      superposedMapRef.current.clear();
+      surfaceRefsRef.current = [];
+      bondRefsRef.current = [];
+    };
+  }, [retryKey]);
+
+  // Live theme background sync
+  React.useEffect(() => {
+    const c3d = viewerRef.current?.plugin.canvas3d;
+    if (!c3d) return;
+    try {
+      c3d.setProps({ renderer: { backgroundColor: bgHex } });
+    } catch {
+      /* ignore */
+    }
+  }, [bgHex]);
+
+  // Sync spin prop
+  React.useEffect(() => {
+    if (!viewerRef.current) return;
+    setSpinInternal(localSpin);
+  }, [localSpin, setSpinInternal]);
+
+  // Helper to update bonds (non-covalent interactions)
+  const syncBonds = React.useCallback(async (show: boolean) => {
+    const plugin = viewerRef.current?.plugin;
+    if (!plugin) return;
+    await deleteRefs(plugin, bondRefsRef.current);
+    bondRefsRef.current = [];
+    if (!show) return;
+
+    const structs = plugin.managers.structure.hierarchy.current.structures;
+    const target = structs[0];
+    if (!target?.cell) return;
+    try {
+      const repr = await plugin.builders.structure.representation.addRepresentation(target.cell, {
+        type: "interactions",
+        typeParams: { sizeFactor: 0.28 },
+      });
+      if (repr?.ref) bondRefsRef.current.push(repr.ref);
+    } catch {
+      /* ignore if structure has no computable interactions */
+    }
+  }, []);
+
+  // Helper to update molecular surface overlay
+  const syncSurface = React.useCallback(async (show: boolean) => {
+    const plugin = viewerRef.current?.plugin;
+    if (!plugin) return;
+    await deleteRefs(plugin, surfaceRefsRef.current);
+    surfaceRefsRef.current = [];
+    if (!show) return;
+
+    const structs = plugin.managers.structure.hierarchy.current.structures;
+    for (const st of structs) {
+      const comps = getPolymerComponents(st);
+      for (const comp of comps) {
+        if (!comp.cell) continue;
+        try {
+          const repr = await plugin.builders.structure.representation.addRepresentation(comp.cell, {
+            type: "molecular-surface",
+            typeParams: { alpha: 0.3 },
+          });
+          if (repr?.ref) surfaceRefsRef.current.push(repr.ref);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }, []);
+
+  // Stable key for superposition structure contents (avoids reload on visibility toggle only)
+  const superposeDataKey = React.useMemo(() => {
+    if (!isSuperposeMode || !structures) return "";
+    return structures
+      .map((s) => `${s.id}:${s.format}:${s.color ?? ""}:${s.pdbText.length}:${s.pdbText.slice(0, 40)}`)
+      .join("|");
+  }, [isSuperposeMode, structures]);
+
+  // Load single or superposed structures
+  React.useEffect(() => {
+    const hasData = isSuperposeMode
+      ? Boolean(structures && structures.some((s) => s.pdbText))
+      : Boolean(pdbText);
+
+    if (!hasData) {
+      setEntities({ metals: [], ligands: [], polymerCount: 0 });
+      return;
+    }
+
+    const token = ++loadTokenRef.current;
+    setLoading(true);
+    setError(null);
+    setContextLost(false);
+    setActiveFocus("all");
+
+    (async () => {
+      try {
+        const viewer = await ensureViewer();
+        if (!viewer || token !== loadTokenRef.current || !mountedRef.current) return;
+
+        const plugin = viewer.plugin;
+        surfaceRefsRef.current = [];
+        bondRefsRef.current = [];
+        superposedMapRef.current.clear();
+
+        await plugin.clear();
+        if (token !== loadTokenRef.current) return;
+
+        if (isSuperposeMode && structures) {
+          const firstValid = structures.find((s) => s.pdbText);
+          setEntities(
+            firstValid
+              ? detectEntitiesFromText(firstValid.pdbText, firstValid.format)
+              : { metals: [], ligands: [], polymerCount: 0 },
+          );
+
+          for (let i = 0; i < structures.length; i++) {
+            const s = structures[i];
+            if (!s.pdbText) continue;
+            const prevCount = plugin.managers.structure.hierarchy.current.structures.length;
+            await viewer.loadStructureFromData(
+              s.pdbText,
+              s.format === "cif" ? "mmcif" : "pdb",
+              { dataLabel: s.label },
+            );
+            if (token !== loadTokenRef.current) return;
+
+            const allStructs = plugin.managers.structure.hierarchy.current.structures;
+            const added = allStructs.length > prevCount ? allStructs[allStructs.length - 1] : null;
+            if (!added) continue;
+
+            const comps = getPolymerComponents(added);
+            const tint = s.color ?? SUPERPOSE_PALETTE[i % SUPERPOSE_PALETTE.length];
+            try {
+              await plugin.managers.structure.component.updateRepresentationsTheme(comps, {
+                color: "uniform",
+                colorParams: { value: tint },
+              });
+            } catch {
+              /* fallback silently if uniform theme param fails */
+            }
+
+            const cellRef = added.cell?.transform?.ref;
+            superposedMapRef.current.set(s.id, { cellRef, comps });
+            if (cellRef && s.visible === false) {
+              try {
+                plugin.state.data.updateCellState(cellRef, { isHidden: true });
+              } catch {
+                /* ignore */
+              }
+            }
+          }
+
+          if (localSurface) await syncSurface(true);
+          plugin.managers.camera.reset(undefined, 0);
+        } else if (pdbText) {
+          const detected = detectEntitiesFromText(pdbText, format);
+          setEntities(detected);
+
+          await viewer.loadStructureFromData(
+            pdbText,
+            format === "cif" ? "mmcif" : "pdb",
+            { dataLabel: filename || "structure" },
+          );
+          if (token !== loadTokenRef.current) return;
+
+          const st = plugin.managers.structure.hierarchy.current.structures[0] ?? null;
+          const comps = getPolymerComponents(st);
+
+          if (detected.polymerCount > 0 && detected.polymerCount <= 12) {
+            for (const comp of comps) {
+              if (!comp.cell) continue;
+              try {
+                await plugin.builders.structure.representation.addRepresentation(comp.cell, {
+                  type: "ball-and-stick",
+                  color: "element-symbol",
+                });
+              } catch {
+                /* ignore */
+              }
+            }
+          } else if (reprMode === "sticks") {
+            const toDel: string[] = [];
+            for (const comp of comps) {
+              for (const r of comp.representations ?? []) {
+                const name = r.cell?.transform?.params?.type?.name;
+                if (name === "cartoon" || name === "ball-and-stick") {
+                  const ref = r.cell?.transform?.ref;
+                  if (ref) toDel.push(ref);
+                }
+              }
+            }
+            await deleteRefs(plugin, toDel);
+            for (const comp of comps) {
+              if (!comp.cell) continue;
+              try {
+                await plugin.builders.structure.representation.addRepresentation(comp.cell, {
+                  type: "ball-and-stick",
+                });
+              } catch {
+                /* ignore */
+              }
+            }
+          }
+
+          await applyThemeToComponents(plugin, comps, colorMode);
+          if (localSurface) await syncSurface(true);
+          if (localBonds) await syncBonds(true);
+        }
+
+        try {
+          plugin.canvas3d?.setProps({ renderer: { backgroundColor: bgHex } });
+        } catch {
+          /* ignore */
+        }
+        viewer.handleResize();
+      } catch (err) {
+        if (mountedRef.current && token === loadTokenRef.current) {
+          setError(err instanceof Error ? err.message : "Erreur de rendu 3D Mol*.");
+        }
+      } finally {
+        if (mountedRef.current && token === loadTokenRef.current) {
+          setLoading(false);
+        }
+      }
+    })();
+    // Intentionally exclude colorMode/reprMode/localBonds/localSurface toggles from full reload
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pdbText, format, isSuperposeMode, superposeDataKey, retryKey, filename]);
+
+  // Apply visibility updates in superposition mode without reloading geometries
+  React.useEffect(() => {
+    if (!isSuperposeMode || !structures || !viewerRef.current) return;
+    const plugin = viewerRef.current.plugin;
+    for (const s of structures) {
+      const entry = superposedMapRef.current.get(s.id);
+      if (!entry?.cellRef) continue;
+      try {
+        plugin.state.data.updateCellState(entry.cellRef, { isHidden: s.visible === false });
+      } catch {
+        /* ignore */
+      }
+    }
+  }, [isSuperposeMode, structures]);
+
+  // Dynamic colorMode updates without reloading structure
+  React.useEffect(() => {
+    if (isSuperposeMode || !viewerRef.current) return;
+    const plugin = viewerRef.current.plugin;
+    const st = plugin.managers.structure.hierarchy.current.structures[0] ?? null;
+    const comps = getPolymerComponents(st);
+    if (!comps.length) return;
+    void applyThemeToComponents(plugin, comps, colorMode);
+  }, [colorMode, isSuperposeMode]);
+
+  // Dynamic reprMode updates without reloading structure
+  React.useEffect(() => {
+    if (isSuperposeMode || !viewerRef.current) return;
+    const plugin = viewerRef.current.plugin;
+    const st = plugin.managers.structure.hierarchy.current.structures[0] ?? null;
+    const comps = getPolymerComponents(st);
+    if (!comps.length) return;
+
+    const targetType = reprMode === "sticks" ? "ball-and-stick" : "cartoon";
+    (async () => {
+      const toDel: string[] = [];
+      for (const comp of comps) {
+        for (const r of comp.representations ?? []) {
+          const name = r.cell?.transform?.params?.type?.name;
+          if (name === "cartoon" || name === "ball-and-stick") {
+            const ref = r.cell?.transform?.ref;
+            if (ref) toDel.push(ref);
+          }
+        }
+      }
+      await deleteRefs(plugin, toDel);
+      for (const comp of comps) {
+        if (!comp.cell) continue;
+        try {
+          await plugin.builders.structure.representation.addRepresentation(comp.cell, {
+            type: targetType,
+          });
+        } catch {
+          /* ignore */
+        }
+      }
+      await applyThemeToComponents(plugin, comps, colorMode);
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reprMode, isSuperposeMode]);
+
+  // Focus helpers
+  const focusElements = React.useCallback(async (elements: Record<string, unknown>) => {
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+    const plugin = viewer.plugin;
+    try {
+      await viewer.structureInteractivity({ elements, action: "select" });
+      let loci: unknown = null;
+      for (const entry of plugin.managers.structure.selection.entries.values()) {
+        if (entry.selection?.elements && entry.selection.elements.length > 0) {
+          loci = entry.selection;
+          break;
+        }
+      }
+      plugin.managers.interactivity.lociSelects.deselectAll();
+      if (loci) {
+        plugin.managers.structure.focus.setFromLoci(loci);
+        plugin.managers.camera.focusLoci(loci, { durationMs: 360 });
+      }
+    } catch {
+      /* ignore focus error on missing entity */
+    }
+  }, []);
+
+  const handleFocusAll = React.useCallback(() => {
+    const plugin = viewerRef.current?.plugin;
+    if (!plugin) return;
+    setActiveFocus("all");
+    try {
+      plugin.managers.structure.focus.clear();
+      plugin.managers.camera.reset(undefined, 360);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const handleFocusMetal = React.useCallback(() => {
+    const m = entities.metals[0];
+    if (!m) return;
+    setActiveFocus("metal");
+    void focusElements({
+      auth_comp_id: m.auth_comp_id,
+      auth_asym_id: m.auth_asym_id,
+      ...(m.auth_seq_id !== undefined ? { auth_seq_id: m.auth_seq_id } : {}),
+    });
+  }, [entities.metals, focusElements]);
+
+  const handleFocusLigand = React.useCallback(() => {
+    const l = entities.ligands[0];
+    if (!l) return;
+    setActiveFocus("ligand");
+    void focusElements({
+      auth_comp_id: l.auth_comp_id,
+      auth_asym_id: l.auth_asym_id,
+      ...(l.auth_seq_id !== undefined ? { auth_seq_id: l.auth_seq_id } : {}),
+    });
+  }, [entities.ligands, focusElements]);
+
+  // Sync highlightedResidue from SequenceRibbon / PlddtChart / PaeHeatmap
+  React.useEffect(() => {
+    if (!viewerRef.current || isSuperposeMode) return;
+    if (highlightedResidue === null || highlightedResidue === undefined) return;
+    void focusElements({ auth_seq_id: highlightedResidue });
+  }, [highlightedResidue, isSuperposeMode, focusElements]);
+
+  const handleToggleBonds = () => {
+    const next = !localBonds;
+    setLocalBonds(next);
+    void syncBonds(next);
+  };
+
+  const handleToggleSurface = () => {
+    const next = !localSurface;
+    setLocalSurface(next);
+    void syncSurface(next);
+  };
+
+  const handleToggleSpin = () => {
+    setSpinInternal(!localSpin);
+  };
+
+  const hasData = isSuperposeMode
+    ? Boolean(structures && structures.some((s) => s.pdbText))
+    : Boolean(pdbText);
+
+  const metalLabel = entities.metals[0]
+    ? METAL_DISPLAY[entities.metals[0].auth_comp_id] || entities.metals[0].auth_comp_id
+    : "Métal";
+
+  return (
+    <div
+      ref={containerRef}
+      style={{ backgroundColor: bgCss }}
+      className={cn(
+        "relative w-full h-full min-h-[280px] overflow-hidden rounded-[var(--radius-md)] border border-[var(--border)] select-none",
+        className,
+      )}
+    >
+      {/* Single WebGL2 Mol* mount host */}
+      <div ref={canvasHostRef} className="absolute inset-0 w-full h-full" />
+
+      {/* Empty state */}
+      {!hasData && !loading && (
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[var(--bg-surface)] px-6 text-center">
+          <Box className="h-7 w-7 text-[var(--text-muted)]" />
+          <p className="text-[13px] text-[var(--text-secondary)] max-w-xs">{emptyMessage}</p>
+        </div>
+      )}
+
+      {/* Loading overlay */}
+      {loading && (
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-[var(--bg-canvas)]/70">
+          <div className="flex items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)]">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+            <span>Chargement 3D…</span>
+          </div>
+        </div>
+      )}
+
+      {/* WebGL context-lost or error fallback */}
+      {(contextLost || error) && (
+        <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-[var(--bg-surface)]/95 px-6 text-center">
+          <AlertTriangle className="h-7 w-7 text-[var(--status-warn)]" />
+          <div className="space-y-1 max-w-sm">
+            <p className="text-[13px] font-medium text-[var(--text-primary)]">
+              {contextLost ? "Contexte WebGL2 perdu" : "Rendu 3D indisponible"}
+            </p>
+            <p className="text-[12px] text-[var(--text-secondary)]">
+              {contextLost
+                ? "Le GPU a réinitialisé la scène 3D (trop d’onglets ou mémoire saturée)."
+                : error}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setContextLost(false);
+              setError(null);
+              setRetryKey((k) => k + 1);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Réinitialiser la scène
+          </button>
+        </div>
+      )}
+
+      {/* Floating minimal toolbar */}
+      {hasData && !contextLost && !error && (
+        <div className="absolute top-2.5 left-2.5 z-20 flex flex-wrap items-center gap-1.5">
+          {/* Focus group */}
+          <div className="inline-flex items-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)]/95 p-0.5">
+            <button
+              type="button"
+              onClick={handleFocusAll}
+              className={cn(
+                "px-2 py-1 text-[11px] font-medium rounded-[4px] transition-colors cursor-pointer",
+                activeFocus === "all"
+                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]",
+              )}
+              title="Vue globale"
+            >
+              Tout
+            </button>
+            {entities.metals.length > 0 && (
+              <button
+                type="button"
+                onClick={handleFocusMetal}
+                className={cn(
+                  "inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-[4px] transition-colors cursor-pointer",
+                  activeFocus === "metal"
+                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]",
+                )}
+                title={`Centrer sur ${metalLabel}`}
+              >
+                <Atom className="h-3 w-3" />
+                {metalLabel}
+              </button>
+            )}
+            {entities.ligands.length > 0 && (
+              <button
+                type="button"
+                onClick={handleFocusLigand}
+                className={cn(
+                  "inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-[4px] transition-colors cursor-pointer",
+                  activeFocus === "ligand"
+                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]",
+                )}
+                title="Centrer sur le ligand"
+              >
+                <Sparkles className="h-3 w-3" />
+                Ligand
+              </button>
+            )}
+          </div>
+
+          {/* Representation toggles */}
+          <div className="inline-flex items-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)]/95 p-0.5">
+            {!isSuperposeMode && (
+              <button
+                type="button"
+                onClick={handleToggleBonds}
+                title="Afficher / masquer les liaisons non covalentes"
+                className={cn(
+                  "inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-[4px] transition-colors cursor-pointer",
+                  localBonds
+                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]",
+                )}
+              >
+                <Link2 className="h-3 w-3" />
+                <span>Liaisons</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleToggleSurface}
+              title="Surface moléculaire translucide"
+              className={cn(
+                "inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-[4px] transition-colors cursor-pointer",
+                localSurface
+                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]",
+              )}
+            >
+              <Layers className="h-3 w-3" />
+              <span>Surface</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleSpin}
+              title="Rotation continue"
+              className={cn(
+                "inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-[4px] transition-colors cursor-pointer",
+                localSpin
+                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]",
+              )}
+            >
+              <RotateCw className={cn("h-3 w-3", localSpin && "animate-spin")} />
+              <span>Spin</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleFocusAll}
+              title="Recentrer la caméra"
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-[4px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+            >
+              <Crosshair className="h-3 w-3" />
+              <span>Centrer</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* AlphaFold pLDDT compact legend */}
+      {hasData && !isSuperposeMode && colorMode === "plddt" && !contextLost && !error && (
+        <div className="absolute bottom-2.5 left-2.5 z-20 inline-flex items-center gap-2.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)]/95 px-2.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] font-mono-num">
+          <span className="text-[var(--text-muted)] font-sans">pLDDT</span>
+          <span className="inline-flex items-center gap-1">
+            <span className="h-2 w-2 rounded-full bg-[#0053d6]" />
+            &gt;90
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="h-2 w-2 rounded-full bg-[#65cbf3]" />
+            70–90
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="h-2 w-2 rounded-full bg-[#ffdb13]" />
+            50–70
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="h-2 w-2 rounded-full bg-[#ff7d45]" />
+            &lt;50
+          </span>
+        </div>
+      )}
+
+      {/* Superposition color legend */}
+      {hasData && isSuperposeMode && structures && !contextLost && !error && (
+        <div className="absolute bottom-2.5 left-2.5 z-20 flex flex-wrap items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)]/95 px-2.5 py-1 text-[11px] text-[var(--text-secondary)]">
+          {structures.map((s, i) => {
+            const hex = s.color ?? SUPERPOSE_PALETTE[i % SUPERPOSE_PALETTE.length];
+            const visible = s.visible !== false;
+            return (
+              <span
+                key={s.id}
+                className={cn(
+                  "inline-flex items-center gap-1.5 font-mono-num",
+                  !visible && "opacity-40 line-through",
+                )}
+              >
+                <span
+                  className="h-2.5 w-2.5 rounded-full border border-black/15"
+                  style={{ backgroundColor: hexToCss(hex) }}
+                />
+                {s.label}
+              </span>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Highlighted residue indicator */}
+      {hasData && highlightedResidue !== null && !contextLost && !error && (
+        <div className="absolute top-2.5 right-12 z-20 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)]/95 px-2 py-1 text-[11px] font-mono-num text-[var(--text-primary)]">
+          Résidu <span className="text-[var(--accent)] font-semibold">{highlightedResidue}</span>
+        </div>
+      )}
+    </div>
+  );
+}

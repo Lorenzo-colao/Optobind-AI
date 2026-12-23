@@ -82,7 +82,7 @@ python test_env.py
 
 [envs/environment.yaml](envs/environment.yaml) inclut désormais `prody>=2.6.0`, `starlette`, `uvicorn`, `openpyxl`, `requests` et `gemmi`.
 
-### 2. Lancer l'interface Web **OptoBind Studio** (recommandé)
+### 2. Lancer l'interface Web **OptoBind Studio v2** (commande unique)
 
 ```powershell
 cd "c:\Users\colao\Desktop\Projet protéine"
@@ -90,6 +90,19 @@ python web_server.py --port 8080 --open-browser
 ```
 
 Ou double-cliquez sur [lancer_interface_web.bat](lancer_interface_web.bat), puis ouvrez `http://127.0.0.1:8080`.
+
+- **Mode Production (défaut)** : `web_server.py` sert directement le build compilé `optobind_ai/web/dist/` + `Mol* v5.13.1` local + API FastAPI/Starlette (`/api/schema`, `/api/presets`, `/api/jobs/{id}/stream` SSE, `/api/runs/{id}/variant/{name}/diagnostics`, `/api/runs/{id}/export`).
+- **Mode Démo (sans GPU)** : activez **Mode Démo (mock)** dans le pied de la barre latérale (ou via `Ctrl+K`) pour explorer 520 candidats synthétiques, PAE/pLDDT, Mol* 3D et une simulation live des 11 étapes.
+- **Fallback Legacy** : l'ancien dashboard reste disponible à `http://127.0.0.1:8080/?legacy=1`.
+- **Mode Développement frontend (HMR)** :
+  ```powershell
+  cd frontend
+  npm install
+  npm run dev   # Proxy automatique /api et /static vers http://127.0.0.1:8080
+  npm run test  # Tests unitaires Vitest (schémas Zod & contigs)
+  npm run build # Compile TypeScript strict + Vite vers optobind_ai/web/dist/
+  ```
+- **Documentation Design System** : voir [DESIGN.md](DESIGN.md) (tokens Dark/Light, `Geist` + `Geist Mono tabular-nums`, conventions Motion 60 fps).
 
 ### 3. Préparer une cible PDB en CLI ([build_pdb.py](build_pdb.py))
 
