@@ -1086,8 +1086,21 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                       </div>
                     )}
 
-                    {/* Anchor residues & pocket cutoff (or domain range) */}
-                    {mode === "domain" ? (
+                    {/* Mode-specific extraction options (only show what's actually used!) */}
+                    {mode === "metal_site" && selectedEntity && (
+                      <div className="flex items-start gap-2 rounded-[9px] bg-[var(--status-pass-soft)]/55 px-3.5 py-2.5 text-[12px] text-[var(--text-secondary)]">
+                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-pass)]" />
+                        <span>
+                          Les résidus coordinateurs de{" "}
+                          <strong className="text-[var(--text-primary)]">
+                            {entities.find((e) => e.id === selectedEntity)?.label ?? selectedEntity}
+                          </strong>{" "}
+                          seront extraits et verrouillés automatiquement.
+                        </span>
+                      </div>
+                    )}
+
+                    {mode === "domain" && (
                       <div className="space-y-1.5">
                         <label className="block text-[12px] font-medium text-[var(--text-secondary)]">
                           Plage de résidus optionnelle (ex. 15-110)
@@ -1100,12 +1113,14 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                           className="font-mono-num h-9 w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[12.5px] text-[var(--text-primary)]"
                         />
                       </div>
-                    ) : (
+                    )}
+
+                    {mode === "ligand_pocket" && (
                       <div className="grid grid-cols-2 gap-3">
-                        <div className="space-y-1.5">
+                        <div className="space-y-1">
                           <label className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-secondary)]">
                             <span>Résidus d&apos;ancrage</span>
-                            <InfoTooltip content="Nombre de résidus coordinateurs verrouillés autour du site (ex. 4 pour Zn²⁺, 12 pour EF-hand Ca²⁺).">
+                            <InfoTooltip content="Nombre de résidus clés verrouillés autour du ligand (0 = poche 100 % de novo, 4 = recommandé).">
                               <span className="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-[var(--bg-hover)] text-[10px]">
                                 ?
                               </span>
@@ -1123,11 +1138,14 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                             }
                             className="font-mono-num h-9 w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[12.5px] text-[var(--text-primary)]"
                           />
+                          <div className="text-[11px] text-[var(--text-muted)]">
+                            0 = 100 % de novo · 4 conseillé
+                          </div>
                         </div>
-                        <div className="space-y-1.5">
+                        <div className="space-y-1">
                           <label className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-secondary)]">
                             <span>Rayon poche (Å)</span>
-                            <InfoTooltip content="Rayon autour du site actif pour détecter les résidus coordinateurs (2.5–8.0 Å).">
+                            <InfoTooltip content="Distance autour du ligand pour repérer les résidus en contact (défaut 4.5 Å).">
                               <span className="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-[var(--bg-hover)] text-[10px]">
                                 ?
                               </span>
@@ -1146,6 +1164,9 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                             }
                             className="font-mono-num h-9 w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[12.5px] text-[var(--text-primary)]"
                           />
+                          <div className="text-[11px] text-[var(--text-muted)]">
+                            Défaut 4.5 Å (contacts directs)
+                          </div>
                         </div>
                       </div>
                     )}
@@ -1315,11 +1336,36 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                       defaultChain={defaultChain}
                     />
 
-                    {/* Primary Build Action Card */}
+                    {/* Primary Build Action Card with 1-glance summary */}
                     <div className="rounded-[12px] border border-[var(--accent)]/30 bg-[var(--accent-soft)]/50 p-4 space-y-3">
-                      <div className="text-[12px] text-[var(--text-secondary)]">
-                        Génère le fichier <code className="font-code font-semibold text-[var(--text-primary)]">.pdb</code> propre dans{" "}
-                        <code className="font-code">inputs/targets/</code> avec le motif, le fluorophore et les contigs embarqués.
+                      <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11.5px]">
+                        <div className="truncate text-[var(--text-muted)]">
+                          Source :{" "}
+                          <strong className="text-[var(--text-primary)]">
+                            {source.split(/[\\/]/).pop() || "—"}
+                          </strong>
+                        </div>
+                        <div className="truncate text-[var(--text-muted)]">
+                          Site :{" "}
+                          <strong className="text-[var(--text-primary)]">
+                            {entities.find((e) => e.id === selectedEntity)?.label ??
+                              MODE_CARDS.find((m) => m.id === mode)?.label}
+                          </strong>
+                        </div>
+                        <div className="truncate text-[var(--text-muted)]">
+                          Fluo :{" "}
+                          <strong className="text-[var(--text-primary)]">
+                            {biosensorMode
+                              ? `${ligandPath.split(/[\\/]/).pop() || "auto"} (${reporterDistance.toFixed(1)} Å)`
+                              : "Aucun"}
+                          </strong>
+                        </div>
+                        <div className="truncate text-[var(--text-muted)]">
+                          Taille :{" "}
+                          <strong className="text-[var(--text-primary)]">
+                            {lengthRange[0]}–{lengthRange[1]} AA
+                          </strong>
+                        </div>
                       </div>
                       <Button
                         variant="primary"
