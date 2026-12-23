@@ -1,0 +1,97 @@
+/* OptoBind Studio v2 — Design Tokens (CSS Variables) */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-canvas: #0b0d10;
+  --bg-rail: #0e1116;
+  --bg-surface: #111419;
+  --bg-subtle: #171b22;
+  --bg-hover: #1d222b;
+  --bg-elevated: #14181f;
+
+  --border: #232934;
+  --border-strong: #323b4a;
+
+  --text-primary: #f1f4f8;
+  --text-secondary: #a9b4c4;
+  --text-muted: #7b8799;
+
+  --accent: #2f8f9d;
+  --accent-hover: #3aa5b5;
+  --accent-soft: rgba(47, 143, 157, 0.15);
+  --accent-ink: #f6fbfc;
+
+  --status-pass: #2da876;
+  --status-pass-soft: rgba(45, 168, 118, 0.14);
+  --status-warn: #d49a3a;
+  --status-warn-soft: rgba(212, 154, 58, 0.14);
+  --status-fail: #dc5b57;
+  --status-fail-soft: rgba(220, 91, 87, 0.14);
+
+  /* Scientific data encoding (reserved strictly for data) */
+  --plddt-very-high: #0053d6;
+  --plddt-confident: #65cbf3;
+  --plddt-low: #ffdb13;
+  --plddt-very-low: #ff7d45;
+
+  --shadow-popover: 0 14px 36px -10px rgba(0, 0, 0, 0.55);
+  --molstar-bg: #0b0d10;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  --bg-canvas: #f8f9fb;
+  --bg-rail: #f1f4f7;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f2f4f8;
+  --bg-hover: #e9edf3;
+  --bg-elevated: #ffffff;
+
+  --border: #e2e7ee;
+  --border-strong: #c7d0dc;
+
+  --text-primary: #11161e;
+  --text-secondary: #4a5565;
+  --text-muted: #606d80;
+
+  --accent: #1e6f7d;
+  --accent-hover: #185a66;
+  --accent-soft: rgba(30, 111, 125, 0.11);
+  --accent-ink: #ffffff;
+
+  --status-pass: #1b8158;
+  --status-pass-soft: rgba(27, 129, 88, 0.11);
+  --status-warn: #a96e12;
+  --status-warn-soft: rgba(169, 110, 18, 0.11);
+  --status-fail: #c13e3a;
+  --status-fail-soft: rgba(193, 62, 58, 0.11);
+
+  --shadow-popover: 0 14px 34px -10px rgba(15, 23, 42, 0.16);
+  --molstar-bg: #f8f9fb;
+}
+
+/* Density tokens */
+[data-density="comfort"] {
+  --row-height: 34px;
+  --panel-pad: 16px;
+  --panel-gap: 16px;
+  --control-height: 32px;
+}
+
+[data-density="compact"] {
+  --row-height: 26px;
+  --panel-pad: 10px;
+  --panel-gap: 10px;
+  --control-height: 28px;
+}
+
+:root {
+  --font-sans: "Geist Variable", "Geist", "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "Geist Mono Variable", "Geist Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+}

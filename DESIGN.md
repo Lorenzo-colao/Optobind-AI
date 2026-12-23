@@ -1,52 +1,126 @@
-# OptoBind Studio — Design System (`DESIGN.md`)
+# OptoBind Studio v2 — Design System (`DESIGN.md`)
 
-**Mode:** Operate (Scientific Instrument Workbench)  
-**Inspiration:** Oxford Nanopore MinKNOW & EPI2ME Desktop, CryoSPARC, Benchling  
-**Skill Reference:** `.agents/skills/impeccable/SKILL.md`  
-**Implémentation :** [index.html](optobind_ai/web/static/index.html) · [styles.css](optobind_ai/web/static/styles.css) · [app.js](optobind_ai/web/static/app.js) · [mol_views.js](optobind_ai/web/static/mol_views.js)
+**Mode:** Operate — Scientific Instrument Workbench  
+**References:** Linear, Vercel, Raycast, Benchling, Weights & Biases, RCSB / Mol* Workbench  
+**Scope:** Complete frontend redesign (`frontend/` → compiled into `optobind_ai/web/dist/`, served by `web_server.py`). Legacy UI remains intact at `optobind_ai/web/static/` (`?legacy=1` fallback).
 
 ---
 
-## 1. Visual World & Spatial Thesis
+## 1. Visual World & Principles
 
-OptoBind Studio is an operational protein-engineering instrument. Scientists open it to prepare 3D target structures, launch GPU compute runs on Google Colab / WSL2, monitor multi-stage inference in real time, and inspect 3D predicted complexes against strict biophysical thresholds.
+OptoBind Studio v2 is a clinical, high-density structural biology workbench built for scientists running *de novo* protein/biosensor campaigns (BoltzGen / RFdiffusion All-Atom, LigandMPNN / SolubleMPNN, Chai-1, Boltz-2, OpenMM 310 K MD).
 
-- **Shell:** Persistent `232px` left navigation rail in deep oceanic slate-teal + full-height main workspace. No cramped top bar with scattered pills; hardware & GPU telemetry live anchored in the rail footer (MinKNOW device dock pattern).
-- **Workspaces (4 clear operational surfaces):**
-  1. **Vue d'ensemble** — Calm instrument dashboard: hardware/Colab GPU card with VRAM bar, 3 direct launch actions, and recent runs telemetry table.
-  2. **Préparation Cible** — Guided 2-pane PDB target builder:
-     - Left form (*Source → Mode d'extraction (`Site Métallique` / `Poche Ligand` / `Domaine Cible`) → Mode Biosenseur universel & Distance allostérique avec bouton **`Auto`** → Paramètres de poche (`Résidus d'ancrage 0–12`, `Rayon Å`) & Contigs*).
-     - Right full-height **Mol\* v5.13.1 WebGL2** viewport (bundled locally under `optobind_ai/web/static/vendor/molstar/`, zero CDN) with SSAO ambient occlusion, subtle outline, SMAA, WBOIT transparency, native pLDDT confidence coloring, default non-covalent dashed interactions (`Liaisons`), smooth `Tout`/`Métal`/`Ligand` focus, `Spin`, collapsible `Mol*` controls/sequence panel, dark/light theme sync, and Cα–Cα geometry table.
-  3. **Exécution Pipeline** — Progressive-disclosure launcher left (essentials visible, expert knobs tucked inside a collapsible *Paramètres avancés* accordion) + live 5-stage **Pipeline Signal Track** and searchable stdout stream right.
-  4. **Analyse & Résultats** — Scannable scientific table left + dedicated right **3D Molecular Inspector** (Mol\* v5.13.1) organized into 3 clean sub-tabs (*Vue 3D*, *Biophysique*, *Synthèse ADN*).
+- **Editorial & restrained:** Near-monochrome neutral surfaces, crisp `1px` hairlines, generous alignment rhythm, and **one single accent color** for primary actions and active states.
+- **Data owns the color:** Vivid hues are strictly reserved for scientific encodings (AlphaFold `pLDDT`, Viridis/Cividis `PAE` heatmaps, Pareto density, and semantic `PASS` / `WARN` / `FAIL` states).
+- **Zero clutter bans:**
+  - No neon purple/blue/cyan gradients, no decorative glassmorphism.
+  - No kickers/eyebrows above headings; headings carry their own weight.
+  - No nested cards or ghost cards (declare elevation once: `1px` border OR subtle offset shadow, never both).
+  - No one-sided colored border bars on rounded boxes; use full borders, subtle tints, or leading icons.
+  - No emoji or Unicode glyphs as UI icons; **Lucide React** is the single icon family.
+- **Browser surfaces themed:** `::selection`, `caret-color`, custom thin scrollbars, `:focus-visible` rings, `text-underline-offset`, and `tabular-nums` are all wired to design tokens.
 
-## 2. Color Roles (OKLCH)
+---
 
-### Dark Lab Theme (Default)
-| Role | Token | Value | Purpose |
-|---|---|---|---|
-| Canvas | `--bg-canvas` | `oklch(14.5% 0.016 232)` | Primary workspace ground |
-| Rail | `--bg-rail` | `oklch(17.5% 0.024 226)` | Committed Oxford-teal slate navigation rail |
-| Surface | `--bg-surface` | `oklch(19.2% 0.018 230)` | Primary panels & inspector panes |
-| Surface Subtle | `--bg-subtle` | `oklch(22.4% 0.019 230)` | Inputs, table headers, recessed wells |
-| Border | `--border` | `oklch(28.5% 0.020 228)` | Crisp 1px hairlines (elevation declared once) |
-| Primary Ink | `--text-primary` | `oklch(95.5% 0.008 220)` | Headings, values, active labels (WCAG AAA) |
-| Secondary Ink | `--text-secondary` | `oklch(76.0% 0.016 225)` | Descriptions, table cells (WCAG AA+) |
-| Muted Ink | `--text-muted` | `oklch(62.5% 0.015 225)` | Metadata, units, placeholders (>= 4.7:1) |
-| Accent (Teal) | `--accent` | `oklch(69.5% 0.140 198)` | Primary CTA, active selection, live signal |
-| Pass / Online | `--status-pass` | `oklch(72.0% 0.155 158)` | Validated structures, connected GPU |
-| Warning / Motif | `--status-warn` | `oklch(78.0% 0.145 75)` | Motif highlights, degraded warnings |
-| Fail / Critical | `--status-fail` | `oklch(65.0% 0.185 24)` | Rejected runs, clashes, error states |
+## 2. Color Tokens (CSS Variables)
 
-### Light Clinical Theme (`[data-theme="light"]`)
-- Composed explicitly (never mechanically inverted): crisp clinical ground `oklch(97.2% 0.006 226)`, pure white elevated surfaces, retained deep oceanic-teal left rail (`oklch(20.5% 0.030 226)`) matching EPI2ME / Benchling benchtop contrast. Synchronized automatically with Mol\* WebGL2 canvas background (`#f4f7fa` light / `#0c141f` dark).
+### Dark Mode (Default — Calibrated Slate/Zinc, never `#000000`)
+| Token | Hex | Role |
+|---|---|---|
+| `--bg-canvas` | `#0B0D10` | Primary workspace ground & Mol* dark background |
+| `--bg-rail` | `#0E1116` | Left navigation rail & anchored GPU dock |
+| `--bg-surface` | `#111419` | Primary panels, inspector, data grid |
+| `--bg-subtle` | `#171B22` | Recessed inputs, table headers, code/log wells |
+| `--bg-hover` | `#1D222B` | Interactive hover surface |
+| `--border` | `#232934` | Crisp `1px` structural hairlines |
+| `--border-strong` | `#323B4A` | Focused / active dividers & resize handles |
+| `--text-primary` | `#F1F4F8` | Primary ink, headings, active values (AAA contrast) |
+| `--text-secondary` | `#A9B4C4` | Descriptions, body labels, table cells (AA+) |
+| `--text-muted` | `#727E90` | Units, metadata, placeholders (>= 4.5:1) |
+| `--accent` | `#2F8F9D` | Single sober teal accent — primary CTAs, active tabs |
+| `--accent-hover` | `#3AA5B5` | Hover state for primary accent |
+| `--accent-soft` | `rgba(47, 143, 157, 0.14)` | Selected rows, active nav item tint |
+| `--status-pass` | `#2DA876` | Validated / PASS / connected GPU |
+| `--status-warn` | `#D49A3A` | Degraded / gray-zone / warning |
+| `--status-fail` | `#DC5B57` | Rejected / FAIL / clash / error |
 
-## 3. Typography
+### Light Mode (Clinical — `[data-theme="light"]`)
+| Token | Hex | Role |
+|---|---|---|
+| `--bg-canvas` | `#F8F9FB` | Primary workspace ground & Mol* light background |
+| `--bg-rail` | `#F1F4F7` | Crisp clinical left rail |
+| `--bg-surface` | `#FFFFFF` | Elevated panels & data grid |
+| `--bg-subtle` | `#F2F4F8` | Inputs, recessed headers, log surface |
+| `--bg-hover` | `#E9EDF3` | Hover surface |
+| `--border` | `#E2E7EE` | Crisp `1px` hairlines |
+| `--border-strong` | `#C7D0DC` | Active dividers & resize handles |
+| `--text-primary` | `#11161E` | Primary ink |
+| `--text-secondary` | `#4A5565` | Body / cells |
+| `--text-muted` | `#667285` | Metadata / units (>= 4.5:1) |
+| `--accent` | `#1E6F7D` | Clinical teal accent |
+| `--accent-hover` | `#185A66` | Hover state |
+| `--accent-soft` | `rgba(30, 111, 125, 0.10)` | Active tints |
+| `--status-pass` | `#1B8158` | Validated / PASS |
+| `--status-warn` | `#A96E12` | Warning / gray-zone |
+| `--status-fail` | `#C13E3A` | FAIL / error |
 
-- **UI / Headings:** `IBM Plex Sans` (`400`, `500`, `600`) — engineered for technical software clarity.
-- **Data / Sequences / Logs:** `IBM Plex Mono` (`400`, `500`, `600`) with `font-variant-numeric: tabular-nums`.
-- **Hierarchy:** View title `1.25rem / 600`, Section title `0.875rem / 600`, Body `0.875rem / 400`, Dense table `0.8125rem`, Metadata `0.75rem`.
+### Scientific Data Palettes (Reserved strictly for data)
+- **AlphaFold `pLDDT` standard:**
+  - `>= 90` (Very high): `#0053D6`
+  - `70–90` (Confident): `#65CBF3`
+  - `50–70` (Low): `#FFDB13`
+  - `< 50` (Very low): `#FF7D45`
+- **`PAE` / Matrix / Density (perceptually uniform):**
+  - Viridis stops: `#440154 → #3B528B → #21918C → #5EC962 → #FDE725`
+  - Cividis option: `#00224E → #414D6B → #7C7B78 → #BCAC6D → #FEE838`
 
-## 4. Signature Move
+---
 
-- **Live Pipeline Signal Track** (5 connected hardware-style nodes with animated progress conduits and real-time stage timing) + **Biophysical Threshold Gauge Bars** showing exact pass/fail cutoffs inline for `pLDDT`, `mRMSD`, `RMSD`, `Solubilité`, and `Enfouissement Ligand`.
+## 3. Typography & Density
+
+- **UI / Headings:** `Geist` (bundled locally via `@fontsource-variable/geist`, fallback `Inter`, system-ui).
+- **Data / Numbers / Sequences / Logs:** `Geist Mono` (bundled locally via `@fontsource-variable/geist-mono`, fallback `JetBrains Mono`, ui-monospace).
+- **Tabular numerals:** `font-variant-numeric: tabular-nums` enforced on every numeric readout, score, coordinate, residue length, duration, table cell, and chart tick.
+- **Scale:**
+  - View title: `1.125rem` (`18px`) / `600` / `-0.02em`
+  - Section title: `0.875rem` (`14px`) / `600` / `-0.01em`
+  - Body / Form label: `0.8125rem` (`13px`) / `400–500`
+  - Data table / dense badge: `0.75rem` (`12px`) / `400–500`
+  - Micro metadata / unit: `0.6875rem` (`11px`) / `500`
+- **Density modes (`[data-density="comfort" | "compact"]`):**
+  - **Comfort (default):** row height `34px`, panel padding `16px`, section gap `16px`.
+  - **Compact:** row height `26px`, panel padding `10px`, section gap `10px`.
+
+---
+
+## 4. Layout Shell & Grid
+
+- **Desktop-first:** Designed for `1440px+` scientific displays, clean down to `1280px` / `1024px`.
+- **Collapsible left navigation rail:** `224px` expanded / `56px` collapsed, anchored GPU/Colab telemetry dock, theme & density toggles, Command Palette trigger (`Cmd/Ctrl+K`), shortcuts help (`?`).
+- **5 Workspaces:**
+  1. **Overview (`overview`)** — Hardware/GPU status, 3-click guided onboarding, recent runs.
+  2. **Target Builder (`builder`)** — PDB/AFDB/PubChem/Upload, visual + textual contig editor, Mol* 3D preview, Cα–Cα table.
+  3. **Pipeline Studio (`pipeline`)** — Interactive 11-stage DAG, full dynamic schema-driven parameter editor (100% of parameters + optional scoring weights), presets & visual YAML diff, live SSE console.
+  4. **Explorer (`analytics`)** — Resizable split panes (`localStorage` persisted): ECharts Canvas 2D scatter/Pareto (`large: true`), linked histograms, dynamic multi-criteria filter bar (`X / N`), TanStack virtualized 74-column table, synced 4-tab `VariantInspector` (Mol* 3D + Sequence Ribbon + pLDDT/PAE + Biophysics + DNA Synthesis).
+  5. **Compare (`compare`)** — Side-by-side comparison of 2–4 candidates: sequence alignment diff, metrics delta matrix, single-instance Mol* superposition.
+
+---
+
+## 5. Radii, Elevation & Motion
+
+- **Radii:** inputs/buttons `6px`, panels/containers `8px`, dialogs/drawers `12px`, small pills/chips `999px`.
+- **Elevation:** Flat hairline-separated panels (`1px solid var(--border)`). Popovers/dialogs/command palette use soft offset shadows without border halo (`0 12px 32px -8px rgba(0, 0, 0, 0.45)` in dark / `0 12px 32px -8px rgba(15, 23, 42, 0.14)` in light).
+- **Motion (`framer-motion`, GPU-only `transform`/`opacity`, 60 fps):**
+  - Shared spring preset: `{ type: "spring", stiffness: 420, damping: 34, mass: 0.9 }`.
+  - Shared ease-out: `[0.16, 1, 0.3, 1]` (`duration: 0.18s`).
+  - `layoutId` for active nav pill, sub-tabs, and segmented controls.
+  - Animated conduit progress on active DAG stages and smooth `X / N` filter counter transitions.
+  - Strict `<MotionConfig reducedMotion="user">` wrapper honoring `prefers-reduced-motion`.
+
+---
+
+## 6. Graphics & WebGL Context Budget
+
+- **Single primary WebGL2 context** per active view via **Mol\* v5.13.1** (bundled locally under `/static/vendor/molstar/`, zero CDN).
+- **ECharts uses Canvas 2D (`renderer: 'canvas'`)** with `large: true` and `largeThreshold: 200` for scatter/Pareto plots so thousands of designs stay silky at 60 fps without competing with Mol* for WebGL contexts.
+- **Compare mode** superposes 2–4 candidates inside **one single Mol\* instance** with per-structure tinting and visibility toggles to prevent WebGL context loss.
