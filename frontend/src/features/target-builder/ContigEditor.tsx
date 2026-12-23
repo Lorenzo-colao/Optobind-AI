@@ -231,66 +231,21 @@ export function ContigEditor({
         </Button>
       </div>
 
-      {/* Proportional N -> C Scaffold Architecture Diagram */}
+      {/* Concise summary bar (replaces redundant truncated micro-diagram) */}
       {segments.length > 0 && archStats.midTotal > 0 && (
-        <div className="space-y-1.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] p-2">
-          <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
-            <span className="font-mono-num font-semibold">N-ter</span>
-            <span className="font-mono-num">
-              Verrouillé <strong className="text-[var(--accent)]">{archStats.fixedAa} AA</strong> ({archStats.fixedPct}%) · De novo{" "}
-              <strong className="text-[var(--text-primary)]">
-                {archStats.varMin === archStats.varMax
-                  ? `${archStats.varMin}`
-                  : `${archStats.varMin}–${archStats.varMax}`}{" "}
-                AA
-              </strong>
-            </span>
-            <span className="font-mono-num font-semibold">C-ter</span>
-          </div>
-
-          <div className="flex h-7 w-full items-stretch gap-0.5 overflow-hidden rounded-[4px] bg-[var(--bg-subtle)] p-0.5">
-            {segments.map((seg, idx) => {
-              const pct = Math.max(6, (archStats.widths[idx] / archStats.midTotal) * 100);
-              const active = seg.id === editingId;
-              const shortText =
-                seg.kind === "fixed"
-                  ? seg.start === seg.end
-                    ? `${seg.chain}${seg.start}`
-                    : `${seg.chain}${seg.start}-${seg.end}`
-                  : seg.min === seg.max
-                    ? `${seg.min}`
-                    : `${seg.min}-${seg.max}`;
-              return (
-                <button
-                  key={seg.id}
-                  type="button"
-                  style={{ flexGrow: pct, flexBasis: 0 }}
-                  onClick={() => {
-                    setEditingId(active ? null : seg.id);
-                    if (seg.kind === "fixed") onFocusResidue?.(seg.start);
-                  }}
-                  title={
-                    seg.kind === "fixed"
-                      ? `Motif verrouillé ${shortText} (${seg.end - seg.start + 1} AA) — cliquer pour éditer & centrer en 3D`
-                      : `Segment de novo ${shortText} AA — cliquer pour éditer`
-                  }
-                  className={cn(
-                    "font-mono-num flex min-w-[26px] cursor-pointer items-center justify-center gap-0.5 overflow-hidden rounded-[3px] px-1 text-[10px] font-semibold transition-all",
-                    seg.kind === "fixed"
-                      ? active
-                        ? "bg-[var(--accent-solid)] text-white ring-1 ring-[var(--text-primary)]"
-                        : "bg-[var(--accent-solid)]/85 text-white hover:bg-[var(--accent-solid)]"
-                      : active
-                        ? "border border-[var(--accent)] bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                        : "border border-[var(--border)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]",
-                  )}
-                >
-                  {seg.kind === "fixed" && <Lock className="h-2.5 w-2.5 shrink-0" />}
-                  <span className="truncate">{shortText}</span>
-                </button>
-              );
-            })}
-          </div>
+        <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+          <span>
+            Verrouillé : <strong className="text-[var(--accent)]">{archStats.fixedAa} AA</strong> ({archStats.fixedPct}%)
+          </span>
+          <span>
+            De novo :{" "}
+            <strong className="text-[var(--text-primary)]">
+              {archStats.varMin === archStats.varMax
+                ? `${archStats.varMin}`
+                : `${archStats.varMin}–${archStats.varMax}`}{" "}
+              AA
+            </strong>
+          </span>
         </div>
       )}
 

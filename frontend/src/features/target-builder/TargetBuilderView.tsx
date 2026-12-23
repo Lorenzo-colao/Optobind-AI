@@ -187,6 +187,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
   const [previewFilename, setPreviewFilename] = useState("target.pdb");
   const [highlightedResidue, setHighlightedResidue] = useState<number | null>(null);
   const [focusTarget, setFocusTarget] = useState<MolstarFocusTarget | null>(null);
+  const [showAdvancedContigs, setShowAdvancedContigs] = useState(false);
   const [geomTab, setGeomTab] = useState<GeometryTab>("coordination");
   const [auditOpen, setAuditOpen] = useState(true);
   const [focus3D, setFocus3D] = useState(false);
@@ -318,6 +319,10 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
     try {
       const res = await api.inspectPdb(targetSrc);
       setInspectResult(res);
+      setBuildResult(null);
+      setContigs("auto");
+      setLengthRange([120, 150]);
+      setShowAdvancedContigs(false);
       setPreviewText(res.pdb_text);
       setPreviewFormat("pdb");
       setPreviewFilename(res.resolved_pdb.split(/[\\/]/).pop() || `${targetSrc}.pdb`);
@@ -1273,7 +1278,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                   </motion.div>
                 )}
 
-                {/* ==================== STEP 3 : CONTIGS & CONSTRUCTION DU PDB ==================== */}
+                {/* ==================== STEP 3 : TAILLE & CONSTRUCTION DU PDB ==================== */}
                 {step === 3 && (
                   <motion.div
                     key="step-3"
@@ -1325,17 +1330,6 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                       </div>
                     </div>
 
-                    {/* Contigs Editor */}
-                    <ContigEditor
-                      value={contigs}
-                      onChange={setContigs}
-                      minLength={lengthRange[0]}
-                      maxLength={lengthRange[1]}
-                      onSyncLengthRange={setLengthRange}
-                      onFocusResidue={(res) => setHighlightedResidue(res)}
-                      defaultChain={defaultChain}
-                    />
-
                     {/* Primary Build Action Card with 1-glance summary */}
                     <div className="rounded-[12px] border border-[var(--accent)]/30 bg-[var(--accent-soft)]/50 p-4 space-y-3">
                       <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11.5px]">
@@ -1367,6 +1361,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                           </strong>
                         </div>
                       </div>
+
                       <Button
                         variant="primary"
                         size="md"
@@ -1381,6 +1376,62 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                         )}
                         <span>{building ? "Construction du PDB…" : "Construire mon PDB"}</span>
                       </Button>
+
+                      {buildResult && (
+                        <Button
+                          variant="secondary"
+                          size="md"
+                          className="w-full"
+                          disabled={!contigValidation.ok}
+                          onClick={handleApplyToPipeline}
+                        >
+                          <span>Envoyer ce PDB vers Pipeline Studio</span>
+                          <ArrowRight className="h-4 w-4" />
+                        </Button>
+                      )}
+                    </div>
+
+                    {/* Clean collapsible Advanced Contigs disclosure (Auto by default!) */}
+                    <div className="rounded-[10px] border border-[var(--border)] bg-[var(--bg-subtle)]/40">
+                      <button
+                        type="button"
+                        onClick={() => setShowAdvancedContigs((v) => !v)}
+                        className="flex w-full cursor-pointer items-center justify-between gap-2 px-3.5 py-2.5 text-left"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="text-[12px] font-semibold text-[var(--text-secondary)]">
+                            Contigs (plan d&apos;assemblage)
+                          </span>
+                          <Badge
+                            tone={!contigValidation.ok ? "fail" : contigs === "auto" ? "accent" : "pass"}
+                            mono
+                          >
+                            {contigs === "auto" ? "Auto" : contigs.length > 22 ? `${contigs.slice(0, 22)}…` : contigs}
+                          </Badge>
+                        </div>
+                        <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                          <span>{showAdvancedContigs ? "Masquer" : "Modifier"}</span>
+                          {showAdvancedContigs ? (
+                            <ChevronUp className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          )}
+                        </span>
+                      </button>
+
+                      {(showAdvancedContigs || !contigValidation.ok) && (
+                        <div className="border-t border-[var(--border)] p-3.5">
+                          <ContigEditor
+                            value={contigs}
+                            onChange={setContigs}
+                            minLength={lengthRange[0]}
+                            maxLength={lengthRange[1]}
+                            onSyncLengthRange={setLengthRange}
+                            onFocusResidue={(res) => setHighlightedResidue(res)}
+                            defaultChain={defaultChain}
+                          />
+                        </div>
+                      )}
                     </div>
                   </motion.div>
                 )}

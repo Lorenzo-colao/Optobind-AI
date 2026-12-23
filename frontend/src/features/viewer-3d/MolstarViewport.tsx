@@ -982,7 +982,7 @@ export function MolstarViewport({
 
       {/* Highlighted residue or focused entity indicator */}
       {hasData && (focusTarget?.label || highlightedResidue !== null) && !contextLost && !error && (
-        <div className="absolute top-2.5 right-12 z-20 inline-flex items-center gap-2 rounded-[9px] border border-[var(--border)] bg-[var(--bg-surface)]/92 px-2.5 py-1 text-[11.5px] font-mono-num text-[var(--text-primary)] shadow-sm backdrop-blur-sm">
+        <div className="absolute bottom-2.5 right-2.5 z-20 inline-flex items-center gap-2 rounded-[9px] border border-[var(--border)] bg-[var(--bg-surface)]/92 px-2.5 py-1 text-[11.5px] font-mono-num text-[var(--text-primary)] shadow-sm backdrop-blur-sm">
           <span>
             {focusTarget?.label ? (
               <>
