@@ -1621,16 +1621,33 @@ async def api_run_structure(request: Request) -> JSONResponse:
     pdb_text = pdb_p.read_text(encoding="utf-8", errors="ignore")
 
     align_to = str(request.query_params.get("align_to", "")).strip().lower()
+    align_to_variant = str(request.query_params.get("align_to_variant", "")).strip()
+    align_to_kind = str(request.query_params.get("align_to_kind", "")).strip().lower()
     aligned_to: str | None = None
     ca_rmsd_a: float | None = None
-    if align_to and align_to in ALL_STRUCTURE_KINDS and align_to != resolved_kind:
+
+    ref_p: Path | None = None
+    ref_tag: str | None = None
+    if align_to_variant:
+        ref_k = align_to_kind if align_to_kind in ALL_STRUCTURE_KINDS else resolved_kind
+        if align_to_variant != variant_name or ref_k != resolved_kind:
+            ref_p = _resolve_variant_pdb(run_dir, align_to_variant, kind=ref_k)
+            if ref_p is None and ref_k == "predicted":
+                for fb in ("boltz2", "scaffold"):
+                    ref_p = _resolve_variant_pdb(run_dir, align_to_variant, kind=fb)
+                    if ref_p is not None:
+                        break
+            ref_tag = f"{align_to_variant}:{ref_k}"
+    elif align_to and align_to in ALL_STRUCTURE_KINDS and align_to != resolved_kind:
         ref_p = _resolve_variant_pdb(run_dir, variant_name, kind=align_to)
-        if ref_p is not None and ref_p.is_file():
-            ref_fmt = "cif" if ref_p.suffix.lower() in (".cif", ".mmcif") else "pdb"
-            ref_text = ref_p.read_text(encoding="utf-8", errors="ignore")
-            pdb_text, ca_rmsd_a = _kabsch_align_structure_text(pdb_text, fmt, ref_text, ref_fmt)
-            if ca_rmsd_a is not None:
-                aligned_to = align_to
+        ref_tag = align_to
+
+    if ref_p is not None and ref_p.is_file():
+        ref_fmt = "cif" if ref_p.suffix.lower() in (".cif", ".mmcif") else "pdb"
+        ref_text = ref_p.read_text(encoding="utf-8", errors="ignore")
+        pdb_text, ca_rmsd_a = _kabsch_align_structure_text(pdb_text, fmt, ref_text, ref_fmt)
+        if ca_rmsd_a is not None:
+            aligned_to = ref_tag
 
     return JSONResponse({
         "variant_name": variant_name,

@@ -1,0 +1,306 @@
+import * as React from "react";
+import * as echarts from "echarts";
+import { Award } from "lucide-react";
+import type { VariantRow } from "@/api/types";
+import { useStudioStore } from "@/store/useStudioStore";
+import { cn } from "@/ui/design-system";
+import { COMPARE_TINTS, parseNum, readThemeColors } from "../analytics/metrics";
+
+export interface CompareRadarChartProps {
+  candidates: VariantRow[];
+  runId?: string | null;
+  className?: string;
+}
+
+interface RadarAxisDef {
+  id: string;
+  label: string;
+  key: string;
+  unit: string;
+  decimals: number;
+  /** Maps raw metric value to a 0–100 normalized score (100 = ideal outer rim). */
+  normalize: (v: number) => number;
+  direction: "higher" | "lower";
+}
+
+const RADAR_AXES: RadarAxisDef[] = [
+  {
+    id: "plddt",
+    label: "pLDDT",
+    key: "plddt_mean",
+    unit: "",
+    decimals: 1,
+    normalize: (v) => Math.max(0, Math.min(100, ((v - 50) / 50) * 100)),
+    direction: "higher",
+  },
+  {
+    id: "mrmsd",
+    label: "Précision motif",
+    key: "motif_rmsd_angstrom",
+    unit: "Å",
+    decimals: 2,
+    normalize: (v) => Math.max(0, Math.min(100, (1 - v / 3.0) * 100)),
+    direction: "lower",
+  },
+  {
+    id: "switch",
+    label: "Switch ON/OFF",
+    key: "allosteric_switch_score",
+    unit: "",
+    decimals: 1,
+    normalize: (v) => Math.max(0, Math.min(100, (v / 50) * 100)),
+    direction: "higher",
+  },
+  {
+    id: "photo",
+    label: "Photophysique",
+    key: "photophysics_score",
+    unit: "",
+    decimals: 1,
+    normalize: (v) => Math.max(0, Math.min(100, v)),
+    direction: "higher",
+  },
+  {
+    id: "bind",
+    label: "Boltz-2 P(bind)",
+    key: "boltz2_bind_prob",
+    unit: "",
+    decimals: 2,
+    normalize: (v) => Math.max(0, Math.min(100, v * 100)),
+    direction: "higher",
+  },
+  {
+    id: "md",
+    label: "Stabilité MD",
+    key: "md_stability_score",
+    unit: "",
+    decimals: 1,
+    normalize: (v) => Math.max(0, Math.min(100, v)),
+    direction: "higher",
+  },
+];
+
+function shortLabel(name: string, runId?: string | null): string {
+  if (runId && name.startsWith(`${runId}_`)) return name.slice(runId.length + 1);
+  const idx = name.indexOf("scaffold_");
+  if (idx > 0) return name.slice(idx);
+  return name.length > 24 ? `…${name.slice(-22)}` : name;
+}
+
+function getValidRaw(row: VariantRow, axis: RadarAxisDef): number | null {
+  const n = parseNum(row[axis.key]);
+  if (n === null) return null;
+  if (axis.key === "plddt_mean" && n <= 0) return null;
+  if (axis.key.includes("rmsd") && n >= 90) return null;
+  return n;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export function CompareRadarChart({ candidates, runId, className }: CompareRadarChartProps) {
+  const theme = useStudioStore((s) => s.theme);
+  const chartElRef = React.useRef<HTMLDivElement | null>(null);
+  const chartRef = React.useRef<echarts.ECharts | null>(null);
+
+  const seriesPayload = React.useMemo(() => {
+    return candidates.map((cand, idx) => {
+      const tint = COMPARE_TINTS[idx % COMPARE_TINTS.length].css;
+      const rawValues = RADAR_AXES.map((ax) => getValidRaw(cand, ax));
+      const normValues = RADAR_AXES.map((ax, i) => {
+        const rv = rawValues[i];
+        return rv !== null ? Number(ax.normalize(rv).toFixed(1)) : 0;
+      });
+      return {
+        name: shortLabel(cand.variant_name, runId),
+        fullName: cand.variant_name,
+        tint,
+        rawValues,
+        normValues,
+      };
+    });
+  }, [candidates, runId]);
+
+  const objectiveWinners = React.useMemo(() => {
+    return RADAR_AXES.map((ax, axIdx) => {
+      let bestIdx = -1;
+      let bestVal: number | null = null;
+      seriesPayload.forEach((s, cIdx) => {
+        const rv = s.rawValues[axIdx];
+        if (rv === null) return;
+        if (
+          bestVal === null ||
+          (ax.direction === "higher" ? rv > bestVal : rv < bestVal)
+        ) {
+          bestVal = rv;
+          bestIdx = cIdx;
+        }
+      });
+      return {
+        axis: ax,
+        winnerIdx: bestIdx,
+        winnerName: bestIdx >= 0 ? seriesPayload[bestIdx].name : null,
+        winnerTint: bestIdx >= 0 ? seriesPayload[bestIdx].tint : null,
+        winnerVal: bestVal as number | null,
+      };
+    });
+  }, [seriesPayload]);
+
+  React.useEffect(() => {
+    const el = chartElRef.current;
+    if (!el) return;
+    const chart = echarts.init(el, undefined, { renderer: "canvas" });
+    chartRef.current = chart;
+    const ro = new ResizeObserver(() => chart.resize());
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      chart.dispose();
+      chartRef.current = null;
+    };
+  }, []);
+
+  React.useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const c = readThemeColors();
+
+    const option: echarts.EChartsOption = {
+      animation: true,
+      animationDuration: 220,
+      backgroundColor: "transparent",
+      tooltip: {
+        trigger: "item",
+        confine: true,
+        backgroundColor: c.bgSurface,
+        borderColor: c.borderStrong,
+        borderWidth: 1,
+        padding: [8, 10],
+        textStyle: {
+          color: c.textPrimary,
+          fontSize: 11,
+          fontFamily: '"Geist Variable", "Geist", system-ui, sans-serif',
+        },
+        formatter: (params: unknown) => {
+          const p = params as { dataIndex?: number };
+          const item = typeof p.dataIndex === "number" ? seriesPayload[p.dataIndex] : null;
+          if (!item) return "";
+          const lines = RADAR_AXES.map((ax, i) => {
+            const rv = item.rawValues[i];
+            const txt =
+              rv !== null
+                ? `${rv.toFixed(ax.decimals)}${ax.unit ? ` ${ax.unit}` : ""}`
+                : "—";
+            return `<div style="display:flex;justify-content:space-between;gap:14px;">
+              <span style="color:${c.textMuted};">${escapeHtml(ax.label)}</span>
+              <span style="font-family:var(--font-mono);font-variant-numeric:tabular-nums;">${escapeHtml(txt)}</span>
+            </div>`;
+          }).join("");
+          return `<div style="min-width:190px;">
+            <div style="display:flex;align-items:center;gap:6px;margin-bottom:5px;">
+              <span style="display:inline-block;width:8px;height:8px;border-radius:999px;background:${item.tint};"></span>
+              <span style="font-weight:600;font-family:var(--font-mono);font-size:11px;">${escapeHtml(item.name)}</span>
+            </div>
+            ${lines}
+          </div>`;
+        },
+      },
+      radar: {
+        radius: "66%",
+        center: ["50%", "52%"],
+        splitNumber: 4,
+        indicator: RADAR_AXES.map((ax) => ({ name: ax.label, max: 100 })),
+        axisName: {
+          color: c.textSecondary,
+          fontSize: 11,
+          fontWeight: 500,
+          fontFamily: '"Geist Variable", "Geist", system-ui, sans-serif',
+        },
+        splitLine: { lineStyle: { color: c.border, opacity: 0.75 } },
+        splitArea: { areaStyle: { color: ["transparent", "transparent"] } },
+        axisLine: { lineStyle: { color: c.borderStrong, opacity: 0.65 } },
+      },
+      series: [
+        {
+          type: "radar",
+          symbol: "circle",
+          symbolSize: 5,
+          data: seriesPayload.map((item) => ({
+            name: item.name,
+            value: item.normValues,
+            lineStyle: { color: item.tint, width: 2 },
+            itemStyle: { color: item.tint },
+            areaStyle: { color: item.tint, opacity: 0.14 },
+          })),
+        },
+      ],
+    };
+
+    chart.setOption(option, { notMerge: true });
+  }, [seriesPayload, theme]);
+
+  return (
+    <div className={cn("flex h-full min-h-0 flex-col bg-[var(--bg-surface)]", className)}>
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-1.5 text-[11px]">
+        <span className="font-medium text-[var(--text-secondary)]">
+          Empreinte multi-objectifs (normalisée 0–100, bord externe = optimal)
+        </span>
+        <div className="flex flex-wrap items-center gap-3">
+          {seriesPayload.map((s) => (
+            <span key={s.fullName} className="font-mono-num inline-flex items-center gap-1.5 text-[11px] text-[var(--text-primary)]">
+              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: s.tint }} />
+              {s.name}
+            </span>
+          ))}
+        </div>
+      </div>
+
+      {/* ECharts Canvas 2D Radar */}
+      <div className="min-h-[240px] flex-1 p-2">
+        <div ref={chartElRef} className="h-full w-full" />
+      </div>
+
+      {/* Objective Leaders Summary Grid */}
+      <div className="shrink-0 border-t border-[var(--border)] bg-[var(--bg-subtle)]/55 p-3">
+        <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-secondary)]">
+          <Award className="h-3.5 w-3.5 text-[var(--accent)]" />
+          <span>Meilleur candidat par critère</span>
+        </div>
+        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+          {objectiveWinners.map((w) => (
+            <div
+              key={w.axis.id}
+              className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+            >
+              <div className="text-[10px] text-[var(--text-muted)]">{w.axis.label}</div>
+              {w.winnerName && w.winnerVal !== null ? (
+                <div className="mt-0.5 flex items-baseline justify-between gap-1.5">
+                  <span className="inline-flex min-w-0 items-center gap-1">
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: w.winnerTint ?? undefined }}
+                    />
+                    <span className="font-mono-num truncate text-[11px] font-medium text-[var(--text-primary)]">
+                      {w.winnerName}
+                    </span>
+                  </span>
+                  <span className="font-mono-num shrink-0 text-[11px] font-semibold text-[var(--status-pass)]">
+                    {w.winnerVal.toFixed(w.axis.decimals)}
+                    {w.axis.unit}
+                  </span>
+                </div>
+              ) : (
+                <div className="font-mono-num mt-0.5 text-[11px] text-[var(--text-muted)]">—</div>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

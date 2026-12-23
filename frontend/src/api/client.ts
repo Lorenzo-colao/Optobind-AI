@@ -91,10 +91,15 @@ export const api = {
     variantName: string,
     kind: StructureKind = "predicted",
     alignTo?: StructureKind,
+    alignToVariant?: { variantName: string; kind?: StructureKind },
   ): Promise<StructurePayload> {
-    if (mockEnabled) return mockAdapter.getStructure(runId, variantName, kind, alignTo);
+    if (mockEnabled) return mockAdapter.getStructure(runId, variantName, kind, alignTo, alignToVariant);
     const params = new URLSearchParams({ kind });
     if (alignTo) params.set("align_to", alignTo);
+    if (alignToVariant) {
+      params.set("align_to_variant", alignToVariant.variantName);
+      if (alignToVariant.kind) params.set("align_to_kind", alignToVariant.kind);
+    }
     return fetchJson<StructurePayload>(
       `/api/runs/${encodeURIComponent(runId)}/structure/${encodeURIComponent(variantName)}?${params.toString()}`,
     );

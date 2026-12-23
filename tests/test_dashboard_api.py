@@ -500,6 +500,19 @@ class TestDashboardAPI(unittest.TestCase):
         self.assertIsNotNone(body["ca_rmsd_a"])
         self.assertLess(body["ca_rmsd_a"], 0.05)
 
+        # Cross-variant Kabsch alignment (v2 aligned onto v1)
+        v2_pred = self.run_dir / "pdbs" / self.v2 / "pred.pdb"
+        v2_pred.parent.mkdir(parents=True, exist_ok=True)
+        v2_pred.write_text("\n".join(shifted_lines) + "\n", encoding="utf-8")
+        r2 = self.client.get(
+            f"/api/runs/{self.run_id}/structure/{self.v2}?kind=predicted&align_to_variant={self.v1}&align_to_kind=predicted"
+        )
+        self.assertEqual(r2.status_code, 200)
+        body2 = r2.json()
+        self.assertEqual(body2["aligned_to"], f"{self.v1}:predicted")
+        self.assertIsNotNone(body2["ca_rmsd_a"])
+        self.assertLess(body2["ca_rmsd_a"], 0.05)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

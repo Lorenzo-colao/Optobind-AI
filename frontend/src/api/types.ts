@@ -156,7 +156,7 @@ export interface StructurePayload {
   filename: string;
   format: "pdb" | "cif";
   pdb_text: string;
-  aligned_to?: StructureKind | null;
+  aligned_to?: string | null;
   ca_rmsd_a?: number | null;
   metal_coordination?: Record<string, unknown>;
   cysteines?: Record<string, unknown>;
