@@ -767,7 +767,7 @@ export function MolstarViewport({
       ref={containerRef}
       style={{ backgroundColor: bgCss }}
       className={cn(
-        "relative w-full h-full min-h-[280px] overflow-hidden rounded-[12px] border border-[var(--border)] select-none",
+        "relative w-full h-full min-h-[160px] overflow-hidden rounded-[12px] border border-[var(--border)] select-none",
         className,
       )}
     >

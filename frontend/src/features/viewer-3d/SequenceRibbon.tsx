@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Check, Copy } from "lucide-react";
+import { Check, ChevronDown, Copy } from "lucide-react";
 import { cn } from "@/ui/design-system";
 import { plddtColor, plddtTierLabel } from "./molstarLoader";
 
@@ -12,6 +12,7 @@ export interface SequenceRibbonProps {
   highlightedResidue?: number | null;
   onSelectResidue?: (residueNum: number) => void;
   onHoverResidue?: (residueNum: number | null) => void;
+  onCollapse?: () => void;
   className?: string;
 }
 
@@ -31,6 +32,7 @@ export function SequenceRibbon({
   highlightedResidue = null,
   onSelectResidue,
   onHoverResidue,
+  onCollapse,
   className,
 }: SequenceRibbonProps) {
   const [copied, setCopied] = React.useState(false);
@@ -139,6 +141,17 @@ export function SequenceRibbon({
             </div>
           )}
 
+          {onCollapse && (
+            <button
+              type="button"
+              onClick={onCollapse}
+              title="Réduire le ruban de séquence pour agrandir la vue 3D"
+              aria-label="Réduire le ruban de séquence"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-[4px] border border-[var(--border)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            >
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={handleCopy}

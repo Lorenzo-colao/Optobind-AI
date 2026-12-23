@@ -15,6 +15,7 @@ import {
   ArrowRight,
   ArrowUp,
   ArrowUpDown,
+  ChevronDown,
   Columns3,
   Download,
   GitCompareArrows,
@@ -56,7 +57,7 @@ const COLUMN_PRESETS: Array<{ id: Exclude<ColumnPresetId, "custom">; label: stri
   },
   {
     id: "switch",
-    label: "Switch ON/OFF",
+    label: "Switch",
     cols: [
       "variant_name",
       "passed",
@@ -88,7 +89,7 @@ const COLUMN_PRESETS: Array<{ id: Exclude<ColumnPresetId, "custom">; label: stri
   },
   {
     id: "md",
-    label: "MD 310 K",
+    label: "MD",
     cols: [
       "variant_name",
       "passed",
@@ -103,7 +104,7 @@ const COLUMN_PRESETS: Array<{ id: Exclude<ColumnPresetId, "custom">; label: stri
   },
   {
     id: "biophysics",
-    label: "Biophysique",
+    label: "Biophys.",
     cols: [
       "variant_name",
       "passed",
@@ -149,15 +150,15 @@ function shortVariantLabel(variantName: string, runId?: string): string {
 }
 
 function getColumnWidth(def: MetricDef): number {
-  if (def.key === "variant_name") return 215;
-  if (def.key === "passed") return 70;
-  if (def.key === "composite_score") return 98;
-  if (def.key === "plddt_mean") return 88;
+  if (def.key === "variant_name") return 190;
+  if (def.key === "passed") return 66;
+  if (def.key === "composite_score") return 88;
+  if (def.key === "plddt_mean") return 82;
   if (def.key === "sequence") return 220;
   if (def.key.endsWith("_details") || def.key === "fail_reasons") return 170;
   if (def.key.endsWith("_pdb") || def.key === "fasta_path") return 180;
-  if (def.kind === "number") return 86;
-  return 115;
+  if (def.kind === "number") return 82;
+  return 110;
 }
 
 export function VirtualizedVariantTable({
@@ -528,11 +529,11 @@ export function VirtualizedVariantTable({
 
   return (
     <div className={cn("flex h-full min-h-0 flex-col bg-[var(--bg-surface)]", className)}>
-      {/* Table toolbar: Column View Presets, Quick-Compare CTA & Selective Export */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-surface)] px-3 py-1.5">
-        <div className="flex flex-wrap items-center gap-1.5">
+      {/* Clean single-row table toolbar: Scrollable Presets on left, Pinned Export & Columns on right */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
           {/* Column view presets */}
-          <div className="flex items-center gap-0.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-0.5">
+          <div className="flex items-center gap-0.5 rounded-[8px] bg-[var(--bg-subtle)] p-0.5">
             {COLUMN_PRESETS.map((p) => {
               const active = activePreset === p.id;
               return (
@@ -541,9 +542,9 @@ export function VirtualizedVariantTable({
                   type="button"
                   onClick={() => applyPreset(p.id)}
                   className={cn(
-                    "h-5 cursor-pointer rounded-[3px] px-2 text-[10.5px] font-medium transition-colors",
+                    "h-6 cursor-pointer whitespace-nowrap rounded-[6px] px-2 text-[11px] font-medium transition-colors",
                     active
-                      ? "border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--accent)]"
+                      ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.1)]"
                       : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
                   )}
                 >
@@ -553,12 +554,12 @@ export function VirtualizedVariantTable({
             })}
           </div>
 
-          <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
-            {tableRows.length} lignes
+          <span className="font-mono-num whitespace-nowrap text-[11px] text-[var(--text-muted)]">
+            {tableRows.length}
           </span>
 
           {compareSelection.length > 0 && (
-            <div className="flex items-center gap-1 rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] py-0.5 pr-1 pl-2 text-[11px] text-[var(--accent)]">
+            <div className="flex shrink-0 items-center gap-1 rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] py-0.5 pr-1 pl-2 text-[11px] text-[var(--accent)]">
               <GitCompareArrows className="h-3 w-3" />
               <span className="font-mono-num font-medium">{compareSelection.length}/4</span>
               {compareSelection.length >= 2 && (
@@ -588,41 +589,66 @@ export function VirtualizedVariantTable({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {/* Selective Export Bar */}
-          <div className="flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-0.5">
-            <span className="flex items-center gap-1 px-1.5 text-[10px] font-medium text-[var(--text-muted)]">
-              <Download className="h-3 w-3" />
-              <span className="font-mono-num">{exportTargets.length}</span>
-            </span>
-            {(
-              [
-                ["fasta", "FASTA"],
-                ["csv", "CSV"],
-                ["json", "JSON"],
-                ["pdb_zip", "PDB ZIP"],
-              ] as Array<[ExportFormat, string]>
-            ).map(([fmt, label]) => (
-              <button
-                key={fmt}
-                type="button"
+        <div className="flex shrink-0 items-center gap-1.5">
+          {/* Compact Selective Export Popover */}
+          <Popover.Root>
+            <Popover.Trigger asChild>
+              <Button
+                size="sm"
+                variant="secondary"
                 disabled={exporting !== null || exportTargets.length === 0}
-                onClick={() => handleExport(fmt)}
-                className="inline-flex h-5 cursor-pointer items-center gap-1 rounded px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                className="h-7 px-2 text-[11px]"
+                title="Exporter les variants affichés ou sélectionnés"
               >
-                {exporting === fmt && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
-                {label}
-              </button>
-            ))}
-          </div>
+                {exporting ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Download className="h-3 w-3" />
+                )}
+                <span className="font-mono-num">{exportTargets.length}</span>
+                <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
+              </Button>
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content
+                align="end"
+                sideOffset={6}
+                className="z-50 w-[195px] rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 text-[12px] text-[var(--text-primary)]"
+                style={{ boxShadow: "var(--shadow-popover)" }}
+              >
+                <div className="px-2.5 py-1.5 text-[10.5px] font-medium text-[var(--text-muted)]">
+                  Exporter {exportTargets.length} variant{exportTargets.length > 1 ? "s" : ""}
+                  {compareSelection.length > 0 ? " (sélection)" : ""}
+                </div>
+                {(
+                  [
+                    ["fasta", "Séquences FASTA (.fasta)"],
+                    ["csv", "Tableau CSV (.csv)"],
+                    ["json", "Données JSON (.json)"],
+                    ["pdb_zip", "Structures PDB (.zip)"],
+                  ] as Array<[ExportFormat, string]>
+                ).map(([fmt, label]) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    disabled={exporting !== null}
+                    onClick={() => handleExport(fmt)}
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[11.5px] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                  >
+                    <span>{label}</span>
+                    {exporting === fmt && <Loader2 className="h-3 w-3 animate-spin" />}
+                  </button>
+                ))}
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
 
           {/* Column Visibility Popover covering ALL 74+ CSV + MD columns */}
           <Popover.Root>
             <Popover.Trigger asChild>
-              <Button size="sm" variant="secondary" className="h-6 px-2 text-[11px]">
+              <Button size="sm" variant="secondary" className="h-7 px-2 text-[11px]">
                 <Columns3 className="h-3 w-3" />
-                Colonnes
-                <span className="font-mono-num text-[var(--text-muted)]">
+                <span className="font-mono-num">
                   {visibleCount}/{METRIC_CATALOG.length}
                 </span>
               </Button>

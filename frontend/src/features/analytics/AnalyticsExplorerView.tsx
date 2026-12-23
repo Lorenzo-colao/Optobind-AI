@@ -6,13 +6,13 @@ import {
   BarChart3,
   Box,
   ChevronDown,
-  ChevronUp,
   Columns2,
   Download,
   FileSpreadsheet,
   FolderArchive,
   RefreshCw,
   RotateCcw,
+  ScatterChart,
   Search,
   SlidersHorizontal,
   Table2,
@@ -51,6 +51,7 @@ export interface AnalyticsExplorerViewProps {
 
 type LayoutMode = "balanced" | "focus3d" | "focusData" | "table";
 type FunnelStage = "all" | "validated" | "allostery" | "boltz2" | "md" | "passed";
+type ChartTab = "scatter" | "distributions";
 
 interface ThresholdFieldProps {
   label: string;
@@ -144,9 +145,9 @@ const LAYOUT_OPTIONS: Array<{
   hLayout: [number, number];
   vLayout: [number, number];
 }> = [
-  { id: "balanced", label: "Équilibré", icon: Columns2, hLayout: [58, 42], vLayout: [48, 52] },
-  { id: "focus3d", label: "Focus 3D", icon: Box, hLayout: [34, 66], vLayout: [36, 64] },
-  { id: "focusData", label: "Analytics", icon: BarChart3, hLayout: [72, 28], vLayout: [58, 42] },
+  { id: "balanced", label: "Équilibré", icon: Columns2, hLayout: [56, 44], vLayout: [47, 53] },
+  { id: "focus3d", label: "Focus 3D", icon: Box, hLayout: [34, 66], vLayout: [0, 100] },
+  { id: "focusData", label: "Analytics", icon: BarChart3, hLayout: [62, 38], vLayout: [52, 48] },
   { id: "table", label: "Tableau", icon: Table2, hLayout: [100, 0], vLayout: [0, 100] },
 ];
 
@@ -171,7 +172,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
 
   const [layoutMode, setLayoutMode] = React.useState<LayoutMode>("balanced");
   const [funnelStage, setFunnelStage] = React.useState<FunnelStage>("all");
-  const [histogramsOpen, setHistogramsOpen] = React.useState(false);
+  const [chartTab, setChartTab] = React.useState<ChartTab>("scatter");
 
   const hGroupRef = React.useRef<ImperativePanelGroupHandle | null>(null);
   const vGroupRef = React.useRef<ImperativePanelGroupHandle | null>(null);
@@ -533,12 +534,12 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
         }
       />
 
-      {/* Unified Airy Bento Command & Filter Bar (replaces 2 stacked micro-bars) */}
-      <div className="mx-6 mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2.5 bento-card px-3.5 py-2">
-        <div className="flex flex-wrap items-center gap-2">
+      {/* Unified Airy Bento Command & Filter Bar (fits 1 crisp row at 1280px+) */}
+      <div className="mx-6 mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2 bento-card px-3 py-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {/* Funnel stage segmented bar */}
           {allRows.length > 0 && (
-            <div className="flex flex-wrap items-center gap-0.5 rounded-[10px] bg-[var(--bg-subtle)] p-1">
+            <div className="flex flex-wrap items-center gap-0.5 rounded-[9px] bg-[var(--bg-subtle)] p-0.5">
               {(
                 [
                   { id: "all", label: "Tous", count: funnelCounts.all, tone: "neutral" },
@@ -560,7 +561,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
                     disabled={disabled}
                     onClick={() => handleFunnelClick(step.id)}
                     className={cn(
-                      "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[7px] px-2.5 text-[11.5px] font-medium transition-all disabled:cursor-not-allowed disabled:opacity-35",
+                      "inline-flex h-7 cursor-pointer items-center gap-1 rounded-[7px] px-2 text-[11.5px] font-medium transition-all disabled:cursor-not-allowed disabled:opacity-35",
                       active
                         ? step.tone === "pass"
                           ? "bg-[var(--bg-surface)] text-[var(--status-pass)] shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
@@ -584,8 +585,8 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
               type="text"
               value={activeFilters.search}
               onChange={(e) => updateFilters({ search: e.target.value })}
-              placeholder="Rechercher variant…  (/)"
-              className="h-8 w-[195px] rounded-[9px] border border-[var(--border)] bg-[var(--bg-subtle)] pr-7 pl-8 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none transition-colors focus:border-[var(--accent)] focus:bg-[var(--bg-surface)]"
+              placeholder="Rechercher…  (/)"
+              className="h-8 w-[150px] xl:w-[185px] rounded-[9px] border border-[var(--border)] bg-[var(--bg-subtle)] pr-7 pl-8 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none transition-colors focus:border-[var(--accent)] focus:bg-[var(--bg-surface)]"
             />
             {activeFilters.search && (
               <button
@@ -829,7 +830,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
                 if (layoutMode === "table") applyLayoutMode("balanced");
               }}
               title="Inspecter le meilleur candidat du run"
-              className="hidden cursor-pointer items-center gap-1.5 rounded-full bg-[var(--status-warn-soft)] px-3 py-1 text-[11.5px] font-medium transition-opacity hover:opacity-85 lg:inline-flex"
+              className="hidden cursor-pointer items-center gap-1.5 rounded-full bg-[var(--status-warn-soft)] px-2.5 py-1 text-[11.5px] font-medium transition-opacity hover:opacity-85 2xl:inline-flex"
             >
               <Trophy className="h-3.5 w-3.5 text-[var(--status-warn)]" />
               <span
@@ -910,58 +911,88 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
           <PanelGroup
             ref={hGroupRef}
             direction="horizontal"
-            autoSaveId="optobind-explorer-h-v3"
+            autoSaveId="optobind-explorer-h-v4"
           >
-            {/* Left Pane: Vertical split Charts / Virtualized Table */}
+            {/* Left Pane: Focus 3D gives 100% height to the variant table; Balanced & Analytics split Charts / Table cleanly */}
             <Panel defaultSize={56} minSize={26}>
-              <PanelGroup
-                ref={vGroupRef}
-                direction="vertical"
-                autoSaveId="optobind-explorer-v-v3"
-              >
-                <Panel defaultSize={48} minSize={20}>
-                  <div className="bento-card flex h-full min-h-0 flex-col overflow-hidden">
-                    <div className="min-h-0 flex-1">
-                      <ScatterParetoChart allRows={allRows} filteredRows={filteredRows} />
-                    </div>
-                    <div className="flex shrink-0 items-center justify-between border-t border-[var(--border)] bg-[var(--bg-subtle)]/65 px-3.5 py-1.5">
-                      <span className="flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
-                        <BarChart3 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                        Distributions (pLDDT, mRMSD, Score / Switch)
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setHistogramsOpen((o) => !o)}
-                        className="inline-flex cursor-pointer items-center gap-1 text-[11.5px] font-medium text-[var(--text-muted)] hover:text-[var(--accent)]"
-                      >
-                        {histogramsOpen ? "Masquer" : "Afficher"}
-                        {histogramsOpen ? (
-                          <ChevronDown className="h-3.5 w-3.5" />
+              {layoutMode === "focus3d" ? (
+                <div className="bento-card h-full min-h-0 overflow-hidden">
+                  <VirtualizedVariantTable
+                    runId={currentRunId}
+                    rows={filteredRows}
+                    onRowDoubleClick={() => applyLayoutMode("balanced")}
+                  />
+                </div>
+              ) : (
+                <PanelGroup
+                  ref={vGroupRef}
+                  direction="vertical"
+                  autoSaveId="optobind-explorer-v-v4"
+                >
+                  <Panel defaultSize={47} minSize={26}>
+                    <div className="bento-card flex h-full min-h-0 flex-col overflow-hidden">
+                      {/* Clean segmented header: Scatter Pareto OR Distributions — NEVER stacked overlapping */}
+                      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-subtle)]/40 px-3 py-1.5">
+                        <div className="inline-flex items-center gap-0.5 rounded-[8px] bg-[var(--bg-subtle)] p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setChartTab("scatter")}
+                            className={cn(
+                              "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[6px] px-2.5 text-[11.5px] font-medium transition-colors",
+                              chartTab === "scatter"
+                                ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.1)]"
+                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
+                            )}
+                          >
+                            <ScatterChart className="h-3.5 w-3.5" />
+                            <span>Nuage Pareto</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setChartTab("distributions")}
+                            className={cn(
+                              "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[6px] px-2.5 text-[11.5px] font-medium transition-colors",
+                              chartTab === "distributions"
+                                ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.1)]"
+                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
+                            )}
+                          >
+                            <BarChart3 className="h-3.5 w-3.5" />
+                            <span>Distributions</span>
+                          </button>
+                        </div>
+                        <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
+                          {chartTab === "scatter"
+                            ? "Clic : inspecter · Double-clic : comparer"
+                            : "pLDDT · mRMSD · Score / Switch / B2 / MD"}
+                        </span>
+                      </div>
+
+                      <div className="min-h-0 flex-1 overflow-hidden">
+                        {chartTab === "scatter" ? (
+                          <ScatterParetoChart allRows={allRows} filteredRows={filteredRows} />
                         ) : (
-                          <ChevronUp className="h-3.5 w-3.5" />
+                          <DistributionHistograms allRows={allRows} filteredRows={filteredRows} />
                         )}
-                      </button>
+                      </div>
                     </div>
-                    {histogramsOpen && (
-                      <DistributionHistograms allRows={allRows} filteredRows={filteredRows} />
-                    )}
-                  </div>
-                </Panel>
+                  </Panel>
 
-                <PanelResizeHandle />
+                  <PanelResizeHandle />
 
-                <Panel defaultSize={52} minSize={22}>
-                  <div className="bento-card h-full min-h-0 overflow-hidden">
-                    <VirtualizedVariantTable runId={currentRunId} rows={filteredRows} />
-                  </div>
-                </Panel>
-              </PanelGroup>
+                  <Panel defaultSize={53} minSize={24}>
+                    <div className="bento-card h-full min-h-0 overflow-hidden">
+                      <VirtualizedVariantTable runId={currentRunId} rows={filteredRows} />
+                    </div>
+                  </Panel>
+                </PanelGroup>
+              )}
             </Panel>
 
             <PanelResizeHandle />
 
             {/* Right Pane: Synced Variant Inspector */}
-            <Panel defaultSize={44} minSize={24}>
+            <Panel defaultSize={44} minSize={26}>
               <div className="bento-card h-full min-h-0 overflow-hidden">
                 {inspectorSlot({
                   runId: currentRunId,

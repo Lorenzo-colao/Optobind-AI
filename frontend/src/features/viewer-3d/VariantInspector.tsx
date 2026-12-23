@@ -6,7 +6,6 @@ import {
   AlertCircle,
   Box,
   Check,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
@@ -120,12 +119,13 @@ function shortVariantLabel(variantName: string, runId?: string): string {
 const INSPECTOR_TABS: Array<{
   id: InspectorTab;
   label: string;
+  title: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: "structure", label: "3D & Séq", icon: Box },
-  { id: "pae", label: "PAE & pLDDT", icon: Activity },
-  { id: "biophysics", label: "Biophysique", icon: SlidersHorizontal },
-  { id: "dna", label: "ADN", icon: Dna },
+  { id: "structure", label: "3D & Séq", title: "Structure 3D & séquence", icon: Box },
+  { id: "pae", label: "PAE", title: "Matrice PAE & profil pLDDT", icon: Activity },
+  { id: "biophysics", label: "Biophys.", title: "Biophysique & métriques", icon: SlidersHorizontal },
+  { id: "dna", label: "ADN", title: "Synthèse ADN & codons", icon: Dna },
 ];
 
 interface ThresholdGaugeProps {
@@ -725,7 +725,7 @@ export function VariantInspector({
         )}
 
         {/* 4 sub-tabs with Framer Motion layoutId */}
-        <div className="flex items-center gap-0.5 overflow-x-auto rounded-[10px] bg-[var(--bg-subtle)] p-1">
+        <div className="flex items-center gap-0.5 rounded-[10px] bg-[var(--bg-subtle)] p-1">
           {INSPECTOR_TABS.map((t) => {
             const Icon = t.icon;
             const active = tab === t.id;
@@ -733,9 +733,10 @@ export function VariantInspector({
               <button
                 key={t.id}
                 type="button"
+                title={t.title}
                 onClick={() => setTab(t.id)}
                 className={cn(
-                  "relative inline-flex flex-1 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[7px] px-2.5 py-1 text-[12px] font-medium transition-colors",
+                  "relative inline-flex min-w-0 flex-1 cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-[7px] px-2 py-1 text-[11.5px] font-medium transition-colors",
                   active
                     ? "text-[var(--accent)]"
                     : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
@@ -945,7 +946,7 @@ export function VariantInspector({
           )}
 
           {/* Full-Height Responsive Mol* 3D Viewport */}
-          <div className="min-h-[240px] flex-1">
+          <div className="min-h-0 flex-1 overflow-hidden">
             <MolstarViewport
               pdbText={activePair ? undefined : (structureQuery.data?.pdb_text ?? null)}
               format={activePair ? undefined : (structureQuery.data?.format ?? "pdb")}
@@ -968,25 +969,16 @@ export function VariantInspector({
           {/* Collapsible Synchronized Sequence Ribbon */}
           <div className="shrink-0">
             {ribbonOpen ? (
-              <div className="relative">
-                <SequenceRibbon
-                  sequence={sequence}
-                  perResiduePlddt={diagnosticsQuery.data?.per_residue_plddt ?? []}
-                  motifPositions={diagnosticsQuery.data?.motif_positions ?? []}
-                  pocketPositions={diagnosticsQuery.data?.pocket_positions ?? []}
-                  liabilityPositions={diagnosticsQuery.data?.liability_positions ?? []}
-                  highlightedResidue={highlightedResidue}
-                  onSelectResidue={(res) => setHighlightedResidue(res)}
-                />
-                <button
-                  type="button"
-                  onClick={() => setRibbonOpen(false)}
-                  title="Réduire le ruban de séquence pour agrandir la vue 3D"
-                  className="absolute top-1.5 right-[92px] inline-flex cursor-pointer items-center gap-0.5 rounded-[4px] border border-[var(--border)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                >
-                  <ChevronDown className="h-3 w-3" />
-                </button>
-              </div>
+              <SequenceRibbon
+                sequence={sequence}
+                perResiduePlddt={diagnosticsQuery.data?.per_residue_plddt ?? []}
+                motifPositions={diagnosticsQuery.data?.motif_positions ?? []}
+                pocketPositions={diagnosticsQuery.data?.pocket_positions ?? []}
+                liabilityPositions={diagnosticsQuery.data?.liability_positions ?? []}
+                highlightedResidue={highlightedResidue}
+                onSelectResidue={(res) => setHighlightedResidue(res)}
+                onCollapse={() => setRibbonOpen(false)}
+              />
             ) : (
               <button
                 type="button"

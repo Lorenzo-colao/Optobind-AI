@@ -1,6 +1,7 @@
 import * as React from "react";
+import * as Popover from "@radix-ui/react-popover";
 import * as echarts from "echarts";
-import { ArrowLeftRight, BoxSelect, TrendingUp, X } from "lucide-react";
+import { ArrowLeftRight, BoxSelect, SlidersHorizontal, TrendingUp, X } from "lucide-react";
 import type { VariantRow } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
 import { Button, cn } from "@/ui/design-system";
@@ -48,14 +49,14 @@ interface ScatterPreset {
 const SCATTER_PRESETS: ScatterPreset[] = [
   {
     id: "quality",
-    label: "Qualité 3D",
+    label: "3D",
     xKey: "plddt_mean",
     yKey: "motif_rmsd_angstrom",
     colorKey: "composite_score",
   },
   {
     id: "switch",
-    label: "Switch ON/OFF",
+    label: "Switch",
     xKey: "allosteric_switch_score",
     yKey: "delta_photophysics_on_off",
     colorKey: "plddt_mean",
@@ -69,7 +70,7 @@ const SCATTER_PRESETS: ScatterPreset[] = [
   },
   {
     id: "md",
-    label: "MD 310 K",
+    label: "MD",
     xKey: "md_holo_lig_rmsd_a",
     yKey: "md_apo_lig_rmsd_a",
     colorKey: "md_stability_score",
@@ -325,12 +326,17 @@ export function ScatterParetoChart({
     chart.on("dblclick", handleDblClick);
     chart.on("brushEnd", handleBrushEnd);
 
+    let rafId = 0;
     const ro = new ResizeObserver(() => {
-      chart.resize();
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        chartRef.current?.resize();
+      });
     });
     ro.observe(el);
 
     return () => {
+      cancelAnimationFrame(rafId);
       ro.disconnect();
       chart.off("click", handleClick);
       chart.off("dblclick", handleDblClick);
@@ -395,6 +401,7 @@ export function ScatterParetoChart({
       };
     });
 
+    const chartFont = '"Inter Variable", "Inter", system-ui, -apple-system, sans-serif';
     const markLineData: Array<Record<string, unknown>> = [];
     if (xThreshold !== null && mainPoints.length > 0) {
       markLineData.push({
@@ -402,8 +409,9 @@ export function ScatterParetoChart({
         label: {
           formatter: `${xDef.shortLabel ?? xDef.label} ${xThreshold}`,
           color: c.warn,
-          fontSize: 9.5,
-          fontFamily: "var(--font-mono)",
+          fontSize: 10,
+          fontWeight: 600,
+          fontFamily: chartFont,
           position: "insideEndTop",
         },
       });
@@ -414,14 +422,14 @@ export function ScatterParetoChart({
         label: {
           formatter: `${yDef.shortLabel ?? yDef.label} ${yThreshold}`,
           color: c.warn,
-          fontSize: 9.5,
-          fontFamily: "var(--font-mono)",
+          fontSize: 10,
+          fontWeight: 600,
+          fontFamily: chartFont,
           position: "insideEndTop",
         },
       });
     }
 
-    const chartFont = '"Inter Variable", "Inter", system-ui, -apple-system, sans-serif';
     const axisLabelStyle = {
       color: c.textMuted,
       fontFamily: chartFont,
@@ -645,14 +653,15 @@ export function ScatterParetoChart({
   };
 
   const selectCls =
-    "h-6 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]";
+    "h-8 w-full rounded-[8px] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]";
 
   return (
-    <div className={cn("flex h-full min-h-[200px] flex-col bg-[var(--bg-surface)]", className)}>
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-1.5">
-        <div className="flex flex-wrap items-center gap-1.5">
+    <div className={cn("flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)]", className)}>
+      {/* Crisp single-row toolbar: presets + compact Axes popover + Pareto/Brush */}
+      <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-[var(--border)]/70 px-3 py-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           {/* 1-Click Scientific View Presets */}
-          <div className="flex items-center gap-0.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-0.5">
+          <div className="flex items-center gap-0.5 rounded-[8px] bg-[var(--bg-subtle)] p-0.5">
             {SCATTER_PRESETS.map((preset) => {
               const active = xKey === preset.xKey && yKey === preset.yKey;
               const available = presetAvailability[preset.id];
@@ -667,9 +676,9 @@ export function ScatterParetoChart({
                     setColorKey(preset.colorKey);
                   }}
                   className={cn(
-                    "h-5 cursor-pointer rounded-[3px] px-2 text-[10.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-35",
+                    "h-6 cursor-pointer whitespace-nowrap rounded-[6px] px-2 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-35",
                     active
-                      ? "bg-[var(--bg-surface)] text-[var(--accent)] border border-[var(--border-strong)]"
+                      ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.1)]"
                       : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
                   )}
                 >
@@ -679,64 +688,87 @@ export function ScatterParetoChart({
             })}
           </div>
 
-          <span className="hidden h-4 w-px bg-[var(--border)] sm:inline-block" aria-hidden="true" />
-
-          {/* Custom axis selectors + Swap */}
-          <label className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
-            <span>X</span>
-            <select value={xKey} onChange={(e) => setXKey(e.target.value)} className={selectCls} aria-label="Axe X">
-              {AXIS_CANDIDATES.map((m) => (
-                <option key={m.key} value={m.key}>
-                  {m.shortLabel ?? m.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button
-            type="button"
-            onClick={handleSwapAxes}
-            title="Inverser les axes X et Y"
-            aria-label="Inverser X et Y"
-            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <ArrowLeftRight className="h-3 w-3" />
-          </button>
-          <label className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
-            <span>Y</span>
-            <select value={yKey} onChange={(e) => setYKey(e.target.value)} className={selectCls} aria-label="Axe Y">
-              {AXIS_CANDIDATES.map((m) => (
-                <option key={m.key} value={m.key}>
-                  {m.shortLabel ?? m.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
-            <span>Couleur</span>
-            <select
-              value={colorKey}
-              onChange={(e) => setColorKey(e.target.value)}
-              className={selectCls}
-              aria-label="Couleur des points"
-            >
-              {COLOR_BY_OPTIONS.map((k) => {
-                const def = getMetricDef(k);
-                return (
-                  <option key={k} value={k}>
-                    {k === "passed" ? "Statut PASS/FAIL" : def.shortLabel ?? def.label}
-                  </option>
-                );
-              })}
-            </select>
-          </label>
+          {/* Compact Axes & Color Popover (never wraps toolbar onto 3 rows!) */}
+          <Popover.Root>
+            <Popover.Trigger asChild>
+              <button
+                type="button"
+                title="Choisir les axes X, Y et la couleur des points"
+                className="inline-flex h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <SlidersHorizontal className="h-3 w-3 text-[var(--text-muted)]" />
+                <span>
+                  {xDef.shortLabel ?? xDef.label} × {yDef.shortLabel ?? yDef.label}
+                </span>
+              </button>
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content
+                align="start"
+                sideOffset={6}
+                className="z-50 w-[270px] space-y-2.5 rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 text-[var(--text-primary)]"
+                style={{ boxShadow: "var(--shadow-popover)" }}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[12px] font-semibold">Axes &amp; couleur</span>
+                  <button
+                    type="button"
+                    onClick={handleSwapAxes}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-[6px] bg-[var(--bg-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <ArrowLeftRight className="h-3 w-3" />
+                    Inverser X/Y
+                  </button>
+                </div>
+                <label className="block space-y-1 text-[11px] text-[var(--text-muted)]">
+                  <span>Axe X (abscisse)</span>
+                  <select value={xKey} onChange={(e) => setXKey(e.target.value)} className={selectCls} aria-label="Axe X">
+                    {AXIS_CANDIDATES.map((m) => (
+                      <option key={m.key} value={m.key}>
+                        {m.label}{m.unit ? ` (${m.unit})` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block space-y-1 text-[11px] text-[var(--text-muted)]">
+                  <span>Axe Y (ordonnée)</span>
+                  <select value={yKey} onChange={(e) => setYKey(e.target.value)} className={selectCls} aria-label="Axe Y">
+                    {AXIS_CANDIDATES.map((m) => (
+                      <option key={m.key} value={m.key}>
+                        {m.label}{m.unit ? ` (${m.unit})` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block space-y-1 text-[11px] text-[var(--text-muted)]">
+                  <span>Couleur des points</span>
+                  <select
+                    value={colorKey}
+                    onChange={(e) => setColorKey(e.target.value)}
+                    className={selectCls}
+                    aria-label="Couleur des points"
+                  >
+                    {COLOR_BY_OPTIONS.map((k) => {
+                      const def = getMetricDef(k);
+                      return (
+                        <option key={k} value={k}>
+                          {k === "passed" ? "Statut PASS / FAIL" : def.label}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           {brushedVariantNames && brushedVariantNames.length > 0 && (
             <Button
               size="sm"
               variant="subtle"
-              className="h-6 border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2 text-[11px] text-[var(--accent)]"
+              className="h-7 border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2 text-[11px] text-[var(--accent)]"
               onClick={handleClearBrush}
             >
               <X className="h-3 w-3" />
@@ -747,7 +779,7 @@ export function ScatterParetoChart({
             size="sm"
             variant={showPareto ? "secondary" : "ghost"}
             className={cn(
-              "h-6 px-2 text-[11px]",
+              "h-7 px-2 text-[11px]",
               showPareto && "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]",
             )}
             onClick={() => setShowPareto((v) => !v)}
@@ -760,7 +792,7 @@ export function ScatterParetoChart({
             size="sm"
             variant={brushMode ? "secondary" : "ghost"}
             className={cn(
-              "h-6 px-2 text-[11px]",
+              "h-7 px-2 text-[11px]",
               brushMode && "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]",
             )}
             onClick={() => setBrushMode((v) => !v)}
@@ -772,7 +804,7 @@ export function ScatterParetoChart({
         </div>
       </div>
 
-      <div className="relative min-h-0 flex-1">
+      <div className="relative min-h-0 flex-1 overflow-hidden">
         <div ref={containerRef} className="h-full w-full" />
         {mainPoints.length === 0 && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-[12px] text-[var(--text-muted)]">

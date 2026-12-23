@@ -120,9 +120,16 @@ function MiniHistogram({
     if (!el) return;
     const chart = echarts.init(el, undefined, { renderer: "canvas" });
     chartRef.current = chart;
-    const ro = new ResizeObserver(() => chart.resize());
+    let rafId = 0;
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        chartRef.current?.resize();
+      });
+    });
     ro.observe(el);
     return () => {
+      cancelAnimationFrame(rafId);
       ro.disconnect();
       chart.dispose();
       chartRef.current = null;
@@ -138,7 +145,7 @@ function MiniHistogram({
     const option: echarts.EChartsOption = {
       animation: false,
       backgroundColor: "transparent",
-      grid: { top: 10, right: 10, bottom: 22, left: 30 },
+      grid: { top: 18, right: 12, bottom: 24, left: 36 },
       tooltip: {
         trigger: "axis",
         axisPointer: { type: "shadow" },
@@ -157,7 +164,7 @@ function MiniHistogram({
         axisTick: { show: false },
         axisLabel: {
           color: c.textMuted,
-          fontSize: 10,
+          fontSize: 10.5,
           fontWeight: 500,
           hideOverlap: true,
           interval: Math.max(0, Math.floor(hist.labels.length / 4) - 1),
@@ -166,13 +173,13 @@ function MiniHistogram({
       },
       yAxis: {
         type: "value",
-        splitNumber: 2,
+        splitNumber: 3,
         axisLine: { show: false },
         axisTick: { show: false },
         splitLine: { lineStyle: { color: c.border, opacity: 0.55, type: "dashed" } },
         axisLabel: {
           color: c.textMuted,
-          fontSize: 10,
+          fontSize: 10.5,
           fontWeight: 500,
           fontFamily: chartFont,
         },
@@ -182,7 +189,7 @@ function MiniHistogram({
           name: "Total",
           type: "bar",
           barGap: "-100%",
-          barCategoryGap: "16%",
+          barCategoryGap: "18%",
           data: hist.allCounts,
           itemStyle: { color: c.borderStrong, opacity: 0.35, borderRadius: [3, 3, 0, 0] },
           z: 1,
@@ -190,9 +197,9 @@ function MiniHistogram({
         {
           name: "Filtrés",
           type: "bar",
-          barCategoryGap: "16%",
+          barCategoryGap: "18%",
           data: hist.filteredCounts,
-          itemStyle: { color: c.accent, opacity: 0.9, borderRadius: [3, 3, 0, 0] },
+          itemStyle: { color: c.accent, opacity: 0.92, borderRadius: [3, 3, 0, 0] },
           z: 2,
           markLine:
             hist.thresholdIndex >= 0
@@ -220,28 +227,39 @@ function MiniHistogram({
   }, [hist, config.threshold, theme]);
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col bg-[var(--bg-surface)] px-2.5 py-1.5">
-      <div className="mb-0.5 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 truncate">
-          <span className="truncate text-[11px] font-medium text-[var(--text-primary)]">
-            {config.title}
-          </span>
-          {headerExtra}
-        </div>
-        <div className="font-mono-num flex shrink-0 items-center gap-2 text-[10px] text-[var(--text-muted)]">
+    <div className="flex min-h-[140px] min-w-0 flex-1 flex-col rounded-[10px] border border-[var(--border)]/70 bg-[var(--bg-subtle)]/35 p-2.5">
+      <div className="mb-1 flex items-center justify-between gap-1.5">
+        <span className="truncate text-[11.5px] font-semibold text-[var(--text-primary)]">
+          {config.title}
+        </span>
+        <div className="font-mono-num flex shrink-0 items-center gap-1.5">
           {hist.median !== null && (
-            <span>
-              méd. {hist.median.toFixed(config.decimals)}
+            <span className="text-[10.5px] text-[var(--text-muted)]" title="Médiane">
+              {hist.median.toFixed(config.decimals)}
               {config.unit ?? ""}
             </span>
           )}
-          <span className="text-[var(--status-pass)]">{hist.passPct.toFixed(0)}%</span>
+          <span className="rounded bg-[var(--status-pass-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--status-pass)]">
+            {hist.passPct.toFixed(0)}%
+          </span>
         </div>
       </div>
-      <div ref={elRef} className="h-[88px] w-full" />
+      <div className="mb-1 flex h-5 items-center justify-between gap-1">
+        {headerExtra ? (
+          headerExtra
+        ) : (
+          <span className="font-mono-num text-[10px] text-[var(--text-muted)]">
+            Seuil {config.direction === "gte" ? "≥" : "≤"} {config.threshold}
+            {config.unit ?? ""}
+          </span>
+        )}
+      </div>
+      <div ref={elRef} className="min-h-[96px] w-full flex-1" />
     </div>
   );
 }
+
+type ThirdMetricMode = "composite_score" | "allosteric_switch_score" | "boltz2_bind_prob" | "md_stability_score";
 
 export function DistributionHistograms({
   allRows,
@@ -249,39 +267,84 @@ export function DistributionHistograms({
   className,
 }: DistributionHistogramsProps) {
   const activeFilters = useStudioStore((s) => s.activeFilters);
-  const [thirdMode, setThirdMode] = React.useState<"composite_score" | "allosteric_switch_score">(
-    "composite_score",
+  const [thirdMode, setThirdMode] = React.useState<ThirdMetricMode>("composite_score");
+
+  const hasBoltz2 = React.useMemo(
+    () => extractValues(allRows, "boltz2_bind_prob").length > 0,
+    [allRows],
+  );
+  const hasSwitch = React.useMemo(
+    () => extractValues(allRows, "allosteric_switch_score").length > 0,
+    [allRows],
+  );
+  const hasMd = React.useMemo(
+    () => extractValues(allRows, "md_stability_score").length > 0,
+    [allRows],
   );
 
-  const thirdConfig: HistogramConfig =
-    thirdMode === "composite_score"
-      ? {
-          key: "composite_score",
-          title: "Score composite",
-          threshold: 65,
-          direction: "gte",
-          min: 0,
-          max: 100,
-          bins: 16,
-          decimals: 0,
-        }
-      : {
-          key: "allosteric_switch_score",
-          title: "Switch ON/OFF",
-          threshold: activeFilters.minSwitch ?? 20,
-          direction: "gte",
-          min: 0,
-          max: 70,
-          bins: 14,
-          decimals: 0,
-        };
+  const thirdConfig: HistogramConfig = React.useMemo(() => {
+    if (thirdMode === "allosteric_switch_score") {
+      return {
+        key: "allosteric_switch_score",
+        title: "Switch ON/OFF",
+        threshold: activeFilters.minSwitch ?? 20,
+        direction: "gte",
+        min: 0,
+        max: 70,
+        bins: 14,
+        decimals: 0,
+      };
+    }
+    if (thirdMode === "boltz2_bind_prob") {
+      return {
+        key: "boltz2_bind_prob",
+        title: "Boltz-2 P(bind)",
+        threshold: activeFilters.minBindProb ?? 0.45,
+        direction: "gte",
+        min: 0,
+        max: 1,
+        bins: 12,
+        decimals: 2,
+      };
+    }
+    if (thirdMode === "md_stability_score") {
+      return {
+        key: "md_stability_score",
+        title: "Score MD 310 K",
+        threshold: 55,
+        direction: "gte",
+        min: 0,
+        max: 100,
+        bins: 12,
+        decimals: 0,
+      };
+    }
+    return {
+      key: "composite_score",
+      title: "Score composite",
+      threshold: 65,
+      direction: "gte",
+      min: 0,
+      max: 100,
+      bins: 16,
+      decimals: 0,
+    };
+  }, [thirdMode, activeFilters.minSwitch, activeFilters.minBindProb]);
+
+  const thirdModes: Array<{ id: ThirdMetricMode; label: string; show: boolean }> = [
+    { id: "composite_score", label: "Score", show: true },
+    { id: "allosteric_switch_score", label: "Switch", show: hasSwitch },
+    { id: "boltz2_bind_prob", label: "B2", show: hasBoltz2 },
+    { id: "md_stability_score", label: "MD", show: hasMd },
+  ];
 
   return (
     <div
       className={cn(
-        "grid grid-cols-1 divide-y divide-[var(--border)] border-t border-[var(--border)] bg-[var(--bg-surface)] md:grid-cols-3 md:divide-x md:divide-y-0",
+        "grid h-full min-h-0 gap-2.5 overflow-y-auto bg-[var(--bg-surface)] p-2.5",
         className,
       )}
+      style={{ gridTemplateColumns: "repeat(auto-fit, minmax(155px, 1fr))" }}
     >
       <MiniHistogram
         config={{
@@ -300,8 +363,8 @@ export function DistributionHistograms({
       <MiniHistogram
         config={{
           key: "motif_rmsd_angstrom",
-          title: "mRMSD",
-          unit: "Å",
+          title: "mRMSD motif",
+          unit: " Å",
           threshold: activeFilters.maxMrmsd ?? 1.5,
           direction: "lte",
           min: 0,
@@ -317,18 +380,25 @@ export function DistributionHistograms({
         allRows={allRows}
         filteredRows={filteredRows}
         headerExtra={
-          <button
-            type="button"
-            onClick={() =>
-              setThirdMode((m) =>
-                m === "composite_score" ? "allosteric_switch_score" : "composite_score",
-              )
-            }
-            className="rounded border border-[var(--border)] bg-[var(--bg-subtle)] px-1 py-0 text-[10px] text-[var(--text-muted)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)] cursor-pointer"
-            title="Basculer entre Score composite et Switch allostérique"
-          >
-            {thirdMode === "composite_score" ? "Switch" : "Score"}
-          </button>
+          <div className="inline-flex shrink-0 items-center rounded-[6px] bg-[var(--bg-surface)] p-0.5 border border-[var(--border)]/70">
+            {thirdModes
+              .filter((m) => m.show)
+              .map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setThirdMode(m.id)}
+                  className={cn(
+                    "cursor-pointer rounded-[4px] px-1.5 py-0.5 text-[10px] font-medium leading-none transition-colors",
+                    thirdMode === m.id
+                      ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
+                  )}
+                >
+                  {m.label}
+                </button>
+              ))}
+          </div>
         }
       />
     </div>
