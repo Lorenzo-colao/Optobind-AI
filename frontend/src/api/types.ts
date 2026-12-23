@@ -237,12 +237,56 @@ export interface DnaOptimizeResult {
   removed_sites?: string[];
 }
 
+export interface PdbInspectCoordResidue {
+  chain: string;
+  res_seq: number;
+  res_name: string;
+  donor_atom: string;
+  distance_angstrom: number;
+}
+
+export interface PdbInspectMetal {
+  id: string;
+  element: string;
+  res_name?: string;
+  chain: string;
+  res_seq?: number;
+  resseq?: number;
+  n_coordinating?: number;
+  count?: number;
+  geometry?: string;
+  mean_angle_deg?: number;
+  coordinating_residues?: PdbInspectCoordResidue[];
+}
+
+export interface PdbInspectLigand {
+  id: string;
+  res_name?: string;
+  resname?: string;
+  chain: string;
+  res_seq?: number;
+  resseq?: number;
+  n_heavy_atoms?: number;
+  n_atoms?: number;
+  n_pocket_residues?: number;
+  pocket_residues?: string[];
+}
+
+export interface PdbInspectChain {
+  id?: string;
+  chain?: string;
+  n_residues: number;
+  residue_range?: string;
+  range?: string;
+  sequence_preview?: string;
+}
+
 export interface PdbInspectResult {
   resolved_pdb: string;
   pdb_text: string;
-  chains?: Array<{ id: string; n_residues: number; range?: string }>;
-  metals?: Array<{ id: string; element: string; chain: string; resseq: number; count?: number }>;
-  ligands?: Array<{ id: string; resname: string; chain: string; resseq: number; n_atoms?: number }>;
+  chains?: PdbInspectChain[];
+  metals?: PdbInspectMetal[];
+  ligands?: PdbInspectLigand[];
   [key: string]: unknown;
 }
 

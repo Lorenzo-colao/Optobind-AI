@@ -13,12 +13,13 @@ export default function App() {
         overview: <OverviewView />,
         builder: (
           <TargetBuilderView
-            viewerSlot={({ pdbText, format, filename, highlightedResidue }) => (
+            viewerSlot={({ pdbText, format, filename, highlightedResidue, focusTarget }) => (
               <MolstarViewport
                 pdbText={pdbText}
                 format={format}
                 filename={filename}
                 highlightedResidue={highlightedResidue}
+                focusTarget={focusTarget}
                 colorMode="chain"
                 reprMode="cartoon"
                 showBonds

@@ -34,6 +34,15 @@ export interface SuperposedStructure {
   visible?: boolean;
 }
 
+export interface MolstarFocusTarget {
+  auth_asym_id?: string;
+  auth_seq_id?: number;
+  auth_comp_id?: string;
+  label?: string;
+  /** Incrementing key so re-clicking the same entity re-centers the camera */
+  nonce?: number;
+}
+
 export interface MolstarViewportProps {
   pdbText?: string | null;
   format?: "pdb" | "cif";
@@ -43,6 +52,7 @@ export interface MolstarViewportProps {
   showBonds?: boolean;
   spin?: boolean;
   highlightedResidue?: number | null;
+  focusTarget?: MolstarFocusTarget | null;
   structures?: SuperposedStructure[];
   emptyMessage?: string;
   className?: string;
@@ -196,6 +206,7 @@ export function MolstarViewport({
   showBonds: showBondsProp = true,
   spin: spinProp = false,
   highlightedResidue = null,
+  focusTarget = null,
   structures,
   emptyMessage = "Aucune structure 3D disponible pour cette sélection.",
   className,
@@ -715,6 +726,18 @@ export function MolstarViewport({
     void focusElements({ auth_seq_id: highlightedResidue });
   }, [highlightedResidue, isSuperposeMode, focusElements]);
 
+  // Sync explicit focusTarget (e.g. clicking a specific metal ion, ligand, or chain in TargetBuilder)
+  React.useEffect(() => {
+    if (!viewerRef.current || isSuperposeMode || loading || !focusTarget) return;
+    const elements: Record<string, unknown> = {};
+    if (focusTarget.auth_asym_id) elements.auth_asym_id = focusTarget.auth_asym_id;
+    if (focusTarget.auth_seq_id !== undefined) elements.auth_seq_id = focusTarget.auth_seq_id;
+    if (focusTarget.auth_comp_id) elements.auth_comp_id = focusTarget.auth_comp_id;
+    if (Object.keys(elements).length === 0) return;
+    setActiveFocus(focusTarget.auth_comp_id ? "metal" : "all");
+    void focusElements(elements);
+  }, [focusTarget, isSuperposeMode, loading, focusElements]);
+
   const handleToggleBonds = () => {
     const next = !localBonds;
     setLocalBonds(next);
@@ -957,10 +980,22 @@ export function MolstarViewport({
         </div>
       )}
 
-      {/* Highlighted residue indicator */}
-      {hasData && highlightedResidue !== null && !contextLost && !error && (
-        <div className="absolute top-2.5 right-12 z-20 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)]/95 px-2 py-1 text-[11px] font-mono-num text-[var(--text-primary)]">
-          Résidu <span className="text-[var(--accent)] font-semibold">{highlightedResidue}</span>
+      {/* Highlighted residue or focused entity indicator */}
+      {hasData && (focusTarget?.label || highlightedResidue !== null) && !contextLost && !error && (
+        <div className="absolute top-2.5 right-12 z-20 inline-flex items-center gap-2 rounded-[9px] border border-[var(--border)] bg-[var(--bg-surface)]/92 px-2.5 py-1 text-[11.5px] font-mono-num text-[var(--text-primary)] shadow-sm backdrop-blur-sm">
+          <span>
+            {focusTarget?.label ? (
+              <>
+                Focus{" "}
+                <span className="font-semibold text-[var(--accent)]">{focusTarget.label}</span>
+              </>
+            ) : (
+              <>
+                Résidu{" "}
+                <span className="font-semibold text-[var(--accent)]">{highlightedResidue}</span>
+              </>
+            )}
+          </span>
         </div>
       )}
     </div>

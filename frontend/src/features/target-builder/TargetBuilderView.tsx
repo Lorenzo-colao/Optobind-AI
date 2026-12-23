@@ -33,6 +33,7 @@ import { ApiError, type PdbBuildResult, type PdbInspectResult } from "@/api/type
 import { parseContigs, validateContigsAgainstLength } from "@/schemas/pipelineConfig";
 import { useStudioStore } from "@/store/useStudioStore";
 import { Badge, Button, InfoTooltip, PanelHeader, Slider, Switch, cn } from "@/ui/design-system";
+import type { MolstarFocusTarget } from "@/features/viewer-3d/MolstarViewport";
 import { ContigEditor } from "./ContigEditor";
 import {
   analyzePdbGeometry,
@@ -41,11 +42,25 @@ import {
   type GapRow,
 } from "./pdbGeometry";
 
+const ION_PRETTY: Record<string, string> = {
+  CA: "Ca²⁺",
+  ZN: "Zn²⁺",
+  MG: "Mg²⁺",
+  FE: "Fe²⁺/³⁺",
+  MN: "Mn²⁺",
+  CU: "Cu²⁺",
+  CO: "Co²⁺",
+  NI: "Ni²⁺",
+  NA: "Na⁺",
+  K: "K⁺",
+};
+
 export interface TargetViewerSlotProps {
   pdbText: string | null;
   format: "pdb" | "cif";
   filename: string;
   highlightedResidue: number | null;
+  focusTarget?: MolstarFocusTarget | null;
 }
 
 export interface TargetBuilderViewProps {
@@ -171,6 +186,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
   const [previewFormat, setPreviewFormat] = useState<"pdb" | "cif">("pdb");
   const [previewFilename, setPreviewFilename] = useState("target.pdb");
   const [highlightedResidue, setHighlightedResidue] = useState<number | null>(null);
+  const [focusTarget, setFocusTarget] = useState<MolstarFocusTarget | null>(null);
   const [geomTab, setGeomTab] = useState<GeometryTab>("coordination");
   const [auditOpen, setAuditOpen] = useState(true);
   const [focus3D, setFocus3D] = useState(false);
@@ -307,18 +323,46 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
       setPreviewFilename(res.resolved_pdb.split(/[\\/]/).pop() || `${targetSrc}.pdb`);
       setHighlightedResidue(null);
 
-      // Auto-pick best extraction mode & first entity
+      // Auto-pick best extraction mode & first entity + focus 3D camera on it
       if (res.metals?.length) {
+        const m0 = res.metals[0];
+        const seq0 = m0.res_seq ?? m0.resseq;
+        const elem0 = (m0.element || m0.res_name || "ION").toUpperCase();
         setMode("metal_site");
-        setSelectedEntity(res.metals[0].id);
+        setSelectedEntity(m0.id);
+        setFocusTarget({
+          auth_asym_id: m0.chain,
+          auth_seq_id: seq0,
+          auth_comp_id: (m0.res_name || m0.element || "").toUpperCase() || undefined,
+          label: `${ION_PRETTY[elem0] || elem0} ${m0.chain}:${seq0 ?? ""}`,
+          nonce: Date.now(),
+        });
       } else if (res.ligands?.length) {
+        const l0 = res.ligands[0];
+        const seq0 = l0.res_seq ?? l0.resseq;
+        const rname0 = l0.res_name ?? l0.resname ?? "LIG";
         setMode("ligand_pocket");
-        setSelectedEntity(res.ligands[0].id);
+        setSelectedEntity(l0.id);
+        setFocusTarget({
+          auth_asym_id: l0.chain,
+          auth_seq_id: seq0,
+          auth_comp_id: rname0,
+          label: `${rname0} ${l0.chain}:${seq0 ?? ""}`,
+          nonce: Date.now(),
+        });
       } else if (res.chains?.length) {
+        const c0 = res.chains[0];
+        const cid = c0.chain ?? c0.id ?? "A";
         setMode("domain");
-        setSelectedEntity(res.chains[0].id);
+        setSelectedEntity(cid);
+        setFocusTarget({
+          auth_asym_id: cid,
+          label: `Chaîne ${cid}`,
+          nonce: Date.now(),
+        });
       } else {
         setSelectedEntity("");
+        setFocusTarget(null);
       }
 
       setSuccessMsg(
@@ -496,27 +540,88 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
     setActiveView("pipeline");
   };
 
-  const entities = useMemo(() => {
+  interface EntityCardItem {
+    id: string;
+    label: string;
+    meta: string;
+    detail?: string;
+    focus: Omit<MolstarFocusTarget, "nonce">;
+  }
+
+  const entities = useMemo<EntityCardItem[]>(() => {
     if (!inspectResult) return [];
     if (mode === "metal_site") {
-      return (inspectResult.metals ?? []).map((m) => ({
-        id: m.id,
-        label: `${m.element} · chaîne ${m.chain}:${m.resseq}`,
-        meta: m.count ? `${m.count} liaisons` : "ion",
-      }));
+      return (inspectResult.metals ?? []).map((m) => {
+        const seq = m.res_seq ?? m.resseq;
+        const elem = (m.element || m.res_name || "ION").toUpperCase();
+        const prettyIon = ION_PRETTY[elem] || elem;
+        const nCoord = m.n_coordinating ?? m.count ?? m.coordinating_residues?.length ?? 0;
+        const coords = m.coordinating_residues ?? [];
+        const meanDist =
+          coords.length > 0
+            ? coords.reduce((s, r) => s + (r.distance_angstrom || 0), 0) / coords.length
+            : null;
+        const residueSummary = coords
+          .slice(0, 6)
+          .map((r) => `${r.res_name}${r.res_seq}`)
+          .join(", ");
+        return {
+          id: m.id,
+          label: `${prettyIon} · Chaîne ${m.chain}:${seq ?? "?"}`,
+          meta:
+            nCoord > 0
+              ? `${nCoord} coord.${meanDist ? ` · ${meanDist.toFixed(2)} Å` : ""}`
+              : "ion",
+          detail: residueSummary || m.geometry || undefined,
+          focus: {
+            auth_asym_id: m.chain,
+            auth_seq_id: seq,
+            auth_comp_id: (m.res_name || m.element || "").toUpperCase() || undefined,
+            label: `${prettyIon} ${m.chain}:${seq ?? ""}`,
+          },
+        };
+      });
     }
     if (mode === "ligand_pocket") {
-      return (inspectResult.ligands ?? []).map((l) => ({
-        id: l.id,
-        label: `${l.resname} · chaîne ${l.chain}:${l.resseq}`,
-        meta: l.n_atoms ? `${l.n_atoms} atomes` : "ligand",
-      }));
+      return (inspectResult.ligands ?? []).map((l) => {
+        const seq = l.res_seq ?? l.resseq;
+        const rname = l.res_name ?? l.resname ?? "LIG";
+        const nAtoms = l.n_heavy_atoms ?? l.n_atoms;
+        const nPocket = l.n_pocket_residues ?? l.pocket_residues?.length;
+        const pocketPreview = (l.pocket_residues ?? []).slice(0, 5).join(", ");
+        return {
+          id: l.id,
+          label: `${rname} · Chaîne ${l.chain}:${seq ?? "?"}`,
+          meta: [
+            nAtoms ? `${nAtoms} at.` : null,
+            nPocket ? `${nPocket} rés. poche` : null,
+          ]
+            .filter(Boolean)
+            .join(" · ") || "ligand",
+          detail: pocketPreview || undefined,
+          focus: {
+            auth_asym_id: l.chain,
+            auth_seq_id: seq,
+            auth_comp_id: rname,
+            label: `${rname} ${l.chain}:${seq ?? ""}`,
+          },
+        };
+      });
     }
-    return (inspectResult.chains ?? []).map((c) => ({
-      id: c.id,
-      label: `Chaîne ${c.id}`,
-      meta: c.range ? `${c.range} (${c.n_residues} AA)` : `${c.n_residues} AA`,
-    }));
+    return (inspectResult.chains ?? []).map((c) => {
+      const cid = c.chain ?? c.id ?? "A";
+      const rng = c.residue_range ?? c.range;
+      return {
+        id: cid,
+        label: `Chaîne ${cid}`,
+        meta: rng ? `${rng} · ${c.n_residues} AA` : `${c.n_residues} AA`,
+        detail: c.sequence_preview ? `${c.sequence_preview.slice(0, 34)}…` : undefined,
+        focus: {
+          auth_asym_id: cid,
+          label: `Chaîne ${cid}`,
+        },
+      };
+    });
   }, [inspectResult, mode]);
 
   const geomReport = useMemo(() => analyzePdbGeometry(previewText), [previewText]);
@@ -527,16 +632,25 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
     return geomReport.gaps;
   }, [buildResult, geomReport.gaps]);
 
-  const allCoordBonds = useMemo(
-    () => geomReport.metals.flatMap((m) => m.bonds),
-    [geomReport.metals],
-  );
+  // If a specific metal ion is selected (e.g. CA:A:151 on 1CLL), show its coordination sphere first!
+  const allCoordBonds = useMemo(() => {
+    if (mode === "metal_site" && selectedEntity && geomReport.metals.length > 1) {
+      const matched = geomReport.metals.find(
+        (m) =>
+          m.id.toUpperCase() === selectedEntity.toUpperCase() ||
+          `${m.element}:${m.chain}:${m.resseq}`.toUpperCase() === selectedEntity.toUpperCase(),
+      );
+      if (matched) return matched.bonds;
+    }
+    return geomReport.metals.flatMap((m) => m.bonds);
+  }, [geomReport.metals, mode, selectedEntity]);
 
   const defaultChain = useMemo(() => {
     if (mode === "domain" && selectedEntity && /^[A-Za-z]$/.test(selectedEntity)) {
       return selectedEntity.toUpperCase();
     }
-    return inspectResult?.chains?.[0]?.id?.toUpperCase().slice(0, 1) || "A";
+    const c0 = inspectResult?.chains?.[0];
+    return (c0?.chain ?? c0?.id ?? "A").toUpperCase().slice(0, 1);
   }, [mode, selectedEntity, inspectResult]);
 
   const hasLoadedTarget = Boolean(previewText);
@@ -893,33 +1007,66 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                       </div>
                     </div>
 
-                    {/* Entity Picker (ions / ligands / chains from Inspect) */}
+                    {/* Entity Picker (ions / ligands / chains from Inspect) with instant 3D camera zoom */}
                     {entities.length > 0 ? (
                       <div className="space-y-2">
-                        <label className="block text-[12.5px] font-semibold text-[var(--text-primary)]">
-                          {mode === "metal_site"
-                            ? "Quel ion métallique garder ?"
-                            : mode === "ligand_pocket"
-                              ? "Quel ligand garder ?"
-                              : "Quelle chaîne garder ?"}
-                        </label>
-                        <div className="max-h-36 space-y-1 overflow-y-auto rounded-[10px] bg-[var(--bg-subtle)] p-1.5">
+                        <div className="flex items-center justify-between">
+                          <label className="block text-[12.5px] font-semibold text-[var(--text-primary)]">
+                            {mode === "metal_site"
+                              ? "Quel ion métallique garder ?"
+                              : mode === "ligand_pocket"
+                                ? "Quel ligand garder ?"
+                                : "Quelle chaîne garder ?"}
+                          </label>
+                          <span className="text-[11px] text-[var(--text-muted)]">
+                            Clic = zoomer en 3D
+                          </span>
+                        </div>
+                        <div className="max-h-56 space-y-1.5 overflow-y-auto rounded-[10px] bg-[var(--bg-subtle)] p-1.5">
                           {entities.map((ent) => {
                             const active = selectedEntity === ent.id;
                             return (
                               <button
                                 key={ent.id}
                                 type="button"
-                                onClick={() => setSelectedEntity(ent.id)}
+                                onClick={() => {
+                                  setSelectedEntity(ent.id);
+                                  setHighlightedResidue(null);
+                                  setFocusTarget({ ...ent.focus, nonce: Date.now() });
+                                }}
                                 className={cn(
-                                  "flex w-full cursor-pointer items-center justify-between rounded-[7px] px-3 py-2 text-left text-[12.5px] transition-colors",
+                                  "flex w-full cursor-pointer flex-col gap-1 rounded-[8px] border px-3 py-2 text-left transition-all",
                                   active
-                                    ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent)]"
-                                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+                                    ? "border-[var(--accent)]/45 bg-[var(--accent-soft)]"
+                                    : "border-transparent hover:bg-[var(--bg-hover)]",
                                 )}
                               >
-                                <span>{ent.label}</span>
-                                <span className="font-mono-num text-[11.5px] opacity-75">{ent.meta}</span>
+                                <div className="flex items-center justify-between gap-2">
+                                  <span
+                                    className={cn(
+                                      "text-[12.5px] font-semibold",
+                                      active ? "text-[var(--accent)]" : "text-[var(--text-primary)]",
+                                    )}
+                                  >
+                                    {ent.label}
+                                  </span>
+                                  <span className="inline-flex shrink-0 items-center gap-1.5">
+                                    <span className="font-mono-num text-[11.5px] font-medium text-[var(--status-pass)]">
+                                      {ent.meta}
+                                    </span>
+                                    <Crosshair
+                                      className={cn(
+                                        "h-3.5 w-3.5",
+                                        active ? "text-[var(--accent)]" : "text-[var(--text-muted)]",
+                                      )}
+                                    />
+                                  </span>
+                                </div>
+                                {ent.detail && (
+                                  <div className="font-mono-num truncate text-[11px] text-[var(--text-muted)]">
+                                    {ent.detail}
+                                  </div>
+                                )}
                               </button>
                             );
                           })}
@@ -1306,6 +1453,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                   format: previewFormat,
                   filename: previewFilename,
                   highlightedResidue,
+                  focusTarget,
                 })
               ) : (
                 <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
