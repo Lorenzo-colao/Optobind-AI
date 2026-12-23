@@ -32,9 +32,9 @@ export interface LiveConsoleProps {
 }
 
 const EXEC_MODES: Array<{ id: ExecMode; label: string }> = [
-  { id: "colab", label: "Colab GPU" },
-  { id: "local_wsl", label: "Local WSL2" },
-  { id: "dry_run", label: "Dry-Run CPU" },
+  { id: "colab", label: "Colab" },
+  { id: "local_wsl", label: "Local" },
+  { id: "dry_run", label: "Dry-Run" },
 ];
 
 const LEVEL_FILTERS: Array<LogLevel | "ALL"> = ["ALL", "INFO", "WARN", "ERROR"];
@@ -262,20 +262,20 @@ export function LiveConsole({
   return (
     <section
       className={cn(
-        "flex flex-col border-t border-[var(--border)] bg-[var(--bg-surface)]",
+        "flex flex-col bg-[var(--bg-surface)]",
         collapsed ? "shrink-0" : "h-full min-h-0",
       )}
     >
-      {/* Execution & Launch Dock Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-1.5">
+      {/* Execution & Launch Dock Toolbar (single crisp horizontal row) */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={onToggleCollapse}
-            className="flex cursor-pointer items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)] hover:text-[var(--accent)]"
+            className="flex cursor-pointer items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)] hover:text-[var(--accent)]"
           >
-            <Terminal className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-            <span>Console SSE</span>
+            <Terminal className="h-4 w-4 text-[var(--accent)]" />
+            <span>Console</span>
             {onToggleCollapse &&
               (collapsed ? (
                 <ChevronUp className="h-3.5 w-3.5 text-[var(--text-muted)]" />
@@ -285,7 +285,7 @@ export function LiveConsole({
           </button>
 
           {/* Mode switcher */}
-          <div className="flex rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-0.5">
+          <div className="flex rounded-[9px] bg-[var(--bg-subtle)] p-0.5">
             {EXEC_MODES.map((m) => {
               const active = execMode === m.id;
               return (
@@ -294,17 +294,17 @@ export function LiveConsole({
                   type="button"
                   onClick={() => setExecMode(m.id)}
                   className={cn(
-                    "relative cursor-pointer rounded-[5px] px-2 py-0.5 text-[11px] font-medium transition-colors",
+                    "relative cursor-pointer rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium transition-colors",
                     active
-                      ? "text-[var(--text-primary)]"
-                      : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]",
+                      ? "text-[var(--accent)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
                   )}
                 >
                   {active && (
                     <motion.span
                       layoutId="exec-mode-pill"
                       transition={SPRING}
-                      className="absolute inset-0 rounded-[5px] border border-[var(--border-strong)] bg-[var(--bg-surface)]"
+                      className="absolute inset-0 rounded-[6px] bg-[var(--bg-surface)] shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
                     />
                   )}
                   <span className="relative z-10">{m.label}</span>
@@ -319,8 +319,8 @@ export function LiveConsole({
             type="text"
             value={runIdInput}
             onChange={(e) => setRunIdInput(e.target.value)}
-            placeholder="run_id (auto)"
-            className="font-mono-num h-7 w-40 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2 text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+            placeholder="Nom du run (auto)"
+            className="font-mono-num h-8 w-36 rounded-[9px] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:bg-[var(--bg-surface)] focus:outline-none"
           />
 
           {collapsed && jobStatus && (
@@ -383,7 +383,7 @@ export function LiveConsole({
       {!collapsed && (
         <>
           {/* Live progress bar, GPU telemetry & parsed scientific metrics */}
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--bg-subtle)]/50 px-4 py-1.5 text-[11px]">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-b border-[var(--border)] bg-[var(--bg-subtle)]/50 px-5 py-2 text-[11.5px]">
             <div className="flex min-w-[180px] max-w-[320px] flex-1 items-center gap-2.5">
               <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--bg-hover)]">
                 <motion.div

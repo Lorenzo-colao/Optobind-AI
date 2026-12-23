@@ -8,6 +8,8 @@ import yaml from "js-yaml";
 import {
   AlertCircle,
   Check,
+  ChevronDown,
+  ChevronRight,
   Code2,
   Copy,
   Filter,
@@ -59,6 +61,9 @@ function valuesEqual(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+/**
+ * Clean, airy form field (Linear / Stripe Settings style — no heavy nested card walls).
+ */
 function FieldRow({
   def,
   form,
@@ -76,18 +81,91 @@ function FieldRow({
 }) {
   const error = getFieldError(form, def.path);
 
+  if (def.kind === "boolean") {
+    return (
+      <div
+        className={cn(
+          "flex items-center justify-between gap-4 rounded-[10px] px-3.5 py-2.5 transition-colors",
+          error
+            ? "bg-[var(--status-fail-soft)]/40 ring-1 ring-[var(--status-fail)]/40"
+            : isModified
+              ? "bg-[var(--accent-soft)]/45"
+              : "bg-[var(--bg-subtle)]/70",
+        )}
+      >
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            {isModified && (
+              <span
+                className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]"
+                title="Modifié"
+              />
+            )}
+            <label
+              htmlFor={def.path}
+              className="truncate text-[12.5px] font-medium text-[var(--text-primary)]"
+            >
+              {def.label}
+            </label>
+            <InfoTooltip
+              content={
+                <div className="space-y-1">
+                  <div className="font-code text-[10.5px] text-[var(--text-muted)]">{def.path}</div>
+                  <div>{def.description}</div>
+                </div>
+              }
+            >
+              <span className="inline-flex h-4 w-4 shrink-0 cursor-help items-center justify-center rounded-full bg-[var(--bg-hover)] text-[10px] font-medium text-[var(--text-muted)]">
+                ?
+              </span>
+            </InfoTooltip>
+          </div>
+          <p className="mt-0.5 truncate text-[11.5px] text-[var(--text-muted)]">
+            {def.description}
+          </p>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          {isModified && (
+            <button
+              type="button"
+              onClick={onResetField}
+              title="Rétablir la valeur par défaut"
+              aria-label={`Réinitialiser ${def.label}`}
+              className="cursor-pointer rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </button>
+          )}
+          <Controller
+            control={form.control}
+            name={def.path}
+            render={({ field }) => (
+              <Switch
+                id={def.path}
+                checked={Boolean(field.value)}
+                onCheckedChange={(checked) => field.onChange(checked)}
+                aria-label={def.label}
+              />
+            )}
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       className={cn(
-        "flex flex-col gap-1.5 rounded-[var(--radius-sm)] border px-3 py-2 transition-colors",
+        "flex flex-col gap-1.5 rounded-[10px] px-3.5 py-2.5 transition-colors",
         error
-          ? "border-[var(--status-fail)]/60 bg-[var(--status-fail-soft)]/30"
+          ? "bg-[var(--status-fail-soft)]/35 ring-1 ring-[var(--status-fail)]/40"
           : isModified
-            ? "border-[var(--accent)]/45 bg-[var(--accent-soft)]/25"
-            : "border-[var(--border)] bg-[var(--bg-subtle)]/60",
+            ? "bg-[var(--accent-soft)]/35"
+            : "bg-[var(--bg-subtle)]/65",
       )}
     >
-      <div className="flex items-start justify-between gap-2">
+      <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           {isModified && (
             <span
@@ -97,23 +175,24 @@ function FieldRow({
           )}
           <label
             htmlFor={def.path}
-            className="truncate text-[12px] font-medium text-[var(--text-primary)]"
+            className="truncate text-[12.5px] font-medium text-[var(--text-primary)]"
           >
             {def.label}
           </label>
           <InfoTooltip
             content={
               <div className="space-y-1">
-                <div className="font-mono-num text-[10.5px] text-[var(--text-muted)]">{def.path}</div>
+                <div className="font-code text-[10.5px] text-[var(--text-muted)]">{def.path}</div>
                 <div>{def.description}</div>
               </div>
             }
           >
-            <span className="inline-flex h-3.5 w-3.5 shrink-0 cursor-help items-center justify-center rounded-full border border-[var(--border-strong)] text-[9.5px] font-semibold text-[var(--text-muted)]">
+            <span className="inline-flex h-4 w-4 shrink-0 cursor-help items-center justify-center rounded-full bg-[var(--bg-hover)] text-[10px] font-medium text-[var(--text-muted)]">
               ?
             </span>
           </InfoTooltip>
         </div>
+
         <div className="flex shrink-0 items-center gap-1.5">
           {isModified && (
             <button
@@ -121,13 +200,13 @@ function FieldRow({
               onClick={onResetField}
               title="Rétablir la valeur par défaut"
               aria-label={`Réinitialiser ${def.label}`}
-              className="cursor-pointer rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+              className="cursor-pointer rounded-md p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
             >
               <RotateCcw className="h-3 w-3" />
             </button>
           )}
           {def.unit && (
-            <span className="font-mono-num text-[10.5px] text-[var(--text-muted)]">
+            <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
               {def.unit}
             </span>
           )}
@@ -138,21 +217,8 @@ function FieldRow({
         control={form.control}
         name={def.path}
         render={({ field }) => {
-          if (def.kind === "boolean") {
-            return (
-              <div className="flex items-center justify-between pt-0.5">
-                <span className="text-[11px] text-[var(--text-muted)]">
-                  {field.value ? "Activé" : "Désactivé"}
-                </span>
-                <Switch
-                  id={def.path}
-                  checked={Boolean(field.value)}
-                  onCheckedChange={(checked) => field.onChange(checked)}
-                  aria-label={def.label}
-                />
-              </div>
-            );
-          }
+          const inputClass =
+            "font-mono-num h-[var(--control-height)] w-full rounded-[8px] border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors focus:border-[var(--accent)] focus:outline-none";
 
           if (def.kind === "select") {
             return (
@@ -160,7 +226,7 @@ function FieldRow({
                 id={def.path}
                 value={String(field.value ?? "")}
                 onChange={(e) => field.onChange(e.target.value)}
-                className="h-[var(--control-height)] w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[12px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                className={inputClass}
               >
                 {(def.options ?? []).map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -176,23 +242,21 @@ function FieldRow({
             const curVal = String(field.value ?? "");
             const hasCur = items.some((i) => i.path === curVal);
             return (
-              <div className="space-y-1">
-                <select
-                  id={def.path}
-                  value={hasCur ? curVal : ""}
-                  onChange={(e) => {
-                    if (e.target.value) field.onChange(e.target.value);
-                  }}
-                  className="font-mono-num h-[var(--control-height)] w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[11.5px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                >
-                  {!hasCur && <option value="">{curVal || "— Choisir —"}</option>}
-                  {items.map((item) => (
-                    <option key={item.path} value={item.path}>
-                      {item.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <select
+                id={def.path}
+                value={hasCur ? curVal : ""}
+                onChange={(e) => {
+                  if (e.target.value) field.onChange(e.target.value);
+                }}
+                className={inputClass}
+              >
+                {!hasCur && <option value="">{curVal || "— Choisir —"}</option>}
+                {items.map((item) => (
+                  <option key={item.path} value={item.path}>
+                    {item.name}
+                  </option>
+                ))}
+              </select>
             );
           }
 
@@ -211,7 +275,7 @@ function FieldRow({
                     .filter(Boolean);
                   field.onChange(next);
                 }}
-                className="font-mono-num h-[var(--control-height)] w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                className={inputClass}
               />
             );
           }
@@ -238,7 +302,7 @@ function FieldRow({
                   const n = Number(raw);
                   field.onChange(def.kind === "integer" ? Math.round(n) : n);
                 }}
-                className="font-mono-num h-[var(--control-height)] w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[12px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                className={inputClass}
               />
             );
           }
@@ -250,15 +314,15 @@ function FieldRow({
               value={String(field.value ?? "")}
               placeholder={def.placeholder}
               onChange={(e) => field.onChange(e.target.value)}
-              className="font-mono-num h-[var(--control-height)] w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+              className={inputClass}
             />
           );
         }}
       />
 
       {error && (
-        <div className="flex items-start gap-1 text-[11px] text-[var(--status-fail)]">
-          <AlertCircle className="mt-0.5 h-3 w-3 shrink-0" />
+        <div className="flex items-start gap-1.5 text-[11.5px] text-[var(--status-fail)]">
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span>{error}</span>
         </div>
       )}
@@ -295,7 +359,6 @@ export function ParameterPanel({
     [targets, currentTargetPath],
   );
 
-  // Track which parameter paths differ from DEFAULT_PIPELINE_CONFIG
   const modifiedPaths = useMemo(() => {
     const set = new Set<string>();
     for (const def of PARAMETER_FIELDS) {
@@ -334,10 +397,7 @@ export function ParameterPanel({
     if (enable) {
       form.setValue(
         "scoring_weights",
-        {
-          ...cur,
-          composite: { ...DEFAULT_COMPOSITE_WEIGHTS },
-        },
+        { ...cur, composite: { ...DEFAULT_COMPOSITE_WEIGHTS } },
         { shouldDirty: true, shouldValidate: true },
       );
     } else {
@@ -355,10 +415,7 @@ export function ParameterPanel({
     if (enable) {
       form.setValue(
         "scoring_weights",
-        {
-          ...cur,
-          md: { ...DEFAULT_MD_WEIGHTS },
-        },
+        { ...cur, md: { ...DEFAULT_MD_WEIGHTS } },
         { shouldDirty: true, shouldValidate: true },
       );
     } else {
@@ -386,18 +443,18 @@ export function ParameterPanel({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
-      {/* Parameter filter & mode toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-surface)] px-4 py-1.5">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)]">
+      {/* Clean single-row parameter toolbar */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border)] px-5 py-3">
         <div className="flex flex-1 flex-wrap items-center gap-2">
-          <div className="relative min-w-[200px] max-w-[320px] flex-1">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+          <div className="relative min-w-[200px] max-w-[300px] flex-1">
+            <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filtrer les 150+ paramètres (nom, clé, description)..."
-              className="h-7 w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] pr-2.5 pl-8 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+              placeholder="Rechercher un paramètre…"
+              className="h-8 w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-subtle)] pr-3 pl-8 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:bg-[var(--bg-surface)] focus:outline-none"
             />
           </div>
 
@@ -405,46 +462,50 @@ export function ParameterPanel({
             type="button"
             onClick={() => setOnlyModified((v) => !v)}
             className={cn(
-              "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border px-2.5 text-[11.5px] font-medium transition-colors",
+              "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[9px] border px-3 text-[12px] font-medium transition-colors",
               onlyModified
-                ? "border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]"
+                ? "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
                 : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
             )}
           >
-            <Filter className="h-3 w-3" />
+            <Filter className="h-3.5 w-3.5" />
             <span>Modifiés</span>
-            <span className="font-mono-num rounded-full bg-[var(--bg-surface)] px-1.5 text-[10px]">
+            <span className="font-mono-num rounded-full bg-[var(--bg-surface)] px-1.5 text-[10.5px]">
               {modifiedPaths.size}
             </span>
           </button>
         </div>
 
         <div className="flex items-center gap-2">
-          <Button
-            variant={showScoringWeights ? "primary" : "secondary"}
-            size="sm"
-            className="h-7"
+          <button
+            type="button"
             onClick={() => {
               setViewMode("form");
               setShowScoringWeights((v) => !v);
             }}
+            className={cn(
+              "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[9px] border px-3 text-[12px] font-medium transition-colors",
+              showScoringWeights
+                ? "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
+                : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+            )}
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
-            Pondérations
-            <Badge tone={scoringWeights ? "accent" : "neutral"} mono className="ml-0.5">
-              {scoringWeights ? "Perso" : "Défaut"}
-            </Badge>
-          </Button>
+            <span>Pondérations</span>
+            {scoringWeights && (
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+            )}
+          </button>
 
-          <div className="flex items-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-0.5">
+          <div className="flex items-center gap-0.5 rounded-[9px] bg-[var(--bg-subtle)] p-1">
             <button
               type="button"
               onClick={() => setViewMode("form")}
               className={cn(
-                "h-6 cursor-pointer rounded-[4px] px-2 text-[11px] font-medium transition-colors",
+                "h-6 cursor-pointer rounded-[6px] px-2.5 text-[11.5px] font-medium transition-all",
                 viewMode === "form"
-                  ? "border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]",
+                  ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
               )}
             >
               Éditeur
@@ -453,66 +514,62 @@ export function ParameterPanel({
               type="button"
               onClick={() => setViewMode("yaml")}
               className={cn(
-                "inline-flex h-6 cursor-pointer items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition-colors",
+                "inline-flex h-6 cursor-pointer items-center gap-1 rounded-[6px] px-2.5 text-[11.5px] font-medium transition-all",
                 viewMode === "yaml"
-                  ? "border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--accent)]"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]",
+                  ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
               )}
             >
               <Code2 className="h-3 w-3" />
-              YAML Live
+              YAML
             </button>
           </div>
         </div>
       </div>
 
-      {/* Body: Live YAML Preview OR Stage Form Sections */}
+      {/* Body: Live YAML Preview OR Clean Airy Stage Settings */}
       {viewMode === "yaml" ? (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-[var(--panel-pad)]">
-          <div className="mx-auto flex h-full w-full max-w-[1360px] flex-col overflow-hidden rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)]">
-            <div className="flex shrink-0 items-center justify-between border-b border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-2">
-              <div className="flex items-center gap-2 text-[12px]">
-                <Code2 className="h-3.5 w-3.5 text-[var(--accent)]" />
-                <span className="font-semibold text-[var(--text-primary)]">
-                  Configuration YAML active
-                </span>
-                <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
-                  ({modifiedPaths.size} paramètre{modifiedPaths.size > 1 ? "s" : ""} personnalisé
-                  {modifiedPaths.size > 1 ? "s" : ""})
-                </span>
-              </div>
-              <Button size="sm" variant="secondary" onClick={handleCopyYaml}>
-                {copiedYaml ? (
-                  <>
-                    <Check className="h-3.5 w-3.5 text-[var(--status-pass)]" />
-                    Copié
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3.5 w-3.5" />
-                    Copier YAML
-                  </>
-                )}
-              </Button>
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-5">
+          <div className="mb-3 flex shrink-0 items-center justify-between">
+            <div className="flex items-center gap-2 text-[13px]">
+              <Code2 className="h-4 w-4 text-[var(--accent)]" />
+              <span className="font-semibold text-[var(--text-primary)]">
+                Configuration YAML active
+              </span>
+              <Badge mono tone="neutral">
+                {modifiedPaths.size} modifié{modifiedPaths.size > 1 ? "s" : ""}
+              </Badge>
             </div>
-            <pre className="font-mono-num min-h-0 flex-1 overflow-auto bg-[var(--bg-canvas)] p-4 text-[11.5px] leading-relaxed text-[var(--text-primary)] select-all">
-              {liveYamlText}
-            </pre>
+            <Button size="sm" variant="secondary" onClick={handleCopyYaml}>
+              {copiedYaml ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-[var(--status-pass)]" />
+                  Copié
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" />
+                  Copier YAML
+                </>
+              )}
+            </Button>
           </div>
+          <pre className="font-code min-h-0 flex-1 overflow-auto rounded-[12px] border border-[var(--border)] bg-[var(--bg-canvas)] p-4 text-[12px] leading-relaxed text-[var(--text-primary)] select-all">
+            {liveYamlText}
+          </pre>
         </div>
       ) : (
-        <div className="flex-1 overflow-y-auto p-[var(--panel-pad)]">
-          <div className="mx-auto flex max-w-[1360px] flex-col gap-[var(--panel-gap)]">
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+          <div className="mx-auto flex max-w-[1120px] flex-col gap-6">
             {/* Smart Embedded Contigs Sync Hint */}
             {selectedTargetInfo?.embedded_contigs &&
               currentContigs !== selectedTargetInfo.embedded_contigs && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 px-3.5 py-2 text-[12px]">
-                  <div className="flex items-center gap-2">
+                <div className="flex items-center justify-between gap-3 rounded-[10px] bg-[var(--accent-soft)] px-3.5 py-2.5 text-[12px]">
+                  <div className="flex min-w-0 items-center gap-2">
                     <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                    <span className="text-[var(--text-primary)]">
-                      La cible <code className="font-mono-num font-semibold">{selectedTargetInfo.name}</code>{" "}
-                      contient des contigs intégrés :{" "}
-                      <code className="font-mono-num font-semibold text-[var(--accent)]">
+                    <span className="truncate text-[var(--text-primary)]">
+                      Contigs intégrés dans <strong>{selectedTargetInfo.name}</strong> :{" "}
+                      <code className="font-code font-semibold text-[var(--accent)]">
                         {selectedTargetInfo.embedded_contigs}
                       </code>
                     </span>
@@ -520,6 +577,7 @@ export function ParameterPanel({
                   <Button
                     size="sm"
                     variant="primary"
+                    className="shrink-0"
                     onClick={() =>
                       form.setValue("rfdiffusion.contigs", selectedTargetInfo.embedded_contigs!, {
                         shouldDirty: true,
@@ -527,28 +585,26 @@ export function ParameterPanel({
                       })
                     }
                   >
-                    Appliquer ces contigs
+                    Appliquer
                   </Button>
                 </div>
               )}
 
-            {/* Optional Scoring Weights section */}
+            {/* Optional Scoring Weights Drawer */}
             {showScoringWeights && (
-              <section className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)]">
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] px-[var(--panel-pad)] py-3">
+              <section className="space-y-4 rounded-[12px] border border-[var(--border)] bg-[var(--bg-subtle)]/40 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <div className="flex items-center gap-2">
-                      <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
+                      <h3 className="text-[14px] font-semibold text-[var(--text-primary)]">
                         Pondérations de scoring (optionnel)
-                      </h2>
-                      <Badge tone={scoringWeights ? "accent" : "neutral"} mono>
-                        {scoringWeights ? "personnalisé" : "null = défaut exact"}
+                      </h3>
+                      <Badge tone={scoringWeights ? "accent" : "neutral"}>
+                        {scoringWeights ? "Personnalisé" : "Formule officielle"}
                       </Badge>
                     </div>
                     <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
-                      Laissez à <code className="font-mono-num">null</code> pour préserver la formule officielle exacte de{" "}
-                      <code className="font-mono-num">composite_score</code> et{" "}
-                      <code className="font-mono-num">MD_Score</code>.
+                      Désactivé par défaut pour préserver la formule exacte de composite_score et MD_Score.
                     </p>
                   </div>
                   <Button
@@ -558,26 +614,21 @@ export function ParameterPanel({
                     disabled={!scoringWeights}
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
-                    Réinitialiser (null)
+                    Réinitialiser
                   </Button>
                 </div>
 
-                <div className="divide-y divide-[var(--border)]">
-                  <div className="p-[var(--panel-pad)]">
-                    <div className="mb-3 flex items-center justify-between">
+                <div className="space-y-4 border-t border-[var(--border)] pt-3">
+                  <div>
+                    <div className="mb-2.5 flex items-center justify-between">
                       <span className="text-[13px] font-semibold text-[var(--text-primary)]">
                         composite_score (14 poids)
                       </span>
-                      <div className="flex items-center gap-2">
-                        <span className="text-[11px] text-[var(--text-muted)]">
-                          {compositeActive ? "Personnalisé" : "null = défaut exact"}
-                        </span>
-                        <Switch
-                          checked={compositeActive}
-                          onCheckedChange={toggleCompositeWeights}
-                          aria-label="Activer les poids personnalisés composite_score"
-                        />
-                      </div>
+                      <Switch
+                        checked={compositeActive}
+                        onCheckedChange={toggleCompositeWeights}
+                        aria-label="Activer les poids personnalisés composite_score"
+                      />
                     </div>
                     {compositeActive && (
                       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
@@ -586,7 +637,7 @@ export function ParameterPanel({
                           return (
                             <div
                               key={wf.key}
-                              className="flex flex-col gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)]/60 px-3 py-2"
+                              className="flex flex-col gap-1 rounded-[9px] bg-[var(--bg-surface)] px-3 py-2 border border-[var(--border)]"
                             >
                               <div className="flex items-center justify-between gap-1.5">
                                 <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
@@ -607,7 +658,7 @@ export function ParameterPanel({
                                     step={wf.step}
                                     value={typeof field.value === "number" ? field.value : DEFAULT_COMPOSITE_WEIGHTS[wf.key]}
                                     onChange={(e) => field.onChange(Number(e.target.value) || 0)}
-                                    className="font-mono-num h-7 w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[12px] text-[var(--text-primary)]"
+                                    className="font-mono-num h-8 w-full rounded-[7px] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[12px] text-[var(--text-primary)]"
                                   />
                                 )}
                               />
@@ -618,21 +669,16 @@ export function ParameterPanel({
                     )}
                   </div>
 
-                  <div className="p-[var(--panel-pad)]">
-                    <div className="mb-3 flex items-center justify-between">
+                  <div className="border-t border-[var(--border)] pt-3">
+                    <div className="mb-2.5 flex items-center justify-between">
                       <span className="text-[13px] font-semibold text-[var(--text-primary)]">
                         MD_Score (5 poids)
                       </span>
-                      <div className="flex items-center gap-2">
-                        <span className="text-[11px] text-[var(--text-muted)]">
-                          {mdWeightsActive ? "Personnalisé" : "null = défaut exact"}
-                        </span>
-                        <Switch
-                          checked={mdWeightsActive}
-                          onCheckedChange={toggleMdWeights}
-                          aria-label="Activer les poids personnalisés MD_Score"
-                        />
-                      </div>
+                      <Switch
+                        checked={mdWeightsActive}
+                        onCheckedChange={toggleMdWeights}
+                        aria-label="Activer les poids personnalisés MD_Score"
+                      />
                     </div>
                     {mdWeightsActive && (
                       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
@@ -641,7 +687,7 @@ export function ParameterPanel({
                           return (
                             <div
                               key={wf.key}
-                              className="flex flex-col gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)]/60 px-3 py-2"
+                              className="flex flex-col gap-1 rounded-[9px] bg-[var(--bg-surface)] px-3 py-2 border border-[var(--border)]"
                             >
                               <div className="flex items-center justify-between gap-1.5">
                                 <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
@@ -662,7 +708,7 @@ export function ParameterPanel({
                                     step={wf.step}
                                     value={typeof field.value === "number" ? field.value : DEFAULT_MD_WEIGHTS[wf.key]}
                                     onChange={(e) => field.onChange(Number(e.target.value) || 0)}
-                                    className="font-mono-num h-7 w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[12px] text-[var(--text-primary)]"
+                                    className="font-mono-num h-8 w-full rounded-[7px] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[12px] text-[var(--text-primary)]"
                                   />
                                 )}
                               />
@@ -676,8 +722,8 @@ export function ParameterPanel({
               </section>
             )}
 
-            {/* Stage parameter sections */}
-            {visibleStages.map((stage) => {
+            {/* Clean Stage Sections (no heavy cards-inside-cards!) */}
+            {visibleStages.map((stage, stageIdx) => {
               const stageFields = PARAMETER_FIELDS.filter((f) => f.stage === stage.id);
               const showAdv =
                 Boolean(advancedByStage[stage.id]) || needle.length > 0 || onlyModified;
@@ -708,18 +754,18 @@ export function ParameterPanel({
               return (
                 <section
                   key={stage.id}
-                  className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)]"
+                  className={cn(stageIdx > 0 && "border-t border-[var(--border)] pt-6")}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-[var(--panel-pad)] py-2.5">
+                  {/* Stage Header */}
+                  <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-[16px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
                           {stage.label}
                         </h2>
-                        <Badge mono>{stageFields.length} params</Badge>
                         {modCount > 0 && (
                           <Badge tone="accent" mono>
-                            {modCount} modif.
+                            {modCount} modifié{modCount > 1 ? "s" : ""}
                           </Badge>
                         )}
                         {errCount > 0 && (
@@ -729,42 +775,46 @@ export function ParameterPanel({
                           </Badge>
                         )}
                       </div>
-                      <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
+                      <p className="mt-1 text-[12.5px] text-[var(--text-muted)]">
                         {stage.description}
                       </p>
                     </div>
 
                     {advCount > 0 && !needle && !onlyModified && (
-                      <div className="flex items-center gap-2">
-                        <span className="text-[11.5px] text-[var(--text-secondary)]">
-                          Avancé ({advCount})
-                        </span>
-                        <Switch
-                          checked={showAdv}
-                          onCheckedChange={() => toggleStageAdvanced(stage.id)}
-                          aria-label={`Afficher les paramètres avancés de ${stage.label}`}
-                        />
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => toggleStageAdvanced(stage.id)}
+                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[9px] bg-[var(--bg-subtle)] px-3 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        {showAdv ? (
+                          <ChevronDown className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        )}
+                        <span>Paramètres avancés ({advCount})</span>
+                      </button>
                     )}
                   </div>
 
-                  <div className="space-y-4 p-[var(--panel-pad)]">
+                  <div className="space-y-5">
                     {/* Dual-thumb AA Length slider inside stage 1 (boltzgen) */}
                     {stage.id === "boltzgen" &&
                       !onlyModified &&
                       (!needle || "longueur min_length max_length aa".includes(needle)) && (
-                        <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)]/60 px-3 py-2.5">
+                        <div className="rounded-[10px] bg-[var(--bg-subtle)]/70 px-4 py-3">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center gap-1.5">
-                              <span className="text-[12px] font-medium text-[var(--text-primary)]">
-                                Longueur cible du squelette (min_length / max_length)
+                              <span className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                                Longueur cible du squelette
                               </span>
                               <InfoTooltip content="Plage de longueur en acides aminés (30–500 AA) vérifiée en temps réel face aux contigs.">
-                                <span className="cursor-help text-[10px] text-[var(--text-muted)]">?</span>
+                                <span className="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-[var(--bg-hover)] text-[10px] text-[var(--text-muted)]">
+                                  ?
+                                </span>
                               </InfoTooltip>
                             </div>
                             <Badge tone={lengthErr ? "fail" : "accent"} mono>
-                              {minLength}–{maxLength} AA
+                              {minLength} – {maxLength} AA
                             </Badge>
                           </div>
                           <Slider
@@ -786,29 +836,29 @@ export function ParameterPanel({
                               }
                             }}
                             aria-label="Longueur cible en acides aminés"
-                            className="mt-1"
+                            className="mt-2"
                           />
-                          <div className="font-mono-num flex justify-between text-[10.5px] text-[var(--text-muted)]">
+                          <div className="font-mono-num mt-1 flex justify-between text-[11px] text-[var(--text-muted)]">
                             <span>30 AA</span>
                             <span>265 AA</span>
                             <span>500 AA</span>
                           </div>
                           {lengthErr && (
-                            <div className="mt-1 flex items-center gap-1 text-[11px] text-[var(--status-fail)]">
-                              <AlertCircle className="h-3 w-3" />
+                            <div className="mt-1.5 flex items-center gap-1.5 text-[11.5px] text-[var(--status-fail)]">
+                              <AlertCircle className="h-3.5 w-3.5" />
                               <span>{lengthErr}</span>
                             </div>
                           )}
                         </div>
                       )}
 
-                    {Array.from(groups.entries()).map(([groupName, items]) => (
-                      <div key={groupName} className="space-y-2">
-                        <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--text-muted)]">
+                    {Array.from(groups.entries()).map(([groupName, fields]) => (
+                      <div key={groupName} className="space-y-2.5">
+                        <div className="text-[12px] font-semibold text-[var(--text-secondary)]">
                           {groupName}
                         </div>
-                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                          {items.map((def) => (
+                        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                          {fields.map((def) => (
                             <FieldRow
                               key={def.path}
                               def={def}
@@ -817,8 +867,8 @@ export function ParameterPanel({
                               ligands={ligands}
                               isModified={modifiedPaths.has(def.path)}
                               onResetField={() => {
-                                const baseVal = get(DEFAULT_PIPELINE_CONFIG, def.path);
-                                form.setValue(def.path, baseVal as never, {
+                                const defVal = get(DEFAULT_PIPELINE_CONFIG, def.path);
+                                form.setValue(def.path, defVal as never, {
                                   shouldDirty: true,
                                   shouldValidate: true,
                                 });
@@ -833,16 +883,25 @@ export function ParameterPanel({
               );
             })}
 
-            {onlyModified && modifiedPaths.size === 0 && (
-              <div className="flex flex-col items-center justify-center gap-2 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] py-12 text-center">
-                <p className="text-[13px] font-medium text-[var(--text-primary)]">
-                  Aucun paramètre modifié par rapport à la configuration par défaut.
-                </p>
-                <Button size="sm" variant="secondary" onClick={() => setOnlyModified(false)}>
-                  Afficher tous les paramètres
-                </Button>
-              </div>
-            )}
+            {(needle || onlyModified) &&
+              visibleStages.every((stage) => {
+                const stageFields = PARAMETER_FIELDS.filter((f) => f.stage === stage.id);
+                return !stageFields.some(
+                  (f) =>
+                    (!onlyModified || modifiedPaths.has(f.path)) &&
+                    (!needle ||
+                      f.label.toLowerCase().includes(needle) ||
+                      f.path.toLowerCase().includes(needle) ||
+                      f.description.toLowerCase().includes(needle) ||
+                      f.group.toLowerCase().includes(needle)),
+                );
+              }) && (
+                <div className="py-12 text-center text-[13px] text-[var(--text-muted)]">
+                  {onlyModified
+                    ? "Aucun paramètre modifié dans cette étape."
+                    : `Aucun paramètre ne correspond à « ${search} ».`}
+                </div>
+              )}
           </div>
         </div>
       )}

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import * as Popover from "@radix-ui/react-popover";
 import { useForm, type FieldErrors } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -7,6 +8,7 @@ import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Copy,
   Cpu,
@@ -14,7 +16,9 @@ import {
   Flame,
   Gauge,
   GitCompare,
+  MoreHorizontal,
   Save,
+  SlidersHorizontal,
   Terminal,
   Trash2,
   Upload,
@@ -36,6 +40,7 @@ import {
   Dialog,
   DialogContent,
   PanelHeader,
+  cn,
 } from "@/ui/design-system";
 import { ConfigDiffModal } from "./ConfigDiffModal";
 import {
@@ -73,6 +78,16 @@ function downloadFile(filename: string, content: string, mime: string) {
   URL.revokeObjectURL(url);
 }
 
+function inferGpuProfile(gpuName?: string | null): GpuProfileId | null {
+  if (!gpuName) return null;
+  const up = gpuName.toUpperCase();
+  if (up.includes("L4")) return "l4_24";
+  if (up.includes("T4")) return "t4_16";
+  if (up.includes("A100") && up.includes("80")) return "a100_80";
+  if (up.includes("A100")) return "a100_40";
+  return null;
+}
+
 export function PipelineBuilderView() {
   const queryClient = useQueryClient();
   const mockMode = useStudioStore((s) => s.mockMode);
@@ -80,9 +95,14 @@ export function PipelineBuilderView() {
   const setDraftConfig = useStudioStore((s) => s.setDraftConfig);
   const activeJobId = useStudioStore((s) => s.activeJobId);
 
-  const [selectedStage, setSelectedStage] = useState<StageId | "all">("all");
+  // Default to stage 1 ("boltzgen") so users see a focused, uncluttered form right away
+  const [selectedStage, setSelectedStage] = useState<StageId | "all">("boltzgen");
   const [activePresetId, setActivePresetId] = useState<string>("");
+  const [activeProfile, setActiveProfile] = useState<"express" | "standard" | "a100_prod" | null>(
+    null,
+  );
   const [gpuProfile, setGpuProfile] = useState<GpuProfileId>("a100_40");
+  const [gpuUserPinned, setGpuUserPinned] = useState(false);
   const [diffOpen, setDiffOpen] = useState(false);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [presetName, setPresetName] = useState("");
@@ -109,7 +129,6 @@ export function PipelineBuilderView() {
     window.setTimeout(() => setToastMsg(null), 3200);
   };
 
-  // Pull external draftConfig changes (e.g. from TargetBuilderView)
   useEffect(() => {
     const serialized = JSON.stringify(draftConfig);
     if (serialized !== lastSyncedJsonRef.current) {
@@ -119,7 +138,6 @@ export function PipelineBuilderView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftConfig]);
 
-  // Push local form edits to store
   useEffect(() => {
     const sub = form.watch((values) => {
       try {
@@ -148,6 +166,14 @@ export function PipelineBuilderView() {
     staleTime: 15_000,
   });
 
+  // Auto-match GPU estimator to live connected Colab GPU unless user manually picked one
+  const detectedGpu = inferGpuProfile(workspaceQuery.data?.colab?.gpu_name);
+  useEffect(() => {
+    if (!gpuUserPinned && detectedGpu) {
+      setGpuProfile(detectedGpu);
+    }
+  }, [detectedGpu, gpuUserPinned]);
+
   const presets = presetsQuery.data ?? [];
   const targets = workspaceQuery.data?.targets ?? [];
   const ligands = workspaceQuery.data?.ligands ?? [];
@@ -157,7 +183,6 @@ export function PipelineBuilderView() {
     [presets, activePresetId],
   );
 
-  // Calibrated compute, throughput & VRAM estimate
   const estimate = useMemo(
     () => estimateCampaignCost(watchedConfig, gpuProfile),
     [watchedConfig, gpuProfile],
@@ -186,7 +211,6 @@ export function PipelineBuilderView() {
     form.setValue(path, enabled, { shouldDirty: true, shouldValidate: true });
   };
 
-  // Apply 1-click compute intensity profile WITHOUT overwriting target, ligand, or contigs
   const applyIntensityProfile = (profile: "express" | "standard" | "a100_prod") => {
     const cur = form.getValues();
     let patch: Record<string, unknown> = {};
@@ -246,17 +270,17 @@ export function PipelineBuilderView() {
     lastSyncedJsonRef.current = JSON.stringify(merged);
     form.reset(merged);
     setDraftConfig(merged);
+    setActiveProfile(profile);
     flashToast(
       "pass",
       profile === "express"
-        ? "Profil Express appliqué (cible & contigs conservés)"
+        ? "Profil Express appliqué"
         : profile === "standard"
-          ? "Profil Standard appliqué (cible & contigs conservés)"
-          : "Profil Production A100 appliqué (cible & contigs conservés)",
+          ? "Profil Standard appliqué"
+          : "Profil Production appliqué",
     );
   };
 
-  // Compute Zod error count per stage
   const errorPaths = collectErrorPaths(form.formState.errors);
   const errorsByStage = useMemo(() => {
     const counts: Partial<Record<StageId, number>> = {};
@@ -281,6 +305,7 @@ export function PipelineBuilderView() {
     form.reset(merged);
     setDraftConfig(merged);
     setActivePresetId(preset.id);
+    setActiveProfile(null);
     flashToast("pass", `Preset chargé : ${preset.name}`);
   };
 
@@ -365,11 +390,26 @@ export function PipelineBuilderView() {
     }
   };
 
+  const isRunning =
+    liveJobStatus?.status === "running" ||
+    liveJobStatus?.status === "starting" ||
+    liveJobStatus?.status === "queued";
+
   return (
-    <div className="flex h-full flex-col overflow-hidden">
+    <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)]">
+      {/* Hidden file input for Import YAML/JSON */}
+      <input
+        ref={importInputRef}
+        type="file"
+        accept=".yaml,.yml,.json"
+        onChange={handleImportFile}
+        className="hidden"
+      />
+
+      {/* Airy Header matching Vue d'ensemble */}
       <PanelHeader
         title="Pipeline Studio"
-        subtitle="DAG interactif 11 étapes, estimateur temps/VRAM temps réel & console SSE"
+        subtitle="Configuration des étapes, estimation GPU et lancement des campagnes"
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {toastMsg && (
@@ -382,36 +422,136 @@ export function PipelineBuilderView() {
                 {toastMsg.text}
               </Badge>
             )}
+
             {totalErrors > 0 ? (
               <Badge tone="fail" mono>
                 <AlertCircle className="h-3 w-3" />
-                {totalErrors} erreur{totalErrors > 1 ? "s" : ""} Zod
+                {totalErrors} erreur{totalErrors > 1 ? "s" : ""}
               </Badge>
             ) : (
               <Badge tone="pass">
                 <CheckCircle2 className="h-3 w-3" />
-                Config valide
+                Valide
               </Badge>
             )}
+
+            {/* Single tidy Actions menu (replaces 7 noisy toolbar buttons) */}
+            <Popover.Root>
+              <Popover.Trigger asChild>
+                <Button variant="secondary" size="sm">
+                  <MoreHorizontal className="h-3.5 w-3.5" />
+                  <span>Config</span>
+                  <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
+                </Button>
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Content
+                  align="end"
+                  sideOffset={6}
+                  className="z-50 w-[215px] rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5 text-[12.5px] text-[var(--text-primary)]"
+                  style={{ boxShadow: "var(--shadow-popover)" }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPresetName(activePreset?.source === "user" ? activePreset.name : "");
+                      setPresetDesc(activePreset?.description || "");
+                      setSaveDialogOpen(true);
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left hover:bg-[var(--bg-hover)]"
+                  >
+                    <Save className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    <span>Sauvegarder en preset</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDuplicateActive}
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left hover:bg-[var(--bg-hover)]"
+                  >
+                    <Copy className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    <span>Dupliquer la config</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={presets.length === 0}
+                    onClick={() => setDiffOpen(true)}
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                  >
+                    <GitCompare className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    <span>Comparer avec un preset</span>
+                  </button>
+                  {activePreset?.source === "user" && (
+                    <button
+                      type="button"
+                      onClick={handleDeleteActive}
+                      className="flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[var(--status-fail)] hover:bg-[var(--status-fail-soft)]"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Supprimer ce preset</span>
+                    </button>
+                  )}
+
+                  <div className="my-1.5 h-px bg-[var(--border)]" />
+
+                  <button
+                    type="button"
+                    onClick={() => importInputRef.current?.click()}
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left hover:bg-[var(--bg-hover)]"
+                  >
+                    <Upload className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    <span>Importer YAML / JSON</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportYaml}
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left hover:bg-[var(--bg-hover)]"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    <span>Exporter YAML</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportJson}
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left hover:bg-[var(--bg-hover)]"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    <span>Exporter JSON</span>
+                  </button>
+                </Popover.Content>
+              </Popover.Portal>
+            </Popover.Root>
+
             <Button
-              variant={consoleState !== "collapsed" ? "secondary" : "ghost"}
+              variant={consoleState !== "collapsed" ? "primary" : "secondary"}
               size="sm"
               onClick={() =>
                 setConsoleState((s) => (s === "collapsed" ? "split" : "collapsed"))
               }
             >
               <Terminal className="h-3.5 w-3.5" />
-              Console
+              <span>Console</span>
+              {isRunning && (
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />
+              )}
             </Button>
           </div>
         }
       />
 
-      {/* Unified Presets + Quick Profiles + Live Compute Estimator Bento Card */}
-      <div className="bento-card mx-6 mb-3 shrink-0 overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border)] px-4 py-2.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[11.5px] font-medium text-[var(--text-muted)]">Preset</span>
+      {/* Top 2-Card Bento Summary Row (same calm rhythm as Vue d'ensemble) */}
+      <section className="mx-6 mb-4 grid shrink-0 grid-cols-1 gap-4 lg:grid-cols-12">
+        {/* Left Card (6 cols): Preset & Intensity Profile */}
+        <div className="bento-card flex flex-col justify-between gap-3 p-4 lg:col-span-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="flex h-7 w-7 items-center justify-center rounded-[8px] bg-[var(--accent-soft)] text-[var(--accent)]">
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+              </div>
+              <span className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                Preset &amp; Intensité
+              </span>
+            </div>
+
             <select
               value={activePresetId}
               onChange={(e) => {
@@ -420,142 +560,81 @@ export function PipelineBuilderView() {
                 if (p) applyPreset(p);
                 else setActivePresetId("");
               }}
-              className="h-8 min-w-[200px] rounded-[9px] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[12px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+              aria-label="Sélectionner un preset"
+              className="h-8 min-w-[200px] max-w-[260px] rounded-[9px] border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[12px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
             >
-              <option value="">— Brouillon personnalisé —</option>
+              <option value="">Brouillon personnalisé</option>
               {presets.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name} ({p.source === "builtin" ? "Intégré" : "Perso"})
+                  {p.name}
                 </option>
               ))}
             </select>
-
-            <span className="mx-0.5 h-4 w-px bg-[var(--border)]" aria-hidden="true" />
-
-            {/* 1-Click Compute Intensity Profiles (preserve target/ligand/contigs) */}
-            <button
-              type="button"
-              onClick={() => applyIntensityProfile("express")}
-              title="Test rapide (3 squelettes, sans Allostérie/Boltz-2/MD) — conserve cible & contigs"
-              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--accent-soft)]/50 hover:text-[var(--accent)]"
-            >
-              <Zap className="h-3 w-3 text-[var(--status-warn)]" />
-              Express
-            </button>
-            <button
-              type="button"
-              onClick={() => applyIntensityProfile("standard")}
-              title="Campagne équilibrée (6 squelettes, Allostérie + Boltz-2 + MD 2×)"
-              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--accent-soft)]/50 hover:text-[var(--accent)]"
-            >
-              <Gauge className="h-3 w-3 text-[var(--accent)]" />
-              Standard
-            </button>
-            <button
-              type="button"
-              onClick={() => applyIntensityProfile("a100_prod")}
-              title="Campagne Production A100 (60 diffusés → 12 sq., 2 cycles Maturation Switch, 8× MD 310 K)"
-              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--accent-soft)]/50 hover:text-[var(--accent)]"
-            >
-              <Flame className="h-3 w-3 text-[var(--status-pass)]" />
-              A100 Prod
-            </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1">
-            <Button
-              variant="secondary"
-              size="sm"
-              className="h-7 px-2.5 text-[11.5px]"
-              onClick={() => {
-                setPresetName(activePreset?.source === "user" ? activePreset.name : "");
-                setPresetDesc(activePreset?.description || "");
-                setSaveDialogOpen(true);
-              }}
-            >
-              <Save className="h-3 w-3" />
-              Sauvegarder
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 px-2 text-[11.5px]"
-              onClick={handleDuplicateActive}
-              title="Dupliquer"
-            >
-              <Copy className="h-3 w-3" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 px-2 text-[11.5px]"
-              disabled={!activePreset || activePreset.source !== "user"}
-              onClick={handleDeleteActive}
-              title="Supprimer le preset utilisateur"
-            >
-              <Trash2 className="h-3 w-3" />
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              className="h-7 px-2.5 text-[11.5px]"
-              disabled={presets.length === 0}
-              onClick={() => setDiffOpen(true)}
-            >
-              <GitCompare className="h-3 w-3" />
-              Diff
-            </Button>
-            <span className="mx-0.5 h-4 w-px bg-[var(--border)]" aria-hidden="true" />
-            <input
-              ref={importInputRef}
-              type="file"
-              accept=".yaml,.yml,.json"
-              onChange={handleImportFile}
-              className="hidden"
-            />
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 px-2 text-[11.5px]"
-              onClick={() => importInputRef.current?.click()}
-            >
-              <Upload className="h-3 w-3" />
-              Import
-            </Button>
-            <Button variant="ghost" size="sm" className="h-7 px-2 text-[11.5px]" onClick={handleExportYaml}>
-              <Download className="h-3 w-3" />
-              YAML
-            </Button>
-            <Button variant="ghost" size="sm" className="h-7 px-2 text-[11.5px]" onClick={handleExportJson}>
-              JSON
-            </Button>
+          <div className="grid grid-cols-3 gap-2">
+            {(
+              [
+                {
+                  id: "express",
+                  label: "Express",
+                  meta: "3 sq. · rapide",
+                  icon: Zap,
+                  color: "var(--status-warn)",
+                },
+                {
+                  id: "standard",
+                  label: "Standard",
+                  meta: "6 sq. · équilibré",
+                  icon: Gauge,
+                  color: "var(--accent)",
+                },
+                {
+                  id: "a100_prod",
+                  label: "Production",
+                  meta: "12 sq. · complet",
+                  icon: Flame,
+                  color: "var(--status-pass)",
+                },
+              ] as const
+            ).map((p) => {
+              const Icon = p.icon;
+              const isSelected = activeProfile === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => applyIntensityProfile(p.id)}
+                  className={cn(
+                    "flex cursor-pointer items-center gap-2.5 rounded-[10px] border px-3 py-2 text-left transition-all",
+                    isSelected
+                      ? "border-[var(--accent)]/50 bg-[var(--accent-soft)]"
+                      : "border-transparent bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)]",
+                  )}
+                >
+                  <Icon className="h-4 w-4 shrink-0" style={{ color: p.color }} />
+                  <div className="min-w-0">
+                    <div className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+                      {p.label}
+                    </div>
+                    <div className="truncate text-[11px] text-[var(--text-muted)]">{p.meta}</div>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {/* Live Compute, Throughput & VRAM Estimator Row */}
-        <div className="space-y-2 bg-[var(--bg-subtle)]/45 px-4 py-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <label className="flex items-center gap-1.5">
-                <Cpu className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                <select
-                  value={gpuProfile}
-                  onChange={(e) => setGpuProfile(e.target.value as GpuProfileId)}
-                  aria-label="Profil GPU cible pour estimation"
-                  className="font-mono-num h-7 rounded-[8px] border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[11.5px] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                >
-                  {Object.values(GPU_PROFILES).map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <span className="font-mono-num inline-flex items-center gap-1 font-semibold text-[var(--text-primary)]">
-                <Clock className="h-3.5 w-3.5 text-[var(--accent)]" />
-                {formatEstDuration(estimate.totalMinutes)}
-              </span>
+        {/* Right Card (6 cols): Calibrated GPU Runtime & VRAM Estimator */}
+        <div className="bento-card flex flex-col justify-between gap-2.5 p-4 lg:col-span-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-3">
+              <div className="flex items-baseline gap-2">
+                <Clock className="h-4 w-4 self-center text-[var(--accent)]" />
+                <span className="font-display-num text-[22px] font-bold leading-none tracking-[-0.025em] text-[var(--text-primary)]">
+                  {formatEstDuration(estimate.totalMinutes)}
+                </span>
+              </div>
 
               <Badge
                 tone={
@@ -571,50 +650,29 @@ export function PipelineBuilderView() {
               </Badge>
             </div>
 
-            {/* Pipeline Throughput Summary */}
-            <div className="font-mono-num flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
-              <span>
-                <strong className="text-[var(--text-primary)]">{estimate.scaffoldsDiffused}</strong>{" "}
-                diffusés
-              </span>
-              <span className="text-[var(--text-muted)]">→</span>
-              <span>
-                <strong className="text-[var(--text-primary)]">{estimate.scaffoldsKept}</strong> sq.
-              </span>
-              <span className="text-[var(--text-muted)]">→</span>
-              <span>
-                <strong className="text-[var(--text-primary)]">{estimate.mpnnSequences}</strong> MPNN
-              </span>
-              <span className="text-[var(--text-muted)]">→</span>
-              <span>
-                <strong className="text-[var(--text-primary)]">{estimate.chaiCandidates}</strong>{" "}
-                Chai-1
-              </span>
-              {estimate.boltz2Candidates > 0 && (
-                <>
-                  <span className="text-[var(--text-muted)]">→</span>
-                  <span>
-                    <strong className="text-[var(--text-primary)]">
-                      {estimate.boltz2Candidates}
-                    </strong>{" "}
-                    Boltz-2
-                  </span>
-                </>
-              )}
-              {estimate.mdSimulations > 0 && (
-                <>
-                  <span className="text-[var(--text-muted)]">→</span>
-                  <span>
-                    <strong className="text-[var(--status-pass)]">{estimate.mdSimulations}</strong> MD
-                  </span>
-                </>
-              )}
-            </div>
+            <label className="flex items-center gap-1.5">
+              <Cpu className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+              <select
+                value={gpuProfile}
+                onChange={(e) => {
+                  setGpuUserPinned(true);
+                  setGpuProfile(e.target.value as GpuProfileId);
+                }}
+                aria-label="Profil GPU pour estimation"
+                className="font-mono-num h-7 rounded-[8px] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+              >
+                {Object.values(GPU_PROFILES).map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.label}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
 
-          {/* Stacked Stage Runtime Breakdown Bar */}
-          <div className="flex items-center gap-3">
-            <div className="flex h-2 flex-1 overflow-hidden rounded-full bg-[var(--bg-hover)]">
+          {/* Slim runtime breakdown bar + compact throughput flow */}
+          <div className="space-y-1.5">
+            <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
               {estimate.slices.map((s) => (
                 <div
                   key={s.stage}
@@ -624,82 +682,76 @@ export function PipelineBuilderView() {
                 />
               ))}
             </div>
-            <div className="font-mono-num hidden shrink-0 items-center gap-2.5 text-[10.5px] text-[var(--text-muted)] lg:flex">
-              {estimate.slices.map((s) => (
-                <span key={s.stage} className="inline-flex items-center gap-1">
-                  <span
-                    className="h-2 w-2 rounded-full"
-                    style={{ backgroundColor: s.color }}
-                  />
-                  <span>{s.label}</span>
-                  <span className="text-[var(--text-secondary)]">
-                    {Math.max(1, Math.round(s.minutes))}m
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[var(--text-muted)]">
+              <div className="font-mono-num flex flex-wrap items-center gap-1.5">
+                <span>
+                  <strong className="text-[var(--text-primary)]">{estimate.scaffoldsDiffused}</strong>{" "}
+                  diff.
+                </span>
+                <span>→</span>
+                <span>
+                  <strong className="text-[var(--text-primary)]">{estimate.scaffoldsKept}</strong> sq.
+                </span>
+                <span>→</span>
+                <span>
+                  <strong className="text-[var(--text-primary)]">{estimate.chaiCandidates}</strong>{" "}
+                  Chai-1
+                </span>
+                {estimate.boltz2Candidates > 0 && (
+                  <>
+                    <span>→</span>
+                    <span>
+                      <strong className="text-[var(--text-primary)]">
+                        {estimate.boltz2Candidates}
+                      </strong>{" "}
+                      B2
+                    </span>
+                  </>
+                )}
+                {estimate.mdSimulations > 0 && (
+                  <>
+                    <span>→</span>
+                    <span>
+                      <strong className="text-[var(--status-pass)]">{estimate.mdSimulations}</strong>{" "}
+                      MD
+                    </span>
+                  </>
+                )}
+              </div>
+
+              {estimate.warnings.length > 0 && (
+                <span className="inline-flex items-center gap-1 text-[11px] text-[var(--status-warn)]">
+                  <AlertTriangle className="h-3 w-3 shrink-0" />
+                  <span className="truncate max-w-[260px]" title={estimate.warnings.join(" · ")}>
+                    {estimate.warnings[0]}
                   </span>
                 </span>
-              ))}
+              )}
             </div>
           </div>
-
-          {/* Live Config Warnings */}
-          {estimate.warnings.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] text-[var(--status-warn)]">
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-              <span>{estimate.warnings.join(" · ")}</span>
-            </div>
-          )}
         </div>
-      </div>
+      </section>
 
-      {/* Interactive 11-stage DAG */}
-      {consoleState !== "expanded" && (
-        <PipelineDag
-          selectedStage={selectedStage}
-          onSelectStage={setSelectedStage}
-          stageEnabled={stageEnabled}
-          onToggleStage={handleToggleStage}
-          errorsByStage={errorsByStage}
-          activeJobStatus={liveJobStatus}
-        />
-      )}
-
-      {/* Main Resizable Parameter Editor + Console Workspace (Floating Bento Cards) */}
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden px-6 pb-5">
-        {consoleState === "collapsed" ? (
-          <>
-            <div className="bento-card flex min-h-0 flex-1 flex-col overflow-hidden">
-              <ParameterPanel
-                form={form}
-                selectedStage={selectedStage}
-                targets={targets}
-                ligands={ligands}
-                errorsByStage={errorsByStage}
-              />
-            </div>
-            <div className="bento-card shrink-0 overflow-hidden">
-              <LiveConsole
-                draftConfig={watchedConfig}
-                isValid={totalErrors === 0}
-                collapsed
-                onToggleCollapse={() => setConsoleState("split")}
-                onJobStatusChange={setLiveJobStatus}
-              />
-            </div>
-          </>
-        ) : consoleState === "expanded" ? (
-          <div className="bento-card flex min-h-0 flex-1 flex-col overflow-hidden">
-            <LiveConsole
-              draftConfig={watchedConfig}
-              isValid={totalErrors === 0}
-              expanded
-              onToggleCollapse={() => setConsoleState("collapsed")}
-              onToggleExpand={() => setConsoleState("split")}
-              onJobStatusChange={setLiveJobStatus}
+      {/* Main 2-Column Bento Workspace: Vertical Stepper (Left) + Settings & Console (Right) */}
+      <div className="flex min-h-0 flex-1 gap-4 overflow-hidden px-6 pb-5">
+        {consoleState !== "expanded" && (
+          <div className="hidden h-full w-[264px] shrink-0 md:block">
+            <PipelineDag
+              selectedStage={selectedStage}
+              onSelectStage={setSelectedStage}
+              stageEnabled={stageEnabled}
+              onToggleStage={handleToggleStage}
+              errorsByStage={errorsByStage}
+              activeJobStatus={liveJobStatus}
             />
           </div>
-        ) : (
-          <PanelGroup direction="vertical" autoSaveId="optobind-pipeline-v-v3">
-            <Panel defaultSize={62} minSize={24}>
-              <div className="bento-card flex h-full min-h-0 flex-col overflow-hidden">
+        )}
+
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden">
+          {consoleState === "collapsed" ? (
+            <>
+              <div className="bento-card flex min-h-0 flex-1 flex-col overflow-hidden">
                 <ParameterPanel
                   form={form}
                   selectedStage={selectedStage}
@@ -708,21 +760,55 @@ export function PipelineBuilderView() {
                   errorsByStage={errorsByStage}
                 />
               </div>
-            </Panel>
-            <PanelResizeHandle />
-            <Panel defaultSize={38} minSize={18}>
-              <div className="bento-card flex h-full min-h-0 flex-col overflow-hidden">
+              <div className="bento-card shrink-0 overflow-hidden">
                 <LiveConsole
                   draftConfig={watchedConfig}
                   isValid={totalErrors === 0}
-                  onToggleCollapse={() => setConsoleState("collapsed")}
-                  onToggleExpand={() => setConsoleState("expanded")}
+                  collapsed
+                  onToggleCollapse={() => setConsoleState("split")}
                   onJobStatusChange={setLiveJobStatus}
                 />
               </div>
-            </Panel>
-          </PanelGroup>
-        )}
+            </>
+          ) : consoleState === "expanded" ? (
+            <div className="bento-card flex min-h-0 flex-1 flex-col overflow-hidden">
+              <LiveConsole
+                draftConfig={watchedConfig}
+                isValid={totalErrors === 0}
+                expanded
+                onToggleCollapse={() => setConsoleState("collapsed")}
+                onToggleExpand={() => setConsoleState("split")}
+                onJobStatusChange={setLiveJobStatus}
+              />
+            </div>
+          ) : (
+            <PanelGroup direction="vertical" autoSaveId="optobind-pipeline-v-v4">
+              <Panel defaultSize={58} minSize={24}>
+                <div className="bento-card flex h-full min-h-0 flex-col overflow-hidden">
+                  <ParameterPanel
+                    form={form}
+                    selectedStage={selectedStage}
+                    targets={targets}
+                    ligands={ligands}
+                    errorsByStage={errorsByStage}
+                  />
+                </div>
+              </Panel>
+              <PanelResizeHandle />
+              <Panel defaultSize={42} minSize={20}>
+                <div className="bento-card flex h-full min-h-0 flex-col overflow-hidden">
+                  <LiveConsole
+                    draftConfig={watchedConfig}
+                    isValid={totalErrors === 0}
+                    onToggleCollapse={() => setConsoleState("collapsed")}
+                    onToggleExpand={() => setConsoleState("expanded")}
+                    onJobStatusChange={setLiveJobStatus}
+                  />
+                </div>
+              </Panel>
+            </PanelGroup>
+          )}
+        </div>
       </div>
 
       {/* Save / Duplicate Preset Dialog */}
@@ -741,7 +827,7 @@ export function PipelineBuilderView() {
                 value={presetName}
                 onChange={(e) => setPresetName(e.target.value)}
                 placeholder="ex. Biosenseur Zn²⁺ Production"
-                className="h-[var(--control-height)] w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[12px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                className="h-[var(--control-height)] w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[12.5px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
               />
             </div>
             <div>
@@ -753,7 +839,7 @@ export function PipelineBuilderView() {
                 value={presetDesc}
                 onChange={(e) => setPresetDesc(e.target.value)}
                 placeholder="Objectif scientifique, compromis vitesse / précision..."
-                className="w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                className="w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-2 text-[12.5px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
               />
             </div>
             <div className="flex justify-end gap-2 pt-2">
