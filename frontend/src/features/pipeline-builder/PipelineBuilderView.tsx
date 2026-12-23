@@ -5,15 +5,22 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import yaml from "js-yaml";
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
+  Clock,
   Copy,
+  Cpu,
   Download,
+  Flame,
+  Gauge,
   GitCompare,
   Save,
   Terminal,
   Trash2,
   Upload,
+  Zap,
 } from "lucide-react";
+import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import { api } from "@/api/client";
 import type { JobStatus, PresetItem } from "@/api/types";
 import {
@@ -31,6 +38,12 @@ import {
   PanelHeader,
 } from "@/ui/design-system";
 import { ConfigDiffModal } from "./ConfigDiffModal";
+import {
+  estimateCampaignCost,
+  formatEstDuration,
+  GPU_PROFILES,
+  type GpuProfileId,
+} from "./computeEstimator";
 import { PARAMETER_FIELDS, STAGE_TOGGLE_PATHS } from "./fieldCatalog";
 import { LiveConsole } from "./LiveConsole";
 import { ParameterPanel } from "./ParameterPanel";
@@ -65,14 +78,18 @@ export function PipelineBuilderView() {
   const mockMode = useStudioStore((s) => s.mockMode);
   const draftConfig = useStudioStore((s) => s.draftConfig);
   const setDraftConfig = useStudioStore((s) => s.setDraftConfig);
+  const activeJobId = useStudioStore((s) => s.activeJobId);
 
   const [selectedStage, setSelectedStage] = useState<StageId | "all">("all");
   const [activePresetId, setActivePresetId] = useState<string>("");
+  const [gpuProfile, setGpuProfile] = useState<GpuProfileId>("a100_40");
   const [diffOpen, setDiffOpen] = useState(false);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [presetName, setPresetName] = useState("");
   const [presetDesc, setPresetDesc] = useState("");
-  const [showConsole, setShowConsole] = useState(true);
+  const [consoleState, setConsoleState] = useState<"collapsed" | "split" | "expanded">(
+    activeJobId ? "split" : "collapsed",
+  );
   const [liveJobStatus, setLiveJobStatus] = useState<JobStatus | null>(null);
   const [toastMsg, setToastMsg] = useState<{ tone: "pass" | "fail"; text: string } | null>(null);
 
@@ -84,6 +101,8 @@ export function PipelineBuilderView() {
     defaultValues: draftConfig,
     mode: "onChange",
   });
+
+  const watchedConfig = form.watch();
 
   const flashToast = (tone: "pass" | "fail", text: string) => {
     setToastMsg({ tone, text });
@@ -138,46 +157,103 @@ export function PipelineBuilderView() {
     [presets, activePresetId],
   );
 
-  // Watched stage toggle flags for DAG
-  const preFilterEnabled = form.watch("pre_filter.enabled");
-  const expressEnabled = form.watch("alphafold.express_funnel");
-  const refineEnabled = form.watch("refinement.enabled");
-  const allosteryEnabled = form.watch("allostery.enabled");
-  const switchEnabled = form.watch("refinement.multistate_switch");
-  const boltz2Enabled = form.watch("boltz2.enabled");
-  const maturationEnabled = form.watch("refinement.boltz2_maturation");
-  const mdEnabled = form.watch("md.enabled");
+  // Calibrated compute, throughput & VRAM estimate
+  const estimate = useMemo(
+    () => estimateCampaignCost(watchedConfig, gpuProfile),
+    [watchedConfig, gpuProfile],
+  );
 
   const stageEnabled: Record<StageId, boolean> = useMemo(
     () => ({
       boltzgen: true,
       ligandmpnn: true,
-      prefilter: Boolean(preFilterEnabled),
-      chai_express: Boolean(expressEnabled),
+      prefilter: Boolean(watchedConfig.pre_filter.enabled),
+      chai_express: Boolean(watchedConfig.alphafold.express_funnel),
       chai_hq: true,
-      auto_refine: Boolean(refineEnabled),
-      allostery: Boolean(allosteryEnabled),
-      switch_design: Boolean(switchEnabled),
-      boltz2: Boolean(boltz2Enabled),
-      maturation: Boolean(maturationEnabled),
-      md_reporting: Boolean(mdEnabled),
+      auto_refine: Boolean(watchedConfig.refinement.enabled),
+      allostery: Boolean(watchedConfig.allostery.enabled),
+      switch_design: Boolean(watchedConfig.refinement.multistate_switch),
+      boltz2: Boolean(watchedConfig.boltz2.enabled),
+      maturation: Boolean(watchedConfig.refinement.boltz2_maturation),
+      md_reporting: Boolean(watchedConfig.md.enabled),
     }),
-    [
-      preFilterEnabled,
-      expressEnabled,
-      refineEnabled,
-      allosteryEnabled,
-      switchEnabled,
-      boltz2Enabled,
-      maturationEnabled,
-      mdEnabled,
-    ],
+    [watchedConfig],
   );
 
   const handleToggleStage = (stage: StageId, enabled: boolean) => {
     const path = STAGE_TOGGLE_PATHS[stage];
     if (!path) return;
     form.setValue(path, enabled, { shouldDirty: true, shouldValidate: true });
+  };
+
+  // Apply 1-click compute intensity profile WITHOUT overwriting target, ligand, or contigs
+  const applyIntensityProfile = (profile: "express" | "standard" | "a100_prod") => {
+    const cur = form.getValues();
+    let patch: Record<string, unknown> = {};
+    if (profile === "express") {
+      patch = {
+        design: { ...cur.design, n_variants: 3 },
+        rfdiffusion: { ...cur.rfdiffusion, boltzgen_oversample_factor: 2.0, num_steps: 35 },
+        proteinmpnn: { ...cur.proteinmpnn, num_seq_per_target: 4 },
+        pre_filter: { ...cur.pre_filter, enabled: true, top_k_per_scaffold: 1 },
+        alphafold: { ...cur.alphafold, express_funnel: true, express_diffn_samples: 1, num_diffn_samples: 2 },
+        allostery: { ...cur.allostery, enabled: false },
+        refinement: { ...cur.refinement, enabled: false, multistate_switch: false, boltz2_maturation: false },
+        boltz2: { ...cur.boltz2, enabled: false },
+        md: { ...cur.md, enabled: false },
+      };
+    } else if (profile === "standard") {
+      patch = {
+        design: { ...cur.design, n_variants: 6 },
+        rfdiffusion: { ...cur.rfdiffusion, boltzgen_oversample_factor: 3.0, num_steps: 50 },
+        proteinmpnn: { ...cur.proteinmpnn, num_seq_per_target: 8 },
+        pre_filter: { ...cur.pre_filter, enabled: true, top_k_per_scaffold: 2 },
+        alphafold: { ...cur.alphafold, express_funnel: true, express_diffn_samples: 2, num_diffn_samples: 3 },
+        allostery: { ...cur.allostery, enabled: true, top_k: 4 },
+        refinement: {
+          ...cur.refinement,
+          enabled: true,
+          multistate_switch: true,
+          boltz2_maturation: true,
+          maturation_cycles: 1,
+          maturation_batch_per_parent: 10,
+        },
+        boltz2: { ...cur.boltz2, enabled: true, top_k: 4 },
+        md: { ...cur.md, enabled: true, top_k: 2, md_ns: 0.4 },
+      };
+    } else {
+      patch = {
+        design: { ...cur.design, n_variants: 12 },
+        rfdiffusion: { ...cur.rfdiffusion, boltzgen_oversample_factor: 5.0, num_steps: 50 },
+        proteinmpnn: { ...cur.proteinmpnn, num_seq_per_target: 8 },
+        pre_filter: { ...cur.pre_filter, enabled: true, top_k_per_scaffold: 2 },
+        alphafold: { ...cur.alphafold, express_funnel: true, express_diffn_samples: 2, num_diffn_samples: 5 },
+        allostery: { ...cur.allostery, enabled: true, top_k: 6 },
+        refinement: {
+          ...cur.refinement,
+          enabled: true,
+          multistate_switch: true,
+          boltz2_maturation: true,
+          maturation_cycles: 2,
+          maturation_batch_per_parent: 16,
+        },
+        boltz2: { ...cur.boltz2, enabled: true, top_k: 6 },
+        md: { ...cur.md, enabled: true, top_k: 4, md_ns: 0.4, check_apo: true },
+      };
+    }
+
+    const merged = mergePipelineConfig({ ...cur, ...patch });
+    lastSyncedJsonRef.current = JSON.stringify(merged);
+    form.reset(merged);
+    setDraftConfig(merged);
+    flashToast(
+      "pass",
+      profile === "express"
+        ? "Profil Express appliqué (cible & contigs conservés)"
+        : profile === "standard"
+          ? "Profil Standard appliqué (cible & contigs conservés)"
+          : "Profil Production A100 appliqué (cible & contigs conservés)",
+    );
   };
 
   // Compute Zod error count per stage
@@ -209,7 +285,8 @@ export function PipelineBuilderView() {
   };
 
   const handleSavePreset = async (asDuplicate = false) => {
-    const name = presetName.trim() || (asDuplicate && activePreset ? `${activePreset.name} (copie)` : "");
+    const name =
+      presetName.trim() || (asDuplicate && activePreset ? `${activePreset.name} (copie)` : "");
     if (!name) {
       flashToast("fail", "Nom du preset requis.");
       return;
@@ -292,9 +369,9 @@ export function PipelineBuilderView() {
     <div className="flex h-full flex-col overflow-hidden">
       <PanelHeader
         title="Pipeline Studio"
-        subtitle="DAG interactif 11 étapes, éditeur de paramètres Zod & console d'exécution SSE"
+        subtitle="DAG interactif 11 étapes, estimateur temps/VRAM temps réel & console SSE"
         actions={
-          <>
+          <div className="flex flex-wrap items-center gap-2">
             {toastMsg && (
               <Badge tone={toastMsg.tone}>
                 {toastMsg.tone === "pass" ? (
@@ -317,21 +394,23 @@ export function PipelineBuilderView() {
               </Badge>
             )}
             <Button
-              variant={showConsole ? "secondary" : "ghost"}
+              variant={consoleState !== "collapsed" ? "secondary" : "ghost"}
               size="sm"
-              onClick={() => setShowConsole((v) => !v)}
+              onClick={() =>
+                setConsoleState((s) => (s === "collapsed" ? "split" : "collapsed"))
+              }
             >
               <Terminal className="h-3.5 w-3.5" />
               Console
             </Button>
-          </>
+          </div>
         }
       />
 
-      {/* Presets & Reproducibility Bar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-rail)] px-4 py-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11.5px] font-medium text-[var(--text-muted)]">Preset</span>
+      {/* Presets, Quick Profiles & Reproducibility Bar */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-rail)] px-4 py-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-medium text-[var(--text-muted)]">Preset</span>
           <select
             value={activePresetId}
             onChange={(e) => {
@@ -340,7 +419,7 @@ export function PipelineBuilderView() {
               if (p) applyPreset(p);
               else setActivePresetId("");
             }}
-            className="h-7 min-w-[200px] rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[12px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+            className="h-7 min-w-[190px] rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[12px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
           >
             <option value="">— Brouillon personnalisé —</option>
             {presets.map((p) => (
@@ -350,43 +429,82 @@ export function PipelineBuilderView() {
             ))}
           </select>
 
+          <span className="mx-0.5 h-4 w-px bg-[var(--border)]" aria-hidden="true" />
+
+          {/* 1-Click Compute Intensity Profiles (preserve target/ligand/contigs) */}
+          <button
+            type="button"
+            onClick={() => applyIntensityProfile("express")}
+            title="Test rapide (3 squelettes, sans Allostérie/Boltz-2/MD) — conserve cible & contigs"
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[10.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)]/60 hover:text-[var(--accent)]"
+          >
+            <Zap className="h-3 w-3 text-[var(--status-warn)]" />
+            Express
+          </button>
+          <button
+            type="button"
+            onClick={() => applyIntensityProfile("standard")}
+            title="Campagne équilibrée (6 squelettes, Allostérie + Boltz-2 + MD 2×)"
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[10.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)]/60 hover:text-[var(--accent)]"
+          >
+            <Gauge className="h-3 w-3 text-[var(--accent)]" />
+            Standard
+          </button>
+          <button
+            type="button"
+            onClick={() => applyIntensityProfile("a100_prod")}
+            title="Campagne Production A100 (60 diffusés → 12 sq., 2 cycles Maturation Switch, 8× MD 310 K)"
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[10.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)]/60 hover:text-[var(--accent)]"
+          >
+            <Flame className="h-3 w-3 text-[var(--status-pass)]" />
+            A100 Prod
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1">
           <Button
             variant="secondary"
             size="sm"
+            className="h-7 px-2 text-[11.5px]"
             onClick={() => {
               setPresetName(activePreset?.source === "user" ? activePreset.name : "");
               setPresetDesc(activePreset?.description || "");
               setSaveDialogOpen(true);
             }}
           >
-            <Save className="h-3.5 w-3.5" />
+            <Save className="h-3 w-3" />
             Sauvegarder
-          </Button>
-          <Button variant="ghost" size="sm" onClick={handleDuplicateActive} title="Dupliquer">
-            <Copy className="h-3.5 w-3.5" />
-            Dupliquer
           </Button>
           <Button
             variant="ghost"
             size="sm"
+            className="h-7 px-2 text-[11.5px]"
+            onClick={handleDuplicateActive}
+            title="Dupliquer"
+          >
+            <Copy className="h-3 w-3" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2 text-[11.5px]"
             disabled={!activePreset || activePreset.source !== "user"}
             onClick={handleDeleteActive}
             title="Supprimer le preset utilisateur"
           >
-            <Trash2 className="h-3.5 w-3.5" />
+            <Trash2 className="h-3 w-3" />
           </Button>
           <Button
             variant="secondary"
             size="sm"
+            className="h-7 px-2 text-[11.5px]"
             disabled={presets.length === 0}
             onClick={() => setDiffOpen(true)}
           >
-            <GitCompare className="h-3.5 w-3.5" />
-            Comparer (Diff)
+            <GitCompare className="h-3 w-3" />
+            Diff
           </Button>
-        </div>
-
-        <div className="flex items-center gap-1.5">
+          <span className="mx-0.5 h-4 w-px bg-[var(--border)]" aria-hidden="true" />
           <input
             ref={importInputRef}
             type="file"
@@ -394,48 +512,206 @@ export function PipelineBuilderView() {
             onChange={handleImportFile}
             className="hidden"
           />
-          <Button variant="ghost" size="sm" onClick={() => importInputRef.current?.click()}>
-            <Upload className="h-3.5 w-3.5" />
-            Importer
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2 text-[11.5px]"
+            onClick={() => importInputRef.current?.click()}
+          >
+            <Upload className="h-3 w-3" />
+            Import
           </Button>
-          <Button variant="ghost" size="sm" onClick={handleExportYaml}>
-            <Download className="h-3.5 w-3.5" />
+          <Button variant="ghost" size="sm" className="h-7 px-2 text-[11.5px]" onClick={handleExportYaml}>
+            <Download className="h-3 w-3" />
             YAML
           </Button>
-          <Button variant="ghost" size="sm" onClick={handleExportJson}>
-            <Download className="h-3.5 w-3.5" />
+          <Button variant="ghost" size="sm" className="h-7 px-2 text-[11.5px]" onClick={handleExportJson}>
             JSON
           </Button>
         </div>
       </div>
 
+      {/* Live Compute, Throughput & VRAM Estimator Strip */}
+      <div className="shrink-0 space-y-1.5 border-b border-[var(--border)] bg-[var(--bg-surface)] px-4 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <label className="flex items-center gap-1.5">
+              <Cpu className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+              <select
+                value={gpuProfile}
+                onChange={(e) => setGpuProfile(e.target.value as GpuProfileId)}
+                aria-label="Profil GPU cible pour estimation"
+                className="font-mono-num h-6 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-1.5 text-[11px] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+              >
+                {Object.values(GPU_PROFILES).map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <span className="font-mono-num inline-flex items-center gap-1 font-semibold text-[var(--text-primary)]">
+              <Clock className="h-3.5 w-3.5 text-[var(--accent)]" />
+              {formatEstDuration(estimate.totalMinutes)}
+            </span>
+
+            <Badge
+              tone={
+                estimate.vramRisk === "oom"
+                  ? "fail"
+                  : estimate.vramRisk === "tight"
+                    ? "warn"
+                    : "pass"
+              }
+              mono
+            >
+              VRAM ~{estimate.peakVramGb} / {GPU_PROFILES[gpuProfile].vramGb} Go
+            </Badge>
+          </div>
+
+          {/* Pipeline Throughput Summary */}
+          <div className="font-mono-num flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+            <span>
+              <strong className="text-[var(--text-primary)]">{estimate.scaffoldsDiffused}</strong>{" "}
+              diffusés
+            </span>
+            <span className="text-[var(--text-muted)]">→</span>
+            <span>
+              <strong className="text-[var(--text-primary)]">{estimate.scaffoldsKept}</strong> sq.
+            </span>
+            <span className="text-[var(--text-muted)]">→</span>
+            <span>
+              <strong className="text-[var(--text-primary)]">{estimate.mpnnSequences}</strong> MPNN
+            </span>
+            <span className="text-[var(--text-muted)]">→</span>
+            <span>
+              <strong className="text-[var(--text-primary)]">{estimate.chaiCandidates}</strong>{" "}
+              Chai-1
+            </span>
+            {estimate.boltz2Candidates > 0 && (
+              <>
+                <span className="text-[var(--text-muted)]">→</span>
+                <span>
+                  <strong className="text-[var(--text-primary)]">
+                    {estimate.boltz2Candidates}
+                  </strong>{" "}
+                  Boltz-2
+                </span>
+              </>
+            )}
+            {estimate.mdSimulations > 0 && (
+              <>
+                <span className="text-[var(--text-muted)]">→</span>
+                <span>
+                  <strong className="text-[var(--status-pass)]">{estimate.mdSimulations}</strong> MD
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Stacked Stage Runtime Breakdown Bar */}
+        <div className="flex items-center gap-3">
+          <div className="flex h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+            {estimate.slices.map((s) => (
+              <div
+                key={s.stage}
+                style={{ width: `${s.pct}%`, backgroundColor: s.color }}
+                title={`${s.label} : ${formatEstDuration(s.minutes)} (${Math.round(s.pct)}%)`}
+                className="h-full transition-all duration-200"
+              />
+            ))}
+          </div>
+          <div className="font-mono-num hidden shrink-0 items-center gap-2.5 text-[10px] text-[var(--text-muted)] lg:flex">
+            {estimate.slices.map((s) => (
+              <span key={s.stage} className="inline-flex items-center gap-1">
+                <span
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: s.color }}
+                />
+                <span>{s.label}</span>
+                <span className="text-[var(--text-secondary)]">
+                  {Math.max(1, Math.round(s.minutes))}m
+                </span>
+              </span>
+            ))}
+          </div>
+        </div>
+
+        {/* Live Config Warnings */}
+        {estimate.warnings.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] text-[var(--status-warn)]">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span>{estimate.warnings.join(" · ")}</span>
+          </div>
+        )}
+      </div>
+
       {/* Interactive 11-stage DAG */}
-      <PipelineDag
-        selectedStage={selectedStage}
-        onSelectStage={setSelectedStage}
-        stageEnabled={stageEnabled}
-        onToggleStage={handleToggleStage}
-        errorsByStage={errorsByStage}
-        activeJobStatus={liveJobStatus}
-      />
-
-      {/* Dynamic Parameter Editor */}
-      <ParameterPanel
-        form={form}
-        selectedStage={selectedStage}
-        targets={targets}
-        ligands={ligands}
-        errorsByStage={errorsByStage}
-      />
-
-      {/* Live SSE Execution Console */}
-      {showConsole && (
-        <LiveConsole
-          draftConfig={form.getValues()}
-          isValid={totalErrors === 0}
-          onJobStatusChange={setLiveJobStatus}
+      {consoleState !== "expanded" && (
+        <PipelineDag
+          selectedStage={selectedStage}
+          onSelectStage={setSelectedStage}
+          stageEnabled={stageEnabled}
+          onToggleStage={handleToggleStage}
+          errorsByStage={errorsByStage}
+          activeJobStatus={liveJobStatus}
         />
       )}
+
+      {/* Main Resizable Parameter Editor + Console Workspace */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {consoleState === "collapsed" ? (
+          <>
+            <ParameterPanel
+              form={form}
+              selectedStage={selectedStage}
+              targets={targets}
+              ligands={ligands}
+              errorsByStage={errorsByStage}
+            />
+            <LiveConsole
+              draftConfig={watchedConfig}
+              isValid={totalErrors === 0}
+              collapsed
+              onToggleCollapse={() => setConsoleState("split")}
+              onJobStatusChange={setLiveJobStatus}
+            />
+          </>
+        ) : consoleState === "expanded" ? (
+          <LiveConsole
+            draftConfig={watchedConfig}
+            isValid={totalErrors === 0}
+            expanded
+            onToggleCollapse={() => setConsoleState("collapsed")}
+            onToggleExpand={() => setConsoleState("split")}
+            onJobStatusChange={setLiveJobStatus}
+          />
+        ) : (
+          <PanelGroup direction="vertical" autoSaveId="optobind-pipeline-v-v2">
+            <Panel defaultSize={62} minSize={24}>
+              <ParameterPanel
+                form={form}
+                selectedStage={selectedStage}
+                targets={targets}
+                ligands={ligands}
+                errorsByStage={errorsByStage}
+              />
+            </Panel>
+            <PanelResizeHandle />
+            <Panel defaultSize={38} minSize={18}>
+              <LiveConsole
+                draftConfig={watchedConfig}
+                isValid={totalErrors === 0}
+                onToggleCollapse={() => setConsoleState("collapsed")}
+                onToggleExpand={() => setConsoleState("expanded")}
+                onJobStatusChange={setLiveJobStatus}
+              />
+            </Panel>
+          </PanelGroup>
+        )}
+      </div>
 
       {/* Save / Duplicate Preset Dialog */}
       <Dialog open={saveDialogOpen} onOpenChange={setSaveDialogOpen}>
@@ -485,7 +761,7 @@ export function PipelineBuilderView() {
       <ConfigDiffModal
         open={diffOpen}
         onOpenChange={setDiffOpen}
-        draftConfig={form.getValues()}
+        draftConfig={watchedConfig}
         presets={presets}
         initialPresetId={activePresetId || presets[0]?.id}
         onApplyPreset={applyPreset}

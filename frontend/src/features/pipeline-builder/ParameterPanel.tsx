@@ -4,16 +4,23 @@ import {
   get,
   type UseFormReturn,
 } from "react-hook-form";
+import yaml from "js-yaml";
 import {
   AlertCircle,
+  Check,
+  Code2,
+  Copy,
+  Filter,
   RotateCcw,
   Search,
   SlidersHorizontal,
+  Sparkles,
 } from "lucide-react";
 import type { LigandFileInfo, TargetFileInfo } from "@/api/types";
 import {
   DEFAULT_COMPOSITE_WEIGHTS,
   DEFAULT_MD_WEIGHTS,
+  DEFAULT_PIPELINE_CONFIG,
   PIPELINE_STAGES,
   type CompositeScoringWeights,
   type MDScoringWeights,
@@ -41,16 +48,31 @@ function getFieldError(form: UseFormReturn<PipelineConfig>, path: string): strin
   return err?.message;
 }
 
+function valuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((v, i) => v === b[i]);
+  }
+  if (typeof a === "number" && typeof b === "number") {
+    return Math.abs(a - b) < 1e-9;
+  }
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 function FieldRow({
   def,
   form,
   targets,
   ligands,
+  isModified,
+  onResetField,
 }: {
   def: ParameterFieldDef;
   form: UseFormReturn<PipelineConfig>;
   targets: TargetFileInfo[];
   ligands: LigandFileInfo[];
+  isModified: boolean;
+  onResetField: () => void;
 }) {
   const error = getFieldError(form, def.path);
 
@@ -60,11 +82,19 @@ function FieldRow({
         "flex flex-col gap-1.5 rounded-[var(--radius-sm)] border px-3 py-2 transition-colors",
         error
           ? "border-[var(--status-fail)]/60 bg-[var(--status-fail-soft)]/30"
-          : "border-[var(--border)] bg-[var(--bg-subtle)]/60",
+          : isModified
+            ? "border-[var(--accent)]/45 bg-[var(--accent-soft)]/25"
+            : "border-[var(--border)] bg-[var(--bg-subtle)]/60",
       )}
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
+          {isModified && (
+            <span
+              className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]"
+              title="Modifié par rapport aux valeurs par défaut"
+            />
+          )}
           <label
             htmlFor={def.path}
             className="truncate text-[12px] font-medium text-[var(--text-primary)]"
@@ -84,11 +114,24 @@ function FieldRow({
             </span>
           </InfoTooltip>
         </div>
-        {def.unit && (
-          <span className="font-mono-num shrink-0 text-[10.5px] text-[var(--text-muted)]">
-            {def.unit}
-          </span>
-        )}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {isModified && (
+            <button
+              type="button"
+              onClick={onResetField}
+              title="Rétablir la valeur par défaut"
+              aria-label={`Réinitialiser ${def.label}`}
+              className="cursor-pointer rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+            >
+              <RotateCcw className="h-3 w-3" />
+            </button>
+          )}
+          {def.unit && (
+            <span className="font-mono-num text-[10.5px] text-[var(--text-muted)]">
+              {def.unit}
+            </span>
+          )}
+        </div>
       </div>
 
       <Controller
@@ -231,14 +274,46 @@ export function ParameterPanel({
   errorsByStage,
 }: ParameterPanelProps) {
   const [search, setSearch] = useState("");
+  const [onlyModified, setOnlyModified] = useState(false);
+  const [viewMode, setViewMode] = useState<"form" | "yaml">("form");
+  const [copiedYaml, setCopiedYaml] = useState(false);
   const [advancedByStage, setAdvancedByStage] = useState<Partial<Record<StageId, boolean>>>({});
   const [showScoringWeights, setShowScoringWeights] = useState(false);
 
-  const minLength = form.watch("design.min_length");
-  const maxLength = form.watch("design.max_length");
-  const scoringWeights = form.watch("scoring_weights");
+  const watchedConfig = form.watch();
+  const minLength = watchedConfig.design.min_length;
+  const maxLength = watchedConfig.design.max_length;
+  const scoringWeights = watchedConfig.scoring_weights;
+  const currentTargetPath = watchedConfig.inputs.target;
+  const currentContigs = watchedConfig.rfdiffusion.contigs;
+
   const lengthErr =
     getFieldError(form, "design.min_length") || getFieldError(form, "design.max_length");
+
+  const selectedTargetInfo = useMemo(
+    () => targets.find((t) => t.path === currentTargetPath) ?? null,
+    [targets, currentTargetPath],
+  );
+
+  // Track which parameter paths differ from DEFAULT_PIPELINE_CONFIG
+  const modifiedPaths = useMemo(() => {
+    const set = new Set<string>();
+    for (const def of PARAMETER_FIELDS) {
+      const cur = get(watchedConfig, def.path);
+      const base = get(DEFAULT_PIPELINE_CONFIG, def.path);
+      if (!valuesEqual(cur, base)) set.add(def.path);
+    }
+    return set;
+  }, [watchedConfig]);
+
+  const liveYamlText = useMemo(() => {
+    if (viewMode !== "yaml") return "";
+    try {
+      return yaml.dump(watchedConfig, { sortKeys: false, lineWidth: 100 });
+    } catch {
+      return "# Impossible de sérialiser la configuration courante";
+    }
+  }, [watchedConfig, viewMode]);
 
   const visibleStages = useMemo(() => {
     if (selectedStage === "all") return PIPELINE_STAGES;
@@ -300,325 +375,477 @@ export function ParameterPanel({
     form.setValue("scoring_weights", null, { shouldDirty: true, shouldValidate: true });
   };
 
+  const handleCopyYaml = async () => {
+    try {
+      await navigator.clipboard.writeText(liveYamlText);
+      setCopiedYaml(true);
+      window.setTimeout(() => setCopiedYaml(false), 1600);
+    } catch {
+      /* ignore */
+    }
+  };
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
-      {/* Parameter filter bar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-surface)] px-4 py-2">
-        <div className="relative flex-1 min-w-[200px] max-w-[360px]">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filtrer les 150+ paramètres (nom, clé, description)..."
-            className="h-7 w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] pl-8 pr-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
-          />
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
+      {/* Parameter filter & mode toolbar */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-surface)] px-4 py-1.5">
+        <div className="flex flex-1 flex-wrap items-center gap-2">
+          <div className="relative min-w-[200px] max-w-[320px] flex-1">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filtrer les 150+ paramètres (nom, clé, description)..."
+              className="h-7 w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] pr-2.5 pl-8 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setOnlyModified((v) => !v)}
+            className={cn(
+              "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border px-2.5 text-[11.5px] font-medium transition-colors",
+              onlyModified
+                ? "border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]"
+                : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+            )}
+          >
+            <Filter className="h-3 w-3" />
+            <span>Modifiés</span>
+            <span className="font-mono-num rounded-full bg-[var(--bg-surface)] px-1.5 text-[10px]">
+              {modifiedPaths.size}
+            </span>
+          </button>
         </div>
 
         <div className="flex items-center gap-2">
           <Button
             variant={showScoringWeights ? "primary" : "secondary"}
             size="sm"
-            onClick={() => setShowScoringWeights((v) => !v)}
+            className="h-7"
+            onClick={() => {
+              setViewMode("form");
+              setShowScoringWeights((v) => !v);
+            }}
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
-            Pondérations de scoring
+            Pondérations
             <Badge tone={scoringWeights ? "accent" : "neutral"} mono className="ml-0.5">
               {scoringWeights ? "Perso" : "Défaut"}
             </Badge>
           </Button>
+
+          <div className="flex items-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-0.5">
+            <button
+              type="button"
+              onClick={() => setViewMode("form")}
+              className={cn(
+                "h-6 cursor-pointer rounded-[4px] px-2 text-[11px] font-medium transition-colors",
+                viewMode === "form"
+                  ? "border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]",
+              )}
+            >
+              Éditeur
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("yaml")}
+              className={cn(
+                "inline-flex h-6 cursor-pointer items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition-colors",
+                viewMode === "yaml"
+                  ? "border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--accent)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]",
+              )}
+            >
+              <Code2 className="h-3 w-3" />
+              YAML Live
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Scrollable stage sections */}
-      <div className="flex-1 overflow-y-auto p-[var(--panel-pad)]">
-        <div className="mx-auto flex max-w-[1360px] flex-col gap-[var(--panel-gap)]">
-          {/* Optional Scoring Weights section */}
-          {showScoringWeights && (
-            <section className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)]">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] px-[var(--panel-pad)] py-3">
-                <div>
+      {/* Body: Live YAML Preview OR Stage Form Sections */}
+      {viewMode === "yaml" ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-[var(--panel-pad)]">
+          <div className="mx-auto flex h-full w-full max-w-[1360px] flex-col overflow-hidden rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)]">
+            <div className="flex shrink-0 items-center justify-between border-b border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-2">
+              <div className="flex items-center gap-2 text-[12px]">
+                <Code2 className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <span className="font-semibold text-[var(--text-primary)]">
+                  Configuration YAML active
+                </span>
+                <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
+                  ({modifiedPaths.size} paramètre{modifiedPaths.size > 1 ? "s" : ""} personnalisé
+                  {modifiedPaths.size > 1 ? "s" : ""})
+                </span>
+              </div>
+              <Button size="sm" variant="secondary" onClick={handleCopyYaml}>
+                {copiedYaml ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-[var(--status-pass)]" />
+                    Copié
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" />
+                    Copier YAML
+                  </>
+                )}
+              </Button>
+            </div>
+            <pre className="font-mono-num min-h-0 flex-1 overflow-auto bg-[var(--bg-canvas)] p-4 text-[11.5px] leading-relaxed text-[var(--text-primary)] select-all">
+              {liveYamlText}
+            </pre>
+          </div>
+        </div>
+      ) : (
+        <div className="flex-1 overflow-y-auto p-[var(--panel-pad)]">
+          <div className="mx-auto flex max-w-[1360px] flex-col gap-[var(--panel-gap)]">
+            {/* Smart Embedded Contigs Sync Hint */}
+            {selectedTargetInfo?.embedded_contigs &&
+              currentContigs !== selectedTargetInfo.embedded_contigs && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 px-3.5 py-2 text-[12px]">
                   <div className="flex items-center gap-2">
-                    <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
-                      Pondérations de scoring (optionnel)
-                    </h2>
-                    <Badge tone={scoringWeights ? "accent" : "neutral"} mono>
-                      {scoringWeights ? "personnalisé" : "null = défaut exact"}
-                    </Badge>
-                  </div>
-                  <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
-                    Laissez à <code className="font-mono-num">null</code> pour préserver la formule officielle exacte de <code className="font-mono-num">composite_score</code> et <code className="font-mono-num">MD_Score</code>.
-                  </p>
-                </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={resetScoringDefaults}
-                  disabled={!scoringWeights}
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  Réinitialiser (null)
-                </Button>
-              </div>
-
-              <div className="divide-y divide-[var(--border)]">
-                {/* Composite score weights */}
-                <div className="p-[var(--panel-pad)]">
-                  <div className="mb-3 flex items-center justify-between">
-                    <span className="text-[13px] font-semibold text-[var(--text-primary)]">
-                      composite_score (14 poids)
+                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                    <span className="text-[var(--text-primary)]">
+                      La cible <code className="font-mono-num font-semibold">{selectedTargetInfo.name}</code>{" "}
+                      contient des contigs intégrés :{" "}
+                      <code className="font-mono-num font-semibold text-[var(--accent)]">
+                        {selectedTargetInfo.embedded_contigs}
+                      </code>
                     </span>
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] text-[var(--text-muted)]">
-                        {compositeActive ? "Personnalisé" : "null = défaut exact"}
-                      </span>
-                      <Switch
-                        checked={compositeActive}
-                        onCheckedChange={toggleCompositeWeights}
-                        aria-label="Activer les poids personnalisés composite_score"
-                      />
-                    </div>
                   </div>
-                  {compositeActive && (
-                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-                      {COMPOSITE_WEIGHT_FIELDS.map((wf) => {
-                        const fieldName = `scoring_weights.composite.${wf.key}` as const;
-                        return (
-                          <div
-                            key={wf.key}
-                            className="flex flex-col gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)]/60 px-3 py-2"
-                          >
-                            <div className="flex items-center justify-between gap-1.5">
-                              <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
-                                {wf.label}
-                              </span>
-                              <InfoTooltip content={wf.description}>
-                                <span className="cursor-help text-[10px] text-[var(--text-muted)]">?</span>
-                              </InfoTooltip>
-                            </div>
-                            <Controller
-                              control={form.control}
-                              name={fieldName as `scoring_weights.composite.${keyof CompositeScoringWeights}`}
-                              render={({ field }) => (
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={wf.max}
-                                  step={wf.step}
-                                  value={typeof field.value === "number" ? field.value : DEFAULT_COMPOSITE_WEIGHTS[wf.key]}
-                                  onChange={(e) => field.onChange(Number(e.target.value) || 0)}
-                                  className="font-mono-num h-7 w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[12px] text-[var(--text-primary)]"
-                                />
-                              )}
-                            />
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() =>
+                      form.setValue("rfdiffusion.contigs", selectedTargetInfo.embedded_contigs!, {
+                        shouldDirty: true,
+                        shouldValidate: true,
+                      })
+                    }
+                  >
+                    Appliquer ces contigs
+                  </Button>
                 </div>
+              )}
 
-                {/* MD score weights */}
-                <div className="p-[var(--panel-pad)]">
-                  <div className="mb-3 flex items-center justify-between">
-                    <span className="text-[13px] font-semibold text-[var(--text-primary)]">
-                      MD_Score (5 poids)
-                    </span>
+            {/* Optional Scoring Weights section */}
+            {showScoringWeights && (
+              <section className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)]">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] px-[var(--panel-pad)] py-3">
+                  <div>
                     <div className="flex items-center gap-2">
-                      <span className="text-[11px] text-[var(--text-muted)]">
-                        {mdWeightsActive ? "Personnalisé" : "null = défaut exact"}
-                      </span>
-                      <Switch
-                        checked={mdWeightsActive}
-                        onCheckedChange={toggleMdWeights}
-                        aria-label="Activer les poids personnalisés MD_Score"
-                      />
-                    </div>
-                  </div>
-                  {mdWeightsActive && (
-                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
-                      {MD_WEIGHT_FIELDS.map((wf) => {
-                        const fieldName = `scoring_weights.md.${wf.key}` as const;
-                        return (
-                          <div
-                            key={wf.key}
-                            className="flex flex-col gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)]/60 px-3 py-2"
-                          >
-                            <div className="flex items-center justify-between gap-1.5">
-                              <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
-                                {wf.label}
-                              </span>
-                              <InfoTooltip content={wf.description}>
-                                <span className="cursor-help text-[10px] text-[var(--text-muted)]">?</span>
-                              </InfoTooltip>
-                            </div>
-                            <Controller
-                              control={form.control}
-                              name={fieldName as `scoring_weights.md.${keyof MDScoringWeights}`}
-                              render={({ field }) => (
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={wf.max}
-                                  step={wf.step}
-                                  value={typeof field.value === "number" ? field.value : DEFAULT_MD_WEIGHTS[wf.key]}
-                                  onChange={(e) => field.onChange(Number(e.target.value) || 0)}
-                                  className="font-mono-num h-7 w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[12px] text-[var(--text-primary)]"
-                                />
-                              )}
-                            />
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </section>
-          )}
-
-          {/* Stage parameter sections */}
-          {visibleStages.map((stage) => {
-            const stageFields = PARAMETER_FIELDS.filter((f) => f.stage === stage.id);
-            const showAdv = Boolean(advancedByStage[stage.id]) || needle.length > 0;
-            const filtered = stageFields.filter((f) => {
-              if (!showAdv && f.advanced) return false;
-              if (!needle) return true;
-              return (
-                f.label.toLowerCase().includes(needle) ||
-                f.path.toLowerCase().includes(needle) ||
-                f.description.toLowerCase().includes(needle) ||
-                f.group.toLowerCase().includes(needle)
-              );
-            });
-            const advCount = stageFields.filter((f) => f.advanced).length;
-            const errCount = errorsByStage[stage.id] ?? 0;
-
-            if (needle && filtered.length === 0) return null;
-
-            // Group by sub-group
-            const groups = new Map<string, ParameterFieldDef[]>();
-            for (const f of filtered) {
-              const list = groups.get(f.group) ?? [];
-              list.push(f);
-              groups.set(f.group, list);
-            }
-
-            return (
-              <section
-                key={stage.id}
-                className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)]"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-[var(--panel-pad)] py-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
-                        {stage.label}
+                      <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
+                        Pondérations de scoring (optionnel)
                       </h2>
-                      <Badge mono>{stageFields.length} params</Badge>
-                      {errCount > 0 && (
-                        <Badge tone="fail" mono>
-                          <AlertCircle className="h-3 w-3" />
-                          {errCount} erreur{errCount > 1 ? "s" : ""}
-                        </Badge>
-                      )}
+                      <Badge tone={scoringWeights ? "accent" : "neutral"} mono>
+                        {scoringWeights ? "personnalisé" : "null = défaut exact"}
+                      </Badge>
                     </div>
                     <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
-                      {stage.description}
+                      Laissez à <code className="font-mono-num">null</code> pour préserver la formule officielle exacte de{" "}
+                      <code className="font-mono-num">composite_score</code> et{" "}
+                      <code className="font-mono-num">MD_Score</code>.
                     </p>
                   </div>
-
-                  {advCount > 0 && !needle && (
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11.5px] text-[var(--text-secondary)]">
-                        Avancé ({advCount})
-                      </span>
-                      <Switch
-                        checked={showAdv}
-                        onCheckedChange={() => toggleStageAdvanced(stage.id)}
-                        aria-label={`Afficher les paramètres avancés de ${stage.label}`}
-                      />
-                    </div>
-                  )}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={resetScoringDefaults}
+                    disabled={!scoringWeights}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Réinitialiser (null)
+                  </Button>
                 </div>
 
-                <div className="space-y-4 p-[var(--panel-pad)]">
-                  {/* Dual-thumb AA Length slider inside stage 1 (boltzgen) */}
-                  {stage.id === "boltzgen" &&
-                    (!needle || "longueur min_length max_length aa".includes(needle)) && (
-                      <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)]/60 px-3 py-2.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-[12px] font-medium text-[var(--text-primary)]">
-                              Longueur cible du squelette (min_length / max_length)
-                            </span>
-                            <InfoTooltip content="Plage de longueur en acides aminés (30–500 AA) vérifiée en temps réel face aux contigs.">
-                              <span className="cursor-help text-[10px] text-[var(--text-muted)]">?</span>
-                            </InfoTooltip>
-                          </div>
-                          <Badge tone={lengthErr ? "fail" : "accent"} mono>
-                            {minLength}–{maxLength} AA
-                          </Badge>
-                        </div>
-                        <Slider
-                          value={[minLength, maxLength]}
-                          min={30}
-                          max={500}
-                          step={1}
-                          minStepsBetweenThumbs={1}
-                          onValueChange={(vals) => {
-                            if (vals.length === 2) {
-                              form.setValue("design.min_length", vals[0], {
-                                shouldDirty: true,
-                                shouldValidate: true,
-                              });
-                              form.setValue("design.max_length", vals[1], {
-                                shouldDirty: true,
-                                shouldValidate: true,
-                              });
-                            }
-                          }}
-                          aria-label="Longueur cible en acides aminés"
-                          className="mt-1"
+                <div className="divide-y divide-[var(--border)]">
+                  <div className="p-[var(--panel-pad)]">
+                    <div className="mb-3 flex items-center justify-between">
+                      <span className="text-[13px] font-semibold text-[var(--text-primary)]">
+                        composite_score (14 poids)
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] text-[var(--text-muted)]">
+                          {compositeActive ? "Personnalisé" : "null = défaut exact"}
+                        </span>
+                        <Switch
+                          checked={compositeActive}
+                          onCheckedChange={toggleCompositeWeights}
+                          aria-label="Activer les poids personnalisés composite_score"
                         />
-                        <div className="font-mono-num flex justify-between text-[10.5px] text-[var(--text-muted)]">
-                          <span>30 AA</span>
-                          <span>265 AA</span>
-                          <span>500 AA</span>
-                        </div>
-                        {lengthErr && (
-                          <div className="mt-1 flex items-center gap-1 text-[11px] text-[var(--status-fail)]">
-                            <AlertCircle className="h-3 w-3" />
-                            <span>{lengthErr}</span>
-                          </div>
-                        )}
+                      </div>
+                    </div>
+                    {compositeActive && (
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                        {COMPOSITE_WEIGHT_FIELDS.map((wf) => {
+                          const fieldName = `scoring_weights.composite.${wf.key}` as const;
+                          return (
+                            <div
+                              key={wf.key}
+                              className="flex flex-col gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)]/60 px-3 py-2"
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
+                                  {wf.label}
+                                </span>
+                                <InfoTooltip content={wf.description}>
+                                  <span className="cursor-help text-[10px] text-[var(--text-muted)]">?</span>
+                                </InfoTooltip>
+                              </div>
+                              <Controller
+                                control={form.control}
+                                name={fieldName as `scoring_weights.composite.${keyof CompositeScoringWeights}`}
+                                render={({ field }) => (
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={wf.max}
+                                    step={wf.step}
+                                    value={typeof field.value === "number" ? field.value : DEFAULT_COMPOSITE_WEIGHTS[wf.key]}
+                                    onChange={(e) => field.onChange(Number(e.target.value) || 0)}
+                                    className="font-mono-num h-7 w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[12px] text-[var(--text-primary)]"
+                                  />
+                                )}
+                              />
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
+                  </div>
 
-                  {Array.from(groups.entries()).map(([groupName, items]) => (
-                    <div key={groupName} className="space-y-2">
-                      <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--text-muted)]">
-                        {groupName}
-                      </div>
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                        {items.map((def) => (
-                          <FieldRow
-                            key={def.path}
-                            def={def}
-                            form={form}
-                            targets={targets}
-                            ligands={ligands}
-                          />
-                        ))}
+                  <div className="p-[var(--panel-pad)]">
+                    <div className="mb-3 flex items-center justify-between">
+                      <span className="text-[13px] font-semibold text-[var(--text-primary)]">
+                        MD_Score (5 poids)
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] text-[var(--text-muted)]">
+                          {mdWeightsActive ? "Personnalisé" : "null = défaut exact"}
+                        </span>
+                        <Switch
+                          checked={mdWeightsActive}
+                          onCheckedChange={toggleMdWeights}
+                          aria-label="Activer les poids personnalisés MD_Score"
+                        />
                       </div>
                     </div>
-                  ))}
+                    {mdWeightsActive && (
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+                        {MD_WEIGHT_FIELDS.map((wf) => {
+                          const fieldName = `scoring_weights.md.${wf.key}` as const;
+                          return (
+                            <div
+                              key={wf.key}
+                              className="flex flex-col gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)]/60 px-3 py-2"
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
+                                  {wf.label}
+                                </span>
+                                <InfoTooltip content={wf.description}>
+                                  <span className="cursor-help text-[10px] text-[var(--text-muted)]">?</span>
+                                </InfoTooltip>
+                              </div>
+                              <Controller
+                                control={form.control}
+                                name={fieldName as `scoring_weights.md.${keyof MDScoringWeights}`}
+                                render={({ field }) => (
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={wf.max}
+                                    step={wf.step}
+                                    value={typeof field.value === "number" ? field.value : DEFAULT_MD_WEIGHTS[wf.key]}
+                                    onChange={(e) => field.onChange(Number(e.target.value) || 0)}
+                                    className="font-mono-num h-7 w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[12px] text-[var(--text-primary)]"
+                                  />
+                                )}
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </section>
-            );
-          })}
+            )}
+
+            {/* Stage parameter sections */}
+            {visibleStages.map((stage) => {
+              const stageFields = PARAMETER_FIELDS.filter((f) => f.stage === stage.id);
+              const showAdv =
+                Boolean(advancedByStage[stage.id]) || needle.length > 0 || onlyModified;
+              const filtered = stageFields.filter((f) => {
+                if (!showAdv && f.advanced) return false;
+                if (onlyModified && !modifiedPaths.has(f.path)) return false;
+                if (!needle) return true;
+                return (
+                  f.label.toLowerCase().includes(needle) ||
+                  f.path.toLowerCase().includes(needle) ||
+                  f.description.toLowerCase().includes(needle) ||
+                  f.group.toLowerCase().includes(needle)
+                );
+              });
+              const advCount = stageFields.filter((f) => f.advanced).length;
+              const modCount = stageFields.filter((f) => modifiedPaths.has(f.path)).length;
+              const errCount = errorsByStage[stage.id] ?? 0;
+
+              if ((needle || onlyModified) && filtered.length === 0) return null;
+
+              const groups = new Map<string, ParameterFieldDef[]>();
+              for (const f of filtered) {
+                const list = groups.get(f.group) ?? [];
+                list.push(f);
+                groups.set(f.group, list);
+              }
+
+              return (
+                <section
+                  key={stage.id}
+                  className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)]"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-[var(--panel-pad)] py-2.5">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+                          {stage.label}
+                        </h2>
+                        <Badge mono>{stageFields.length} params</Badge>
+                        {modCount > 0 && (
+                          <Badge tone="accent" mono>
+                            {modCount} modif.
+                          </Badge>
+                        )}
+                        {errCount > 0 && (
+                          <Badge tone="fail" mono>
+                            <AlertCircle className="h-3 w-3" />
+                            {errCount} erreur{errCount > 1 ? "s" : ""}
+                          </Badge>
+                        )}
+                      </div>
+                      <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
+                        {stage.description}
+                      </p>
+                    </div>
+
+                    {advCount > 0 && !needle && !onlyModified && (
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11.5px] text-[var(--text-secondary)]">
+                          Avancé ({advCount})
+                        </span>
+                        <Switch
+                          checked={showAdv}
+                          onCheckedChange={() => toggleStageAdvanced(stage.id)}
+                          aria-label={`Afficher les paramètres avancés de ${stage.label}`}
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-4 p-[var(--panel-pad)]">
+                    {/* Dual-thumb AA Length slider inside stage 1 (boltzgen) */}
+                    {stage.id === "boltzgen" &&
+                      !onlyModified &&
+                      (!needle || "longueur min_length max_length aa".includes(needle)) && (
+                        <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)]/60 px-3 py-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[12px] font-medium text-[var(--text-primary)]">
+                                Longueur cible du squelette (min_length / max_length)
+                              </span>
+                              <InfoTooltip content="Plage de longueur en acides aminés (30–500 AA) vérifiée en temps réel face aux contigs.">
+                                <span className="cursor-help text-[10px] text-[var(--text-muted)]">?</span>
+                              </InfoTooltip>
+                            </div>
+                            <Badge tone={lengthErr ? "fail" : "accent"} mono>
+                              {minLength}–{maxLength} AA
+                            </Badge>
+                          </div>
+                          <Slider
+                            value={[minLength, maxLength]}
+                            min={30}
+                            max={500}
+                            step={1}
+                            minStepsBetweenThumbs={1}
+                            onValueChange={(vals) => {
+                              if (vals.length === 2) {
+                                form.setValue("design.min_length", vals[0], {
+                                  shouldDirty: true,
+                                  shouldValidate: true,
+                                });
+                                form.setValue("design.max_length", vals[1], {
+                                  shouldDirty: true,
+                                  shouldValidate: true,
+                                });
+                              }
+                            }}
+                            aria-label="Longueur cible en acides aminés"
+                            className="mt-1"
+                          />
+                          <div className="font-mono-num flex justify-between text-[10.5px] text-[var(--text-muted)]">
+                            <span>30 AA</span>
+                            <span>265 AA</span>
+                            <span>500 AA</span>
+                          </div>
+                          {lengthErr && (
+                            <div className="mt-1 flex items-center gap-1 text-[11px] text-[var(--status-fail)]">
+                              <AlertCircle className="h-3 w-3" />
+                              <span>{lengthErr}</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                    {Array.from(groups.entries()).map(([groupName, items]) => (
+                      <div key={groupName} className="space-y-2">
+                        <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--text-muted)]">
+                          {groupName}
+                        </div>
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                          {items.map((def) => (
+                            <FieldRow
+                              key={def.path}
+                              def={def}
+                              form={form}
+                              targets={targets}
+                              ligands={ligands}
+                              isModified={modifiedPaths.has(def.path)}
+                              onResetField={() => {
+                                const baseVal = get(DEFAULT_PIPELINE_CONFIG, def.path);
+                                form.setValue(def.path, baseVal as never, {
+                                  shouldDirty: true,
+                                  shouldValidate: true,
+                                });
+                              }}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              );
+            })}
+
+            {onlyModified && modifiedPaths.size === 0 && (
+              <div className="flex flex-col items-center justify-center gap-2 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] py-12 text-center">
+                <p className="text-[13px] font-medium text-[var(--text-primary)]">
+                  Aucun paramètre modifié par rapport à la configuration par défaut.
+                </p>
+                <Button size="sm" variant="secondary" onClick={() => setOnlyModified(false)}>
+                  Afficher tous les paramètres
+                </Button>
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
