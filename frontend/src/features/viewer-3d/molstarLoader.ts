@@ -38,6 +38,17 @@ export interface MolstarPlugin {
   state: {
     data: {
       cells: Map<string, unknown>;
+      tree?: {
+        children?: {
+          get: (ref: string) =>
+            | {
+                forEach?: (cb: (childRef: string) => void) => void;
+                toArray?: () => string[];
+              }
+            | Iterable<string>
+            | undefined;
+        };
+      };
       build: () => {
         delete: (ref: string) => unknown;
         commit: () => Promise<unknown>;

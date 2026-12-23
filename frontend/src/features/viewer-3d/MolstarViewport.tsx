@@ -134,6 +134,55 @@ async function applyThemeToComponents(
   }
 }
 
+function setSubtreeHidden(
+  plugin: MolstarPlugin,
+  rootRef: string | undefined,
+  allComps: MolstarComponentRef[],
+  hidden: boolean,
+): void {
+  const data = plugin.state.data;
+  const visited = new Set<string>();
+  const stack: string[] = [];
+  if (rootRef) stack.push(rootRef);
+
+  // Also seed all known component & representation refs as guaranteed fallback
+  for (const comp of allComps) {
+    const cRef = comp.cell?.transform?.ref;
+    if (cRef) stack.push(cRef);
+    for (const r of comp.representations ?? []) {
+      const rRef = r.cell?.transform?.ref;
+      if (rRef) stack.push(rRef);
+    }
+  }
+
+  while (stack.length > 0) {
+    const ref = stack.pop()!;
+    if (!ref || visited.has(ref)) continue;
+    visited.add(ref);
+    try {
+      data.updateCellState(ref, { isHidden: hidden });
+    } catch {
+      /* ignore stale cell ref */
+    }
+    const children = data.tree?.children?.get(ref);
+    if (children) {
+      if (typeof (children as { forEach?: unknown }).forEach === "function") {
+        (children as { forEach: (cb: (childRef: string) => void) => void }).forEach((childRef) => {
+          if (typeof childRef === "string" && !visited.has(childRef)) stack.push(childRef);
+        });
+      } else if (typeof (children as { toArray?: unknown }).toArray === "function") {
+        for (const childRef of (children as { toArray: () => string[] }).toArray()) {
+          if (typeof childRef === "string" && !visited.has(childRef)) stack.push(childRef);
+        }
+      } else if (Symbol.iterator in (children as object)) {
+        for (const childRef of children as Iterable<string>) {
+          if (typeof childRef === "string" && !visited.has(childRef)) stack.push(childRef);
+        }
+      }
+    }
+  }
+}
+
 function hexToCss(hex: number): string {
   return `#${hex.toString(16).padStart(6, "0")}`;
 }
@@ -166,7 +215,7 @@ export function MolstarViewport({
   const surfaceRefsRef = React.useRef<string[]>([]);
   const bondRefsRef = React.useRef<string[]>([]);
   const superposedMapRef = React.useRef<
-    Map<string, { cellRef?: string; comps: MolstarComponentRef[] }>
+    Map<string, { cellRef?: string; comps: MolstarComponentRef[]; allComps: MolstarComponentRef[] }>
   >(new Map());
   const mountedRef = React.useRef(true);
   const spinningRef = React.useRef(spinProp);
@@ -460,13 +509,10 @@ export function MolstarViewport({
             }
 
             const cellRef = added.cell?.transform?.ref;
-            superposedMapRef.current.set(s.id, { cellRef, comps });
-            if (cellRef && s.visible === false) {
-              try {
-                plugin.state.data.updateCellState(cellRef, { isHidden: true });
-              } catch {
-                /* ignore */
-              }
+            const allComps = added.components ?? [];
+            superposedMapRef.current.set(s.id, { cellRef, comps, allComps });
+            if (s.visible === false) {
+              setSubtreeHidden(plugin, cellRef, allComps, true);
             }
           }
 
@@ -553,12 +599,8 @@ export function MolstarViewport({
     const plugin = viewerRef.current.plugin;
     for (const s of structures) {
       const entry = superposedMapRef.current.get(s.id);
-      if (!entry?.cellRef) continue;
-      try {
-        plugin.state.data.updateCellState(entry.cellRef, { isHidden: s.visible === false });
-      } catch {
-        /* ignore */
-      }
+      if (!entry) continue;
+      setSubtreeHidden(plugin, entry.cellRef, entry.allComps, s.visible === false);
     }
   }, [isSuperposeMode, structures]);
 
