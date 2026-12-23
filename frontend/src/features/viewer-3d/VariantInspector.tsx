@@ -66,36 +66,36 @@ const SUPERPOSE_PAIRS: SuperposePairDef[] = [
     label: "Holo ↔ Apo",
     refKind: "predicted",
     refLabel: "Chai-1 Holo",
-    refColor: 0x2f8f9d,
-    refCss: "#2f8f9d",
+    refColor: 0x4f46e5,
+    refCss: "#4f46e5",
     mobKind: "apo",
     mobLabel: "Apo (aligné)",
-    mobColor: 0xd49a3a,
-    mobCss: "#d49a3a",
+    mobColor: 0xf59e0b,
+    mobCss: "#f59e0b",
   },
   {
     id: "md_holo_apo",
     label: "MD H↔A",
     refKind: "md_holo",
     refLabel: "MD Holo",
-    refColor: 0x2f8f9d,
-    refCss: "#2f8f9d",
+    refColor: 0x4f46e5,
+    refCss: "#4f46e5",
     mobKind: "md_apo",
     mobLabel: "MD Apo (aligné)",
-    mobColor: 0xd49a3a,
-    mobCss: "#d49a3a",
+    mobColor: 0xf59e0b,
+    mobCss: "#f59e0b",
   },
   {
     id: "chai_boltz2",
     label: "Chai ↔ B2",
     refKind: "predicted",
     refLabel: "Chai-1 Holo",
-    refColor: 0x2f8f9d,
-    refCss: "#2f8f9d",
+    refColor: 0x4f46e5,
+    refCss: "#4f46e5",
     mobKind: "boltz2",
     mobLabel: "Boltz-2 (aligné)",
-    mobColor: 0x8c7ae6,
-    mobCss: "#8c7ae6",
+    mobColor: 0x10b981,
+    mobCss: "#10b981",
   },
 ];
 
@@ -559,7 +559,7 @@ export function VariantInspector({
   return (
     <div className={cn("flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)]", className)}>
       {/* Inspector Header */}
-      <div className="shrink-0 space-y-2 border-b border-[var(--border)] px-3 py-2">
+      <div className="shrink-0 space-y-2.5 border-b border-[var(--border)] px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5">
             {rankIndex !== null && totalCount > 0 && (
@@ -640,30 +640,30 @@ export function VariantInspector({
         </div>
 
         {/* Instant 5-KPI Scientific Summary Strip */}
-        <div className="grid grid-cols-5 divide-x divide-[var(--border)] overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)]/75">
-          <div className="px-2 py-1">
-            <div className="text-[9.5px] text-[var(--text-muted)]">Score</div>
-            <div className="font-mono-num text-[12px] font-semibold text-[var(--text-primary)]">
+        <div className="grid grid-cols-5 gap-1.5">
+          <div className="rounded-[9px] bg-[var(--bg-subtle)] px-2.5 py-1.5">
+            <div className="text-[10px] font-medium text-[var(--text-muted)]">Score</div>
+            <div className="font-mono-num text-[13px] font-semibold text-[var(--accent)]">
               {fmtMetric(variant.composite_score, 1)}
             </div>
           </div>
-          <div className="px-2 py-1">
-            <div className="text-[9.5px] text-[var(--text-muted)]">pLDDT</div>
-            <div className="font-mono-num flex items-center gap-1 text-[12px] font-semibold text-[var(--text-primary)]">
+          <div className="rounded-[9px] bg-[var(--bg-subtle)] px-2.5 py-1.5">
+            <div className="text-[10px] font-medium text-[var(--text-muted)]">pLDDT</div>
+            <div className="font-mono-num flex items-center gap-1.5 text-[13px] font-semibold text-[var(--text-primary)]">
               {plddtVal !== null && (
                 <span
-                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  className="h-2 w-2 shrink-0 rounded-full"
                   style={{ backgroundColor: plddtColor(plddtVal) }}
                 />
               )}
               <span>{plddtVal !== null ? plddtVal.toFixed(1) : "—"}</span>
             </div>
           </div>
-          <div className="px-2 py-1">
-            <div className="text-[9.5px] text-[var(--text-muted)]">mRMSD</div>
+          <div className="rounded-[9px] bg-[var(--bg-subtle)] px-2.5 py-1.5">
+            <div className="text-[10px] font-medium text-[var(--text-muted)]">mRMSD</div>
             <div
               className={cn(
-                "font-mono-num text-[12px] font-semibold",
+                "font-mono-num text-[13px] font-semibold",
                 mrmsdVal === null
                   ? "text-[var(--text-muted)]"
                   : mrmsdVal <= 1.5
@@ -674,11 +674,11 @@ export function VariantInspector({
               {mrmsdVal !== null && mrmsdVal < 90 ? `${mrmsdVal.toFixed(2)}Å` : "—"}
             </div>
           </div>
-          <div className="px-2 py-1">
-            <div className="text-[9.5px] text-[var(--text-muted)]">Switch</div>
+          <div className="rounded-[9px] bg-[var(--bg-subtle)] px-2.5 py-1.5">
+            <div className="text-[10px] font-medium text-[var(--text-muted)]">Switch</div>
             <div
               className={cn(
-                "font-mono-num text-[12px] font-semibold",
+                "font-mono-num text-[13px] font-semibold",
                 switchVal === null
                   ? "text-[var(--text-muted)]"
                   : switchVal >= 20
@@ -689,13 +689,13 @@ export function VariantInspector({
               {switchVal !== null ? switchVal.toFixed(1) : "—"}
             </div>
           </div>
-          <div className="px-2 py-1">
-            <div className="text-[9.5px] text-[var(--text-muted)]">
+          <div className="rounded-[9px] bg-[var(--bg-subtle)] px-2.5 py-1.5">
+            <div className="text-[10px] font-medium text-[var(--text-muted)]">
               {mdLigVal !== null ? "MD Lig" : "P(bind)"}
             </div>
             <div
               className={cn(
-                "font-mono-num text-[12px] font-semibold",
+                "font-mono-num text-[13px] font-semibold",
                 mdLigVal !== null
                   ? mdLigVal <= 3.5
                     ? "text-[var(--status-pass)]"
@@ -725,7 +725,7 @@ export function VariantInspector({
         )}
 
         {/* 4 sub-tabs with Framer Motion layoutId */}
-        <div className="-mx-1 flex items-center gap-1 overflow-x-auto border-t border-[var(--border)] px-1 pt-1.5">
+        <div className="flex items-center gap-0.5 overflow-x-auto rounded-[10px] bg-[var(--bg-subtle)] p-1">
           {INSPECTOR_TABS.map((t) => {
             const Icon = t.icon;
             const active = tab === t.id;
@@ -735,17 +735,17 @@ export function VariantInspector({
                 type="button"
                 onClick={() => setTab(t.id)}
                 className={cn(
-                  "relative inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 py-1 text-[12px] font-medium transition-colors",
+                  "relative inline-flex flex-1 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[7px] px-2.5 py-1 text-[12px] font-medium transition-colors",
                   active
-                    ? "text-[var(--text-primary)]"
-                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+                    ? "text-[var(--accent)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
                 )}
               >
                 {active && (
                   <motion.span
                     layoutId="inspector-subtab-indicator"
                     transition={{ type: "spring", stiffness: 420, damping: 34, mass: 0.9 }}
-                    className="absolute inset-0 rounded-[var(--radius-sm)] border border-[var(--accent)]/30 bg-[var(--accent-soft)]"
+                    className="absolute inset-0 rounded-[7px] bg-[var(--bg-surface)] shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
                   />
                 )}
                 <Icon className={cn("relative z-10 h-3.5 w-3.5", active && "text-[var(--accent)]")} />
@@ -1171,27 +1171,27 @@ export function VariantInspector({
                   </span>
                   <div className="font-mono-num flex items-center gap-3 text-[11px] text-[var(--text-secondary)]">
                     <span className="inline-flex items-center gap-1">
-                      <span className="h-2 w-2 rounded-[2px] bg-[#2f8f9d]" />H {helixPct.toFixed(1)}%
+                      <span className="h-2 w-2 rounded-[2px] bg-[#6366f1]" />H {helixPct.toFixed(1)}%
                     </span>
                     <span className="inline-flex items-center gap-1">
-                      <span className="h-2 w-2 rounded-[2px] bg-[#d49a3a]" />E {betaPct.toFixed(1)}%
+                      <span className="h-2 w-2 rounded-[2px] bg-[#f59e0b]" />E {betaPct.toFixed(1)}%
                     </span>
                     <span className="inline-flex items-center gap-1">
-                      <span className="h-2 w-2 rounded-[2px] bg-[#7b8799]" />C {coilPct.toFixed(1)}%
+                      <span className="h-2 w-2 rounded-[2px] bg-[#8b9bb4]" />C {coilPct.toFixed(1)}%
                     </span>
                   </div>
                 </div>
                 <div className="flex h-2 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
                   <div
-                    className="h-full bg-[#2f8f9d]"
+                    className="h-full bg-[#6366f1]"
                     style={{ width: `${(helixPct / ssTotal) * 100}%` }}
                   />
                   <div
-                    className="h-full bg-[#d49a3a]"
+                    className="h-full bg-[#f59e0b]"
                     style={{ width: `${(betaPct / ssTotal) * 100}%` }}
                   />
                   <div
-                    className="h-full bg-[#7b8799]"
+                    className="h-full bg-[#8b9bb4]"
                     style={{ width: `${(coilPct / ssTotal) * 100}%` }}
                   />
                 </div>

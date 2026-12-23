@@ -524,17 +524,17 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
         }
       />
 
-      {/* Quick 1-Click Biosensor Templates Ribbon */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-rail)] px-4 py-1.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] font-medium text-[var(--text-muted)]">Templates rapides</span>
+      {/* Quick 1-Click Biosensor Templates Floating Bento Ribbon */}
+      <div className="bento-card mx-6 mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11.5px] font-medium text-[var(--text-muted)]">Templates rapides</span>
           {BIOSENSOR_TEMPLATES.map((tpl) => (
             <button
               key={tpl.id}
               type="button"
               onClick={() => applyTemplate(tpl)}
               title={tpl.subtitle}
-              className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)]/60 hover:bg-[var(--accent-soft)]/50 hover:text-[var(--text-primary)]"
+              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[11.5px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--accent-soft)]/50 hover:text-[var(--accent)]"
             >
               <Sparkles className="h-3 w-3 text-[var(--accent)]" />
               <span>{tpl.name}</span>
@@ -542,17 +542,17 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
           ))}
         </div>
 
-        <span className="font-mono-num hidden text-[11px] text-[var(--text-muted)] xl:inline">
+        <Badge mono tone="neutral" className="hidden xl:inline-flex">
           {targets.length} cibles · {ligands.length} ligands
-        </span>
+        </Badge>
       </div>
 
-      {/* Main Resizable Split Workspace */}
-      <div className="min-h-0 flex-1 overflow-hidden">
-        <PanelGroup ref={hGroupRef} direction="horizontal" autoSaveId="optobind-builder-h-v2">
+      {/* Main Resizable Split Workspace (Floating Bento Cards) */}
+      <div className="min-h-0 flex-1 overflow-hidden px-6 pb-5">
+        <PanelGroup ref={hGroupRef} direction="horizontal" autoSaveId="optobind-builder-h-v3">
           {/* Left Form Pane */}
           <Panel defaultSize={38} minSize={24}>
-            <aside className="flex h-full min-h-0 flex-col overflow-y-auto border-r border-[var(--border)] bg-[var(--bg-surface)]">
+            <aside className="bento-card flex h-full min-h-0 flex-col overflow-y-auto">
               <div className="divide-y divide-[var(--border)]">
                 {/* Feedback banner */}
                 {(errorMsg || successMsg) && (
@@ -969,11 +969,11 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
 
           {/* Right Pane: Vertical Resizable 3D Viewport + 3-Tab Geometry Inspector */}
           <Panel defaultSize={62} minSize={35}>
-            <PanelGroup direction="vertical" autoSaveId="optobind-builder-v-v2">
+            <PanelGroup direction="vertical" autoSaveId="optobind-builder-v-v3">
               <Panel defaultSize={64} minSize={30}>
-                <div className="flex h-full min-h-0 flex-col bg-[var(--bg-canvas)]">
+                <div className="bento-card flex h-full min-h-0 flex-col overflow-hidden">
                   {/* Live Target Structural Telemetry Bar */}
-                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11px]">
+                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-2 text-[11.5px]">
                     <div className="font-mono-num flex flex-wrap items-center gap-2">
                       <span className="max-w-[200px] truncate font-semibold text-[var(--text-primary)]" title={previewFilename}>
                         {previewFilename}
@@ -1062,9 +1062,9 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
 
               {/* 3-Tab Geometry & Coordination Inspector */}
               <Panel defaultSize={36} minSize={20}>
-                <div className="flex h-full min-h-0 flex-col border-t border-[var(--border)] bg-[var(--bg-surface)]">
-                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-1.5">
-                    <div className="flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-0.5">
+                <div className="bento-card flex h-full min-h-0 flex-col overflow-hidden">
+                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-2">
+                    <div className="flex items-center gap-0.5 rounded-[10px] bg-[var(--bg-subtle)] p-1">
                       {(
                         [
                           {

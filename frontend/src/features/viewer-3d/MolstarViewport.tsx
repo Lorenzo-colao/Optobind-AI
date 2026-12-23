@@ -202,8 +202,8 @@ export function MolstarViewport({
   filename,
 }: MolstarViewportProps) {
   const theme = useStudioStore((s) => s.theme);
-  const bgHex = theme === "light" ? 0xf8f9fb : 0x0b0d10;
-  const bgCss = theme === "light" ? "#f8f9fb" : "#0b0d10";
+  const bgHex = theme === "light" ? 0xf8fafc : 0x111622;
+  const bgCss = theme === "light" ? "#f8fafc" : "#111622";
 
   const isSuperposeMode = Array.isArray(structures) && structures.length > 0;
 
@@ -744,7 +744,7 @@ export function MolstarViewport({
       ref={containerRef}
       style={{ backgroundColor: bgCss }}
       className={cn(
-        "relative w-full h-full min-h-[280px] overflow-hidden rounded-[var(--radius-md)] border border-[var(--border)] select-none",
+        "relative w-full h-full min-h-[280px] overflow-hidden rounded-[12px] border border-[var(--border)] select-none",
         className,
       )}
     >
@@ -802,7 +802,7 @@ export function MolstarViewport({
       {hasData && !contextLost && !error && (
         <div className="absolute top-2.5 left-2.5 z-20 flex flex-wrap items-center gap-1.5">
           {/* Focus group */}
-          <div className="inline-flex items-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)]/95 p-0.5">
+          <div className="inline-flex items-center rounded-[10px] border border-[var(--border)] bg-[var(--bg-surface)]/92 p-0.5 shadow-sm backdrop-blur-sm">
             <button
               type="button"
               onClick={handleFocusAll}
@@ -851,7 +851,7 @@ export function MolstarViewport({
           </div>
 
           {/* Representation toggles */}
-          <div className="inline-flex items-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)]/95 p-0.5">
+          <div className="inline-flex items-center rounded-[10px] border border-[var(--border)] bg-[var(--bg-surface)]/92 p-0.5 shadow-sm backdrop-blur-sm">
             {!isSuperposeMode && (
               <button
                 type="button"
@@ -911,7 +911,7 @@ export function MolstarViewport({
 
       {/* AlphaFold pLDDT compact legend */}
       {hasData && !isSuperposeMode && colorMode === "plddt" && !contextLost && !error && (
-        <div className="absolute bottom-2.5 left-2.5 z-20 inline-flex items-center gap-2.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)]/95 px-2.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] font-mono-num">
+        <div className="absolute bottom-2.5 left-2.5 z-20 inline-flex items-center gap-2.5 rounded-[10px] border border-[var(--border)] bg-[var(--bg-surface)]/92 px-3 py-1.5 text-[10.5px] font-medium text-[var(--text-secondary)] font-mono-num shadow-sm backdrop-blur-sm">
           <span className="text-[var(--text-muted)] font-sans">pLDDT</span>
           <span className="inline-flex items-center gap-1">
             <span className="h-2 w-2 rounded-full bg-[#0053d6]" />
@@ -934,7 +934,7 @@ export function MolstarViewport({
 
       {/* Superposition color legend */}
       {hasData && isSuperposeMode && structures && !contextLost && !error && (
-        <div className="absolute bottom-2.5 left-2.5 z-20 flex flex-wrap items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)]/95 px-2.5 py-1 text-[11px] text-[var(--text-secondary)]">
+        <div className="absolute bottom-2.5 left-2.5 z-20 flex flex-wrap items-center gap-2.5 rounded-[10px] border border-[var(--border)] bg-[var(--bg-surface)]/92 px-3 py-1.5 text-[11px] text-[var(--text-secondary)] shadow-sm backdrop-blur-sm">
           {structures.map((s, i) => {
             const hex = s.color ?? SUPERPOSE_PALETTE[i % SUPERPOSE_PALETTE.length];
             const visible = s.visible !== false;

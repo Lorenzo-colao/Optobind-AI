@@ -1004,7 +1004,7 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
               value={currentRunId ?? ""}
               onChange={(e) => setCurrentRunId(e.target.value || null)}
               aria-label="Run pour comparaison"
-              className="font-mono-num h-[var(--control-height)] max-w-[230px] truncate whitespace-nowrap rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+              className="font-mono-num h-[var(--control-height)] max-w-[240px] truncate whitespace-nowrap rounded-[10px] border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-[12px] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.04)] outline-none focus:border-[var(--accent)]"
             >
               {runs.length === 0 && <option value="">Aucun run</option>}
               {runs.map((r) => (
@@ -1192,10 +1192,10 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
         }
       />
 
-      {/* Selected Candidate Chips + 3D State Switcher */}
+      {/* Selected Candidate Chips + 3D State Switcher (Floating Bento Bar) */}
       {candidates.length > 0 && (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2">
-          <div className="flex flex-wrap items-center gap-1.5">
+        <div className="bento-card mx-6 mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2.5 px-4 py-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             {candidates.map((c, idx) => {
               const tint = COMPARE_TINTS[idx % COMPARE_TINTS.length].css;
               const visible = !hiddenMap[c.variant_name];
@@ -1204,7 +1204,7 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
                 <div
                   key={c.variant_name}
                   className={cn(
-                    "flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] py-0.5 pr-1.5 pl-2 text-[11px] transition-opacity",
+                    "flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] py-1 pr-2 pl-2.5 text-[11.5px] transition-opacity",
                     !visible && "opacity-50",
                   )}
                 >
@@ -1275,9 +1275,9 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
           </div>
 
           {/* Conformation State Switcher for 3D Superposition */}
-          <div className="flex items-center gap-1.5">
-            <span className="hidden text-[10.5px] text-[var(--text-muted)] xl:inline">État 3D</span>
-            <div className="flex items-center gap-0.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-0.5">
+          <div className="flex items-center gap-2">
+            <span className="hidden text-[11px] font-medium text-[var(--text-muted)] xl:inline">État 3D</span>
+            <div className="flex items-center gap-0.5 rounded-[10px] bg-[var(--bg-subtle)] p-1">
               {STATE_OPTIONS.map((opt) => {
                 const active = stateKind === opt.kind;
                 return (
@@ -1287,9 +1287,9 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
                     title={opt.title}
                     onClick={() => setStateKind(opt.kind)}
                     className={cn(
-                      "h-5 cursor-pointer rounded-[3px] px-2 text-[10.5px] font-medium transition-colors",
+                      "h-6 cursor-pointer rounded-[7px] px-2.5 text-[11px] font-medium transition-all",
                       active
-                        ? "border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--accent)]"
+                        ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
                         : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
                     )}
                   >
@@ -1303,22 +1303,22 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
       )}
 
       {/* Body */}
-      <div className="min-h-0 flex-1 overflow-hidden">
+      <div className="min-h-0 flex-1 overflow-hidden px-6 pb-5">
         {detailQuery.isLoading ? (
-          <div className="grid h-full grid-cols-1 gap-4 p-4 lg:grid-cols-2">
-            <Skeleton className="h-full w-full" />
-            <Skeleton className="h-full w-full" />
+          <div className="grid h-full grid-cols-1 gap-4 lg:grid-cols-2">
+            <Skeleton className="h-full w-full rounded-[14px]" />
+            <Skeleton className="h-full w-full rounded-[14px]" />
           </div>
         ) : candidates.length < 2 ? (
-          <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
-            <div className="flex h-11 w-11 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--bg-surface)] text-[var(--accent)]">
-              <GitCompareArrows className="h-5 w-5" />
+          <div className="bento-card flex h-full flex-col items-center justify-center gap-4 p-8 text-center">
+            <div className="flex h-12 w-12 items-center justify-center rounded-[14px] bg-[var(--accent-soft)] text-[var(--accent)]">
+              <GitCompareArrows className="h-6 w-6" />
             </div>
             <div>
-              <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
+              <h2 className="text-[16px] font-semibold text-[var(--text-primary)]">
                 Sélectionnez au moins 2 candidats à comparer
               </h2>
-              <p className="mt-1 max-w-md text-[12px] text-[var(--text-muted)]">
+              <p className="mt-1.5 max-w-md text-[12.5px] leading-relaxed text-[var(--text-muted)]">
                 Superposez 2 à 4 designs par alignement Kabsch Cα (Holo, Apo, Boltz-2 ou MD 310 K),
                 visualisez leur empreinte Radar multi-objectifs et inspectez leurs mutations exactes.
               </p>
@@ -1350,12 +1350,12 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
             </div>
           </div>
         ) : (
-          <PanelGroup direction="horizontal" autoSaveId="optobind-compare-h-v2">
+          <PanelGroup direction="horizontal" autoSaveId="optobind-compare-h-v3">
             {/* Left: Single-Instance Mol* Kabsch-Aligned Superposition */}
             <Panel defaultSize={46} minSize={28}>
-              <div className="relative flex h-full min-h-0 flex-col bg-[var(--bg-canvas)] p-2">
+              <div className="bento-card relative flex h-full min-h-0 flex-col overflow-hidden p-2.5">
                 {missingStateCount > 0 && !loadingStructures && (
-                  <div className="mb-1.5 shrink-0 rounded-[var(--radius-sm)] border border-[var(--status-warn)]/35 bg-[var(--status-warn-soft)] px-2.5 py-1 text-[11px] text-[var(--status-warn)]">
+                  <div className="mb-2 shrink-0 rounded-[9px] border border-[var(--status-warn)]/35 bg-[var(--status-warn-soft)] px-3 py-1.5 text-[11.5px] text-[var(--status-warn)]">
                     {missingStateCount} candidat(s) ne possèdent pas de fichier «{" "}
                     {STATE_OPTIONS.find((o) => o.kind === stateKind)?.title ?? stateKind} » dans ce run.
                   </div>
@@ -1368,9 +1368,9 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
 
             {/* Right: Matrix, Multi-Objective Radar & Mutation Alignment */}
             <Panel defaultSize={54} minSize={32}>
-              <div className="flex h-full min-h-0 flex-col border-l border-[var(--border)] bg-[var(--bg-surface)]">
-                <div className="flex shrink-0 items-center justify-between border-b border-[var(--border)] px-3 py-1.5">
-                  <div className="flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-0.5">
+              <div className="bento-card flex h-full min-h-0 flex-col overflow-hidden">
+                <div className="flex shrink-0 items-center justify-between border-b border-[var(--border)] px-4 py-2.5">
+                  <div className="flex items-center gap-0.5 rounded-[10px] bg-[var(--bg-subtle)] p-1">
                     {(
                       [
                         { id: "matrix", label: "Matrice", icon: Table2 },
@@ -1386,22 +1386,22 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
                           type="button"
                           onClick={() => setRightTab(t.id)}
                           className={cn(
-                            "relative inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[4px] px-2.5 text-[11px] font-medium transition-colors",
+                            "relative inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[7px] px-3 text-[12px] font-medium transition-colors",
                             active
-                              ? "text-[var(--text-primary)]"
-                              : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]",
+                              ? "text-[var(--accent)]"
+                              : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
                           )}
                         >
                           {active && (
                             <motion.span
                               layoutId="compare-right-tab"
                               transition={{ type: "spring", stiffness: 420, damping: 34, mass: 0.9 }}
-                              className="absolute inset-0 rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-surface)]"
+                              className="absolute inset-0 rounded-[7px] bg-[var(--bg-surface)] shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
                             />
                           )}
                           <Icon
                             className={cn(
-                              "relative z-10 h-3 w-3",
+                              "relative z-10 h-3.5 w-3.5",
                               active && "text-[var(--accent)]",
                             )}
                           />
@@ -1410,9 +1410,7 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
                       );
                     })}
                   </div>
-                  <span className="font-mono-num shrink-0 whitespace-nowrap pr-1 text-[11px] text-[var(--text-muted)]">
-                    Kabsch Cα
-                  </span>
+                  <Badge mono tone="neutral">Kabsch Cα</Badge>
                 </div>
 
                 {rightTab === "matrix" ? (

@@ -367,8 +367,8 @@ export function fmtMetric(v: unknown, digits = 2, suffix = ""): string {
 }
 
 export const SUPERPOSE_PALETTE: number[] = [
-  0x2f8f9d, // Teal accent
-  0xd49a3a, // Amber
-  0x5b8def, // Slate blue
-  0xdc5b57, // Coral red
+  0x4f46e5, // Indigo accent
+  0xf59e0b, // Warm amber
+  0x10b981, // Emerald
+  0xec4899, // Rose pink
 ];

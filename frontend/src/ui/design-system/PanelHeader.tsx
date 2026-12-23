@@ -15,19 +15,19 @@ export function PanelHeader({
   return (
     <header
       className={cn(
-        "flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--bg-surface)] px-4 py-2.5",
+        "flex shrink-0 flex-wrap items-center justify-between gap-3 bg-transparent px-6 pt-5 pb-3",
         className,
       )}
     >
       <div className="min-w-0">
-        <h1 className="truncate text-[16px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+        <h1 className="truncate text-[20px] font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
           {title}
         </h1>
         {subtitle && (
-          <p className="truncate text-[12px] text-[var(--text-muted)]">{subtitle}</p>
+          <p className="mt-0.5 truncate text-[12.5px] text-[var(--text-muted)]">{subtitle}</p>
         )}
       </div>
-      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+      {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
     </header>
   );
 }

@@ -2,16 +2,20 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { motion } from "framer-motion";
 import {
+  Activity,
   ArrowDown,
   ArrowRight,
   ArrowUp,
   ArrowUpDown,
+  Award,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Copy,
   Cpu,
+  FlaskConical,
   GitCompareArrows,
+  Layers,
   Loader2,
   Play,
   RefreshCw,
@@ -66,7 +70,99 @@ function isDryRun(run: RunSummary): boolean {
   return run.origin.toLowerCase().includes("dry");
 }
 
-function TelemetryBar({
+/** Crisp inline SVG micro-sparkline for Bento KPI cards */
+function Sparkline({
+  values,
+  color,
+}: {
+  values: number[];
+  color: string;
+}) {
+  if (values.length < 2) return null;
+  const w = 72;
+  const h = 28;
+  const pad = 2.5;
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const range = max - min || 1;
+  const pts = values.map((v, i) => {
+    const x = pad + (i / (values.length - 1)) * (w - pad * 2);
+    const y = h - pad - ((v - min) / range) * (h - pad * 2);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const areaPts = `${pad},${h - pad} ${pts.join(" ")} ${(w - pad).toFixed(1)},${h - pad}`;
+  return (
+    <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="shrink-0 overflow-visible" aria-hidden="true">
+      <polygon points={areaPts} fill={color} fillOpacity={0.12} />
+      <polyline
+        points={pts.join(" ")}
+        fill="none"
+        stroke={color}
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function KpiBentoCard({
+  label,
+  value,
+  subtext,
+  badgeText,
+  badgeTone = "neutral",
+  icon: Icon,
+  iconBg,
+  iconColor,
+  sparkValues,
+  sparkColor,
+  valueClassName,
+  loading,
+}: {
+  label: string;
+  value: React.ReactNode;
+  subtext: string;
+  badgeText?: string;
+  badgeTone?: "neutral" | "pass" | "warn" | "fail" | "accent";
+  icon: React.ComponentType<{ className?: string }>;
+  iconBg: string;
+  iconColor: string;
+  sparkValues?: number[];
+  sparkColor?: string;
+  valueClassName?: string;
+  loading?: boolean;
+}) {
+  return (
+    <div className="bento-card flex flex-col justify-between gap-3 p-5">
+      <div className="flex items-start justify-between gap-3">
+        <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">{label}</span>
+        <div
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px]"
+          style={{ backgroundColor: iconBg, color: iconColor }}
+        >
+          <Icon className="h-[18px] w-[18px]" />
+        </div>
+      </div>
+
+      <div className="flex items-end justify-between gap-2">
+        <div className={cn("font-mono-num text-[28px] font-semibold leading-none tracking-[-0.03em] text-[var(--text-primary)]", valueClassName)}>
+          {loading ? <Skeleton className="h-7 w-20" /> : value}
+        </div>
+        {!loading && sparkValues && sparkValues.length >= 2 && sparkColor && (
+          <Sparkline values={sparkValues} color={sparkColor} />
+        )}
+      </div>
+
+      <div className="flex items-center justify-between gap-2 pt-0.5">
+        <span className="truncate text-[11.5px] text-[var(--text-muted)]">{subtext}</span>
+        {badgeText && <Badge tone={badgeTone}>{badgeText}</Badge>}
+      </div>
+    </div>
+  );
+}
+
+function RuntimeWidget({
   colab,
   loading,
   onConnect,
@@ -80,7 +176,7 @@ function TelemetryBar({
   refreshing: boolean;
 }) {
   const connected = Boolean(colab?.connected);
-  const [expanded, setExpanded] = useState(connected);
+  const [expanded, setExpanded] = useState(false);
 
   const vramTotal = colab?.vram_total_mb ?? 0;
   const vramFree = colab?.vram_free_mb ?? 0;
@@ -89,86 +185,50 @@ function TelemetryBar({
   const weightsEntries = Object.entries(colab?.weights ?? {});
 
   return (
-    <section className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)]">
-      <div className="flex flex-wrap items-center justify-between gap-3 px-[var(--panel-pad)] py-2.5">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <Cpu className="h-4 w-4 text-[var(--text-secondary)]" />
-          <span className="text-[13px] font-semibold text-[var(--text-primary)]">
-            Runtime GPU
-          </span>
-          {loading ? (
-            <Skeleton className="h-5 w-24" />
-          ) : connected ? (
-            <>
-              <Badge tone="pass">
-                <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-pass)]" />
-                {colab?.gpu_name || "GPU connecté"}
-              </Badge>
-              {vramTotal > 0 && (
-                <span className="font-mono-num text-[11.5px] text-[var(--text-secondary)]">
-                  VRAM {(vramUsed / 1024).toFixed(1)} / {(vramTotal / 1024).toFixed(1)} Go ({Math.round(vramPct)}%)
-                </span>
-              )}
-              {colab?.latency_ms !== undefined && (
-                <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
-                  · {colab.latency_ms} ms
-                </span>
-              )}
-            </>
-          ) : (
-            <>
-              <Badge tone="neutral">
-                <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-muted)]" />
-                Colab hors ligne
-              </Badge>
-              <span className="hidden text-[11.5px] text-[var(--text-muted)] md:inline">
-                Exécution locale WSL2 &amp; Dry-Run disponible
-              </span>
-            </>
-          )}
+    <section className="bento-card flex flex-col gap-3 p-5">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <div
+            className="flex h-8 w-8 items-center justify-center rounded-[10px]"
+            style={{
+              backgroundColor: connected ? "var(--status-pass-soft)" : "var(--bg-subtle)",
+              color: connected ? "var(--status-pass)" : "var(--text-muted)",
+            }}
+          >
+            <Cpu className="h-4 w-4" />
+          </div>
+          <div>
+            <h3 className="text-[13.5px] font-semibold text-[var(--text-primary)]">Runtime GPU</h3>
+            <p className="text-[11px] text-[var(--text-muted)]">
+              {connected ? colab?.gpu_name || "Worker Colab actif" : "Colab hors ligne · WSL2 prêt"}
+            </p>
+          </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          {connected && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 px-2 text-[11px]"
-              onClick={() => setExpanded((v) => !v)}
-            >
-              {expanded ? "Masquer détails" : "Poids & détails"}
-              {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-            </Button>
-          )}
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-7"
-            onClick={onRefresh}
-            disabled={refreshing}
-            title="Actualiser la télémétrie"
-          >
-            <RefreshCw className={cn("h-3.5 w-3.5", refreshing && "animate-spin")} />
-            Actualiser
-          </Button>
-          <Button variant={connected ? "secondary" : "primary"} size="sm" className="h-7" onClick={onConnect}>
-            <Server className="h-3.5 w-3.5" />
-            {connected ? "Gérer Colab" : "Connecter Colab"}
-          </Button>
-        </div>
+        <button
+          type="button"
+          onClick={onRefresh}
+          disabled={refreshing}
+          title="Actualiser la télémétrie"
+          className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[8px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        >
+          <RefreshCw className={cn("h-3.5 w-3.5", refreshing && "animate-spin")} />
+        </button>
       </div>
 
-      {connected && expanded && (
-        <div className="divide-y divide-[var(--border)] border-t border-[var(--border)]">
-          <div className="grid grid-cols-1 divide-y divide-[var(--border)] md:grid-cols-3 md:divide-x md:divide-y-0">
-            <div className="px-[var(--panel-pad)] py-2.5">
-              <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                <span>Mémoire VRAM</span>
-                <span className="font-mono-num text-[var(--text-secondary)]">
-                  {(vramFree / 1024).toFixed(1)} Go libres
+      {loading ? (
+        <Skeleton className="h-9 w-full" />
+      ) : connected ? (
+        <div className="space-y-2.5">
+          {vramTotal > 0 && (
+            <div>
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-[var(--text-muted)]">VRAM utilisée</span>
+                <span className="font-mono-num font-medium text-[var(--text-primary)]">
+                  {(vramUsed / 1024).toFixed(1)} / {(vramTotal / 1024).toFixed(1)} Go ({Math.round(vramPct)}%)
                 </span>
               </div>
-              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-hover)]">
+              <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
                 <motion.div
                   initial={{ scaleX: 0 }}
                   animate={{ scaleX: vramTotal > 0 ? vramPct / 100 : 0 }}
@@ -185,50 +245,59 @@ function TelemetryBar({
                 />
               </div>
             </div>
-            <div className="px-[var(--panel-pad)] py-2.5">
-              <div className="text-[11px] text-[var(--text-muted)]">Tunnel &amp; Driver</div>
-              <div className="font-mono-num mt-0.5 truncate text-[12px] text-[var(--text-primary)]">
-                {colab?.url || "—"} {colab?.driver ? `· Driver ${colab.driver}` : ""}
-              </div>
-            </div>
-            <div className="px-[var(--panel-pad)] py-2.5">
-              <div className="text-[11px] text-[var(--text-muted)]">Commit Worker</div>
-              <div className="font-mono-num mt-0.5 text-[12px] text-[var(--text-primary)]">
-                {colab?.git_commit || "N/A"}
-                {colab?.active_job_id ? ` · Job ${colab.active_job_id}` : " · Prêt"}
-              </div>
-            </div>
-          </div>
+          )}
 
           {weightsEntries.length > 0 && (
-            <div className="px-[var(--panel-pad)] py-2.5">
-              <div className="mb-1.5 flex items-center justify-between text-[11px]">
-                <span className="font-medium text-[var(--text-muted)]">Poids modèles détectés</span>
-                <span className="font-mono-num text-[var(--text-secondary)]">
-                  {weightsEntries.filter(([, ok]) => ok).length} / {weightsEntries.length} prêts
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-5">
-                {weightsEntries.map(([key, ready]) => (
-                  <div
-                    key={key}
-                    className="flex items-center justify-between rounded-[var(--radius-sm)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11.5px]"
-                  >
-                    <span className="truncate text-[var(--text-secondary)]">
-                      {WEIGHT_LABELS[key.toLowerCase()] ?? key}
-                    </span>
-                    {ready ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--status-pass)]" />
-                    ) : (
-                      <XCircle className="h-3.5 w-3.5 shrink-0 text-[var(--status-fail)]" />
-                    )}
-                  </div>
-                ))}
-              </div>
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              className="flex w-full cursor-pointer items-center justify-between rounded-[8px] bg-[var(--bg-subtle)] px-3 py-1.5 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+            >
+              <span>
+                Poids modèles :{" "}
+                <strong className="font-mono-num text-[var(--text-primary)]">
+                  {weightsEntries.filter(([, ok]) => ok).length}/{weightsEntries.length}
+                </strong>
+              </span>
+              {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+            </button>
+          )}
+
+          {expanded && weightsEntries.length > 0 && (
+            <div className="grid grid-cols-2 gap-1.5">
+              {weightsEntries.map(([key, ready]) => (
+                <div
+                  key={key}
+                  className="flex items-center justify-between rounded-[7px] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11px]"
+                >
+                  <span className="truncate text-[var(--text-secondary)]">
+                    {WEIGHT_LABELS[key.toLowerCase()] ?? key}
+                  </span>
+                  {ready ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--status-pass)]" />
+                  ) : (
+                    <XCircle className="h-3.5 w-3.5 shrink-0 text-[var(--status-fail)]" />
+                  )}
+                </div>
+              ))}
             </div>
           )}
         </div>
+      ) : (
+        <p className="text-[12px] leading-relaxed text-[var(--text-muted)]">
+          Connectez votre tunnel Colab A100/L4 pour diffuser de nouvelles campagnes ou utilisez le mode local.
+        </p>
       )}
+
+      <Button
+        variant={connected ? "secondary" : "primary"}
+        size="sm"
+        className="w-full"
+        onClick={onConnect}
+      >
+        <Server className="h-3.5 w-3.5" />
+        {connected ? "Gérer la connexion Colab" : "Connecter Colab GPU"}
+      </Button>
     </section>
   );
 }
@@ -271,29 +340,32 @@ function GuidedOnboarding({
   ];
 
   return (
-    <section className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)]">
-      <div className="border-b border-[var(--border)] px-[var(--panel-pad)] py-3">
-        <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+    <section className="bento-card overflow-hidden p-6">
+      <div className="mb-5">
+        <h2 className="text-[16px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
           Démarrage rapide en 3 étapes
         </h2>
-        <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
+        <p className="mt-1 text-[12.5px] text-[var(--text-muted)]">
           Aucune campagne détectée dans l&apos;espace de travail. Suivez le parcours guidé ou chargez le dataset de démonstration.
         </p>
       </div>
-      <div className="grid grid-cols-1 divide-y divide-[var(--border)] md:grid-cols-3 md:divide-x md:divide-y-0">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         {steps.map((s) => {
           const Icon = s.icon;
           return (
-            <div key={s.num} className="flex flex-col justify-between gap-4 p-[var(--panel-pad)]">
+            <div
+              key={s.num}
+              className="flex flex-col justify-between gap-4 rounded-[12px] bg-[var(--bg-subtle)] p-4"
+            >
               <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono-num inline-flex h-5 w-5 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[11px] font-semibold text-[var(--text-secondary)]">
+                <div className="flex items-center gap-2.5">
+                  <span className="font-mono-num inline-flex h-6 w-6 items-center justify-center rounded-[8px] bg-[var(--accent-soft)] text-[11.5px] font-semibold text-[var(--accent)]">
                     {s.num}
                   </span>
-                  <Icon className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                  <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">{s.title}</h3>
+                  <Icon className="h-4 w-4 text-[var(--text-secondary)]" />
+                  <h3 className="text-[13.5px] font-semibold text-[var(--text-primary)]">{s.title}</h3>
                 </div>
-                <p className="mt-2 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+                <p className="mt-2.5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
                   {s.desc}
                 </p>
               </div>
@@ -345,8 +417,15 @@ export function OverviewView() {
 
   const stats = useMemo(() => {
     const realRuns = runs.filter((r) => !isDryRun(r));
+    const chronological = [...realRuns]
+      .filter((r) => r.n_validated > 0)
+      .sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0))
+      .slice(-14);
+
     const totalValidated = realRuns.reduce((acc, r) => acc + (r.n_validated || 0), 0);
     const totalPassed = realRuns.reduce((acc, r) => acc + (r.n_passed || 0), 0);
+    const passRate = totalValidated > 0 ? (totalPassed / totalValidated) * 100 : 0;
+
     let recordRun: RunSummary | null = null;
     for (const r of realRuns) {
       if (!recordRun || (r.best_score || 0) > (recordRun.best_score || 0)) {
@@ -354,13 +433,19 @@ export function OverviewView() {
       }
     }
     const bestPlddt = realRuns.reduce((m, r) => Math.max(m, r.best_plddt || 0), 0);
+
     return {
       realCount: realRuns.length,
       dryCount: runs.length - realRuns.length,
       totalValidated,
       totalPassed,
+      passRate,
       bestPlddt,
       recordRun,
+      sparkScores: chronological.map((r) => r.best_score || 0),
+      sparkValidated: chronological.map((r) => r.n_validated || 0),
+      sparkPlddt: chronological.map((r) => r.best_plddt || 0),
+      sparkPassed: chronological.map((r) => r.n_passed || 0),
     };
   }, [runs]);
 
@@ -446,7 +531,7 @@ export function OverviewView() {
   };
 
   const renderSortIcon = (col: SortCol) => {
-    if (sortCol !== col) return <ArrowUpDown className="h-2.5 w-2.5 opacity-40" />;
+    if (sortCol !== col) return <ArrowUpDown className="h-3 w-3 opacity-35" />;
     return sortDesc ? (
       <ArrowDown className="h-3 w-3 text-[var(--accent)]" />
     ) : (
@@ -458,14 +543,14 @@ export function OverviewView() {
     <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)]">
       <PanelHeader
         title="Vue d'ensemble"
-        subtitle="Pilotage multi-campagnes, progression des runs, télémétrie GPU & clonage de configs"
+        subtitle="Suivi multi-campagnes, performance des modèles et pilotage rapide"
         actions={
           <>
             {toast && <Badge tone="warn">{toast}</Badge>}
             {!mockMode ? (
               <Button variant="secondary" size="sm" onClick={handleActivateDemo}>
                 <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
-                Mode Démo (520)
+                Démo (520)
               </Button>
             ) : (
               <Button variant="subtle" size="sm" onClick={() => setMockMode(false)}>
@@ -478,111 +563,185 @@ export function OverviewView() {
             </Button>
             <Button variant="primary" size="sm" onClick={() => setActiveView("pipeline")}>
               <SlidersHorizontal className="h-3.5 w-3.5" />
-              Pipeline Studio
+              Lancer un run
             </Button>
           </>
         }
       />
 
-      <div className="flex-1 overflow-y-auto p-[var(--panel-pad)]">
-        <div className="mx-auto flex max-w-[1360px] flex-col gap-[var(--panel-gap)]">
-          {/* Unified High-Signal KPI Strip (no fragmented card walls) */}
-          <section className="grid grid-cols-2 divide-y divide-[var(--border)] overflow-hidden rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] sm:grid-cols-3 lg:grid-cols-5 lg:divide-x lg:divide-y-0">
-            <div className="px-4 py-3">
-              <div className="text-[11px] font-medium text-[var(--text-muted)]">Campagnes</div>
-              <div className="font-mono-num mt-1 text-[20px] font-semibold leading-none text-[var(--text-primary)]">
-                {runsQuery.isLoading ? "—" : stats.realCount}
-              </div>
-              <div className="font-mono-num mt-1 text-[10.5px] text-[var(--text-muted)]">
-                +{stats.dryCount} dry-run · {targetsCount} cibles · {ligandsCount} lig.
-              </div>
-            </div>
+      <div className="flex-1 overflow-y-auto px-6 pb-6 pt-2">
+        <div className="mx-auto flex max-w-[1440px] flex-col gap-5">
+          {/* 4 Floating Bento KPI Cards (Setproduct analytics style) */}
+          <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <KpiBentoCard
+              label="Campagnes de production"
+              value={stats.realCount}
+              subtext={`${targetsCount} cibles · ${ligandsCount} ligands`}
+              badgeText={`${runs.length} total`}
+              badgeTone="accent"
+              icon={FlaskConical}
+              iconBg="var(--accent-soft)"
+              iconColor="var(--accent)"
+              sparkValues={stats.sparkScores}
+              sparkColor="#6366f1"
+              loading={runsQuery.isLoading}
+            />
 
-            <div className="px-4 py-3">
-              <div className="text-[11px] font-medium text-[var(--text-muted)]">Validés 3D</div>
-              <div className="font-mono-num mt-1 text-[20px] font-semibold leading-none text-[var(--text-primary)]">
-                {runsQuery.isLoading ? "—" : stats.totalValidated}
-              </div>
-              <div className="mt-1 text-[10.5px] text-[var(--text-muted)]">
-                Structures repliées Chai-1 / B2
-              </div>
-            </div>
+            <KpiBentoCard
+              label="Structures validées 3D"
+              value={stats.totalValidated}
+              subtext="Chai-1 & Boltz-2"
+              badgeText="All-Atom"
+              badgeTone="neutral"
+              icon={Layers}
+              iconBg="rgba(56, 189, 248, 0.14)"
+              iconColor="#0284c7"
+              sparkValues={stats.sparkValidated}
+              sparkColor="#0ea5e9"
+              loading={runsQuery.isLoading}
+            />
 
-            <div className="px-4 py-3">
-              <div className="text-[11px] font-medium text-[var(--text-muted)]">Candidats PASS</div>
-              <div
-                className={cn(
-                  "font-mono-num mt-1 text-[20px] font-semibold leading-none",
-                  stats.totalPassed > 0 ? "text-[var(--status-pass)]" : "text-[var(--text-primary)]",
-                )}
-              >
-                {runsQuery.isLoading ? "—" : stats.totalPassed}
-              </div>
-              <div className="mt-1 text-[10.5px] text-[var(--text-muted)]">
-                Tous critères stricts validés
-              </div>
-            </div>
+            <KpiBentoCard
+              label="Candidats PASS"
+              value={stats.totalPassed}
+              subtext="Critères validés"
+              badgeText={stats.totalValidated > 0 ? `${stats.passRate.toFixed(1)}% taux` : "0%"}
+              badgeTone={stats.totalPassed > 0 ? "pass" : "neutral"}
+              icon={Award}
+              iconBg="var(--status-pass-soft)"
+              iconColor="var(--status-pass)"
+              sparkValues={stats.sparkPassed}
+              sparkColor="#10b981"
+              valueClassName={stats.totalPassed > 0 ? "text-[var(--status-pass)]" : undefined}
+              loading={runsQuery.isLoading}
+            />
 
-            <div className="px-4 py-3">
-              <div className="text-[11px] font-medium text-[var(--text-muted)]">Record pLDDT</div>
-              <div className="font-mono-num mt-1 flex items-center gap-1.5 text-[20px] font-semibold leading-none text-[var(--text-primary)]">
-                {stats.bestPlddt > 0 && (
-                  <span
-                    className="h-2.5 w-2.5 rounded-full"
-                    style={{ backgroundColor: plddtColor(stats.bestPlddt) }}
-                  />
-                )}
-                <span>{stats.bestPlddt > 0 ? stats.bestPlddt.toFixed(1) : "—"}</span>
-              </div>
-              <div className="mt-1 text-[10.5px] text-[var(--text-muted)]">
-                {stats.bestPlddt >= 90 ? "Très haute confiance" : "Confiance structurale"}
-              </div>
-            </div>
-
-            <div className="col-span-2 px-4 py-3 sm:col-span-1">
-              <div className="flex items-center justify-between text-[11px] font-medium text-[var(--text-muted)]">
-                <span>Meilleure campagne</span>
-                <Trophy className="h-3.5 w-3.5 text-[var(--status-warn)]" />
-              </div>
-              {stats.recordRun ? (
-                <button
-                  type="button"
-                  onClick={() => handleOpenRun(stats.recordRun!.run_id)}
-                  className="mt-1 block w-full cursor-pointer text-left group"
-                >
-                  <div className="font-mono-num text-[20px] font-semibold leading-none text-[var(--accent)] group-hover:underline">
-                    {stats.recordRun.best_score.toFixed(1)}
-                  </div>
-                  <div className="font-mono-num mt-1 truncate text-[10.5px] text-[var(--text-secondary)]">
-                    {stats.recordRun.run_id}
-                  </div>
-                </button>
-              ) : (
-                <div className="font-mono-num mt-1 text-[20px] font-semibold leading-none text-[var(--text-muted)]">
-                  —
-                </div>
-              )}
-            </div>
+            <KpiBentoCard
+              label="Meilleur pLDDT global"
+              value={
+                <span className="inline-flex items-center gap-2">
+                  {stats.bestPlddt > 0 && (
+                    <span
+                      className="h-3 w-3 rounded-full"
+                      style={{ backgroundColor: plddtColor(stats.bestPlddt) }}
+                    />
+                  )}
+                  <span>{stats.bestPlddt > 0 ? stats.bestPlddt.toFixed(1) : "—"}</span>
+                </span>
+              }
+              subtext={stats.bestPlddt >= 90 ? "Très haute confiance" : "Confiance AlphaFold"}
+              badgeText={stats.bestPlddt >= 85 ? "≥ 85 cible" : "En cours"}
+              badgeTone={stats.bestPlddt >= 85 ? "pass" : "warn"}
+              icon={Activity}
+              iconBg="var(--status-warn-soft)"
+              iconColor="var(--status-warn)"
+              sparkValues={stats.sparkPlddt}
+              sparkColor="#f59e0b"
+              loading={runsQuery.isLoading}
+            />
           </section>
 
-          {/* Compact Collapsible GPU / Colab Telemetry Bar */}
-          <TelemetryBar
-            colab={workspaceQuery.data?.colab}
-            loading={workspaceQuery.isLoading}
-            onConnect={() => setColabModalOpen(true)}
-            onRefresh={() => {
-              workspaceQuery.refetch();
-              runsQuery.refetch();
-            }}
-            refreshing={workspaceQuery.isFetching || runsQuery.isFetching}
-          />
-
-          {/* Multi-Campaign Progression Chart */}
+          {/* Hero Bento Grid: 8-col Trend Chart + 4-col Record Run & Runtime GPU */}
           {!runsQuery.isLoading && runs.length > 0 && (
-            <CampaignTrendChart runs={filteredRuns} onSelectRun={handleOpenRun} />
+            <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+              <CampaignTrendChart
+                runs={filteredRuns}
+                onSelectRun={handleOpenRun}
+                className="lg:col-span-8"
+              />
+
+              <div className="flex flex-col gap-4 lg:col-span-4">
+                {/* Record Campaign Spotlight Card */}
+                <section className="bento-card flex flex-1 flex-col justify-between gap-4 p-5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-[var(--status-warn-soft)] text-[var(--status-warn)]">
+                        <Trophy className="h-4 w-4" />
+                      </div>
+                      <div>
+                        <h3 className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                          Meilleure campagne
+                        </h3>
+                        <p className="text-[11px] text-[var(--text-muted)]">Record de score composite</p>
+                      </div>
+                    </div>
+                    {stats.recordRun && (
+                      <Badge tone={stats.recordRun.n_passed > 0 ? "pass" : "accent"}>
+                        {stats.recordRun.n_passed > 0 ? `${stats.recordRun.n_passed} PASS` : "Top Score"}
+                      </Badge>
+                    )}
+                  </div>
+
+                  {stats.recordRun ? (
+                    <>
+                      <div className="rounded-[12px] bg-[var(--bg-subtle)] p-3.5">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="font-mono-num text-[30px] font-semibold leading-none tracking-[-0.03em] text-[var(--accent)]">
+                            {stats.recordRun.best_score.toFixed(1)}
+                          </span>
+                          <span className="font-mono-num text-[12px] text-[var(--text-secondary)]">
+                            pLDDT{" "}
+                            <strong className="text-[var(--text-primary)]">
+                              {stats.recordRun.best_plddt.toFixed(1)}
+                            </strong>
+                          </span>
+                        </div>
+                        <div
+                          className="font-mono-num mt-2 truncate text-[12px] font-medium text-[var(--text-primary)]"
+                          title={stats.recordRun.run_id}
+                        >
+                          {stats.recordRun.run_id}
+                        </div>
+                        <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                          <span>{stats.recordRun.n_validated} structures validées</span>
+                          <span>{formatRelativeTime(stats.recordRun.timestamp)}</span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          className="flex-1"
+                          onClick={() => handleOpenRun(stats.recordRun!.run_id)}
+                        >
+                          Explorer
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={stats.recordRun.n_validated < 2 || busyAction === `cmp:${stats.recordRun.run_id}`}
+                          onClick={() => handleCompareTop3Run(stats.recordRun!.run_id)}
+                        >
+                          <GitCompareArrows className="h-3.5 w-3.5" />
+                          Top-3
+                        </Button>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="py-6 text-center text-[12.5px] text-[var(--text-muted)]">
+                      Aucune campagne évaluée.
+                    </div>
+                  )}
+                </section>
+
+                {/* Runtime GPU Card */}
+                <RuntimeWidget
+                  colab={workspaceQuery.data?.colab}
+                  loading={workspaceQuery.isLoading}
+                  onConnect={() => setColabModalOpen(true)}
+                  onRefresh={() => {
+                    workspaceQuery.refetch();
+                    runsQuery.refetch();
+                  }}
+                  refreshing={workspaceQuery.isFetching || runsQuery.isFetching}
+                />
+              </div>
+            </section>
           )}
 
-          {/* Guided Onboarding OR Power-User Filterable Campaigns Table */}
+          {/* Guided Onboarding OR Campaign History Bento Table */}
           {!runsQuery.isLoading && runs.length === 0 ? (
             <GuidedOnboarding
               onOpenBuilder={() => setActiveView("builder")}
@@ -590,19 +749,21 @@ export function OverviewView() {
               onStartDemo={handleActivateDemo}
             />
           ) : (
-            <section className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)]">
+            <section className="bento-card overflow-hidden">
               {/* Filter & Search Toolbar */}
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-[var(--panel-pad)] py-2.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
-                    Historique des campagnes
-                  </h2>
-                  <Badge mono>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] px-5 py-4">
+                <div className="flex flex-wrap items-center gap-3">
+                  <div>
+                    <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+                      Historique des campagnes
+                    </h2>
+                  </div>
+                  <Badge mono tone="neutral">
                     {filteredRuns.length} / {runs.length}
                   </Badge>
 
-                  {/* Origin Filter Pills */}
-                  <div className="flex items-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-0.5">
+                  {/* Segmented Origin Filter Pills */}
+                  <div className="flex items-center gap-0.5 rounded-[10px] bg-[var(--bg-subtle)] p-1">
                     {(
                       [
                         ["real", "Production"],
@@ -617,9 +778,9 @@ export function OverviewView() {
                         type="button"
                         onClick={() => setOriginFilter(id)}
                         className={cn(
-                          "h-5 cursor-pointer rounded-[3px] px-2 text-[10.5px] font-medium transition-colors",
+                          "h-7 cursor-pointer rounded-[7px] px-2.5 text-[11.5px] font-medium transition-all",
                           originFilter === id
-                            ? "border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--accent)]"
+                            ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
                             : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
                         )}
                       >
@@ -631,36 +792,36 @@ export function OverviewView() {
 
                 {/* Search Input */}
                 <div className="relative">
-                  <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                  <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
                   <input
                     type="text"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                     placeholder="Rechercher un run…"
-                    className="h-7 w-[220px] rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] pr-7 pl-8 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
+                    className="h-9 w-[240px] rounded-[10px] border border-[var(--border)] bg-[var(--bg-subtle)] pr-8 pl-9 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none transition-colors focus:border-[var(--accent)] focus:bg-[var(--bg-surface)]"
                   />
                   {search && (
                     <button
                       type="button"
                       onClick={() => setSearch("")}
-                      className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      className="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                       aria-label="Effacer la recherche"
                     >
-                      <X className="h-3 w-3" />
+                      <X className="h-3.5 w-3.5" />
                     </button>
                   )}
                 </div>
               </div>
 
               {runsQuery.isLoading ? (
-                <div className="space-y-2 p-[var(--panel-pad)]">
-                  <Skeleton className="h-8 w-full" />
-                  <Skeleton className="h-8 w-full" />
-                  <Skeleton className="h-8 w-full" />
+                <div className="space-y-2.5 p-5">
+                  <Skeleton className="h-10 w-full" />
+                  <Skeleton className="h-10 w-full" />
+                  <Skeleton className="h-10 w-full" />
                 </div>
               ) : filteredRuns.length === 0 ? (
-                <div className="flex flex-col items-center justify-center gap-2 py-10 text-center">
-                  <p className="text-[12.5px] text-[var(--text-muted)]">
+                <div className="flex flex-col items-center justify-center gap-3 py-12 text-center">
+                  <p className="text-[13px] text-[var(--text-muted)]">
                     Aucune campagne ne correspond à ce filtre.
                   </p>
                   <Button
@@ -676,21 +837,21 @@ export function OverviewView() {
                 </div>
               ) : (
                 <div className="overflow-x-auto">
-                  <table className="w-full border-collapse text-left text-[12px]">
+                  <table className="w-full border-collapse text-left text-[12.5px]">
                     <thead>
-                      <tr className="border-b border-[var(--border)] bg-[var(--bg-subtle)] text-[11px] font-medium text-[var(--text-muted)]">
+                      <tr className="border-b border-[var(--border)] bg-[var(--bg-subtle)]/70 text-[11px] font-semibold tracking-[0.02em] text-[var(--text-muted)] uppercase">
                         <th
                           onClick={() => toggleSort("run_id")}
-                          className="cursor-pointer px-4 py-2 select-none hover:text-[var(--text-primary)]"
+                          className="cursor-pointer px-5 py-3 select-none hover:text-[var(--text-primary)]"
                         >
-                          <span className="inline-flex items-center gap-1">
-                            Identifiant {renderSortIcon("run_id")}
+                          <span className="inline-flex items-center gap-1.5">
+                            Campagne {renderSortIcon("run_id")}
                           </span>
                         </th>
-                        <th className="px-2.5 py-2">Origine</th>
+                        <th className="px-3 py-3">Origine</th>
                         <th
                           onClick={() => toggleSort("n_total")}
-                          className="cursor-pointer px-2.5 py-2 text-right select-none hover:text-[var(--text-primary)]"
+                          className="cursor-pointer px-3 py-3 text-right select-none hover:text-[var(--text-primary)]"
                         >
                           <span className="inline-flex items-center justify-end gap-1">
                             Total {renderSortIcon("n_total")}
@@ -698,7 +859,7 @@ export function OverviewView() {
                         </th>
                         <th
                           onClick={() => toggleSort("n_validated")}
-                          className="cursor-pointer px-2.5 py-2 text-right select-none hover:text-[var(--text-primary)]"
+                          className="cursor-pointer px-3 py-3 text-right select-none hover:text-[var(--text-primary)]"
                         >
                           <span className="inline-flex items-center justify-end gap-1">
                             Validés {renderSortIcon("n_validated")}
@@ -706,7 +867,7 @@ export function OverviewView() {
                         </th>
                         <th
                           onClick={() => toggleSort("n_passed")}
-                          className="cursor-pointer px-2.5 py-2 text-right select-none hover:text-[var(--text-primary)]"
+                          className="cursor-pointer px-3 py-3 text-right select-none hover:text-[var(--text-primary)]"
                         >
                           <span className="inline-flex items-center justify-end gap-1">
                             PASS {renderSortIcon("n_passed")}
@@ -714,15 +875,15 @@ export function OverviewView() {
                         </th>
                         <th
                           onClick={() => toggleSort("best_plddt")}
-                          className="cursor-pointer px-2.5 py-2 text-right select-none hover:text-[var(--text-primary)]"
+                          className="cursor-pointer px-3 py-3 text-right select-none hover:text-[var(--text-primary)]"
                         >
                           <span className="inline-flex items-center justify-end gap-1">
-                            Max pLDDT {renderSortIcon("best_plddt")}
+                            pLDDT max {renderSortIcon("best_plddt")}
                           </span>
                         </th>
                         <th
                           onClick={() => toggleSort("best_score")}
-                          className="cursor-pointer px-2.5 py-2 text-right select-none hover:text-[var(--text-primary)]"
+                          className="cursor-pointer px-3 py-3 text-right select-none hover:text-[var(--text-primary)]"
                         >
                           <span className="inline-flex items-center justify-end gap-1">
                             Score {renderSortIcon("best_score")}
@@ -730,13 +891,13 @@ export function OverviewView() {
                         </th>
                         <th
                           onClick={() => toggleSort("timestamp")}
-                          className="cursor-pointer px-2.5 py-2 text-right select-none hover:text-[var(--text-primary)]"
+                          className="cursor-pointer px-3 py-3 text-right select-none hover:text-[var(--text-primary)]"
                         >
                           <span className="inline-flex items-center justify-end gap-1">
                             Date {renderSortIcon("timestamp")}
                           </span>
                         </th>
-                        <th className="px-4 py-2 text-right">Actions</th>
+                        <th className="px-5 py-3 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border)]">
@@ -748,14 +909,14 @@ export function OverviewView() {
                           <tr
                             key={run.run_id}
                             onClick={() => handleOpenRun(run.run_id)}
-                            className="h-[var(--row-height)] cursor-pointer transition-colors hover:bg-[var(--bg-hover)]"
+                            className="h-[46px] cursor-pointer transition-colors hover:bg-[var(--bg-hover)]/75"
                           >
-                            <td className="max-w-[260px] truncate px-4 font-medium text-[var(--text-primary)]">
+                            <td className="max-w-[280px] truncate px-5 font-medium text-[var(--text-primary)]">
                               <span className="font-mono-num" title={run.run_id}>
                                 {run.run_id}
                               </span>
                             </td>
-                            <td className="px-2.5">
+                            <td className="px-3">
                               <Badge
                                 tone={
                                   run.origin.toLowerCase().includes("colab")
@@ -769,28 +930,26 @@ export function OverviewView() {
                                 {run.origin}
                               </Badge>
                             </td>
-                            <td className="font-mono-num px-2.5 text-right text-[var(--text-secondary)]">
+                            <td className="font-mono-num px-3 text-right text-[var(--text-secondary)]">
                               {run.n_total}
                             </td>
-                            <td className="font-mono-num px-2.5 text-right text-[var(--text-secondary)]">
+                            <td className="font-mono-num px-3 text-right text-[var(--text-secondary)]">
                               {run.n_validated}
                             </td>
-                            <td className="font-mono-num px-2.5 text-right">
-                              <span
-                                className={
-                                  run.n_passed > 0
-                                    ? "font-semibold text-[var(--status-pass)]"
-                                    : "text-[var(--text-muted)]"
-                                }
-                              >
-                                {run.n_passed}
-                              </span>
+                            <td className="font-mono-num px-3 text-right">
+                              {run.n_passed > 0 ? (
+                                <Badge tone="pass" mono>
+                                  {run.n_passed}
+                                </Badge>
+                              ) : (
+                                <span className="text-[var(--text-muted)]">0</span>
+                              )}
                             </td>
-                            <td className="font-mono-num px-2.5 text-right">
+                            <td className="font-mono-num px-3 text-right">
                               {run.best_plddt > 0 ? (
                                 <span className="inline-flex items-center justify-end gap-1.5 font-medium text-[var(--text-primary)]">
                                   <span
-                                    className="h-1.5 w-1.5 rounded-full"
+                                    className="h-2 w-2 rounded-full"
                                     style={{ backgroundColor: plddtColor(run.best_plddt) }}
                                   />
                                   {run.best_plddt.toFixed(1)}
@@ -799,14 +958,14 @@ export function OverviewView() {
                                 <span className="text-[var(--text-muted)]">—</span>
                               )}
                             </td>
-                            <td className="px-2.5 text-right">
+                            <td className="px-3 text-right">
                               {run.best_score > 0 ? (
-                                <div className="relative ml-auto inline-flex w-[64px] items-center justify-end overflow-hidden rounded-[3px] px-1.5 py-0.5">
+                                <div className="relative ml-auto inline-flex w-[72px] items-center justify-end overflow-hidden rounded-[6px] bg-[var(--bg-subtle)] px-2 py-1">
                                   <div
-                                    className="pointer-events-none absolute inset-y-0 left-0 rounded-[3px] bg-[var(--accent)]/15"
+                                    className="pointer-events-none absolute inset-y-0 left-0 rounded-[6px] bg-[var(--accent-soft)]"
                                     style={{ width: `${scorePct}%` }}
                                   />
-                                  <span className="font-mono-num relative z-10 font-semibold text-[var(--text-primary)]">
+                                  <span className="font-mono-num relative z-10 text-[12px] font-semibold text-[var(--text-primary)]">
                                     {run.best_score.toFixed(1)}
                                   </span>
                                 </div>
@@ -814,20 +973,20 @@ export function OverviewView() {
                                 <span className="font-mono-num text-[var(--text-muted)]">—</span>
                               )}
                             </td>
-                            <td className="font-mono-num px-2.5 text-right whitespace-nowrap text-[var(--text-muted)]">
+                            <td className="font-mono-num px-3 text-right whitespace-nowrap text-[12px] text-[var(--text-muted)]">
                               {formatRelativeTime(run.timestamp)}
                             </td>
                             <td
-                              className="px-4 text-right whitespace-nowrap"
+                              className="px-5 text-right whitespace-nowrap"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              <div className="inline-flex items-center gap-1">
+                              <div className="inline-flex items-center gap-1.5">
                                 <button
                                   type="button"
                                   disabled={run.n_validated < 2 || isCmpBusy}
                                   onClick={() => handleCompareTop3Run(run.run_id)}
                                   title="Comparer le Top-3 de cette campagne"
-                                  className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[4px] border border-[var(--border)] bg-[var(--bg-subtle)] px-1.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)]/50 hover:text-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-35"
+                                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[7px] border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)]/50 hover:text-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-35"
                                 >
                                   {isCmpBusy ? (
                                     <Loader2 className="h-3 w-3 animate-spin" />
@@ -841,7 +1000,7 @@ export function OverviewView() {
                                   disabled={isCfgBusy}
                                   onClick={() => handleCloneRunConfig(run.run_id)}
                                   title="Cloner la configuration YAML dans Pipeline Studio"
-                                  className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[4px] border border-[var(--border)] bg-[var(--bg-subtle)] px-1.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)]/50 hover:text-[var(--accent)] disabled:opacity-40"
+                                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[7px] border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)]/50 hover:text-[var(--accent)] disabled:opacity-40"
                                 >
                                   {isCfgBusy ? (
                                     <Loader2 className="h-3 w-3 animate-spin" />

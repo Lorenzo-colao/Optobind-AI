@@ -36,10 +36,10 @@ export interface MetricDef {
 
 /** Exact sober hex tints shared between Scatter highlights and CompareView superposition. */
 export const COMPARE_TINTS = [
-  { hexNum: 0x2f8f9d, css: "#2f8f9d", label: "Candidat 1" },
-  { hexNum: 0xd49a3a, css: "#d49a3a", label: "Candidat 2" },
-  { hexNum: 0x2da876, css: "#2da876", label: "Candidat 3" },
-  { hexNum: 0x8c7ae6, css: "#8c7ae6", label: "Candidat 4" },
+  { hexNum: 0x4f46e5, css: "#4f46e5", label: "Candidat 1" },
+  { hexNum: 0xf59e0b, css: "#f59e0b", label: "Candidat 2" },
+  { hexNum: 0x10b981, css: "#10b981", label: "Candidat 3" },
+  { hexNum: 0xec4899, css: "#ec4899", label: "Candidat 4" },
 ] as const;
 
 /** Scientific Viridis stops (from DESIGN.md) for continuous numeric color encoding. */
@@ -372,16 +372,16 @@ export function readThemeColors(): ThemeChartColors {
   const s = getComputedStyle(document.documentElement);
   const get = (name: string, fallback: string) => s.getPropertyValue(name).trim() || fallback;
   return {
-    bgSurface: get("--bg-surface", "#111419"),
-    bgSubtle: get("--bg-subtle", "#171b22"),
-    border: get("--border", "#232934"),
-    borderStrong: get("--border-strong", "#323b4a"),
-    textPrimary: get("--text-primary", "#f1f4f8"),
-    textSecondary: get("--text-secondary", "#a9b4c4"),
-    textMuted: get("--text-muted", "#7b8799"),
-    accent: get("--accent", "#2f8f9d"),
-    pass: get("--status-pass", "#2da876"),
-    warn: get("--status-warn", "#d49a3a"),
-    fail: get("--status-fail", "#dc5b57"),
+    bgSurface: get("--bg-surface", "#141925"),
+    bgSubtle: get("--bg-subtle", "#1b2232"),
+    border: get("--border", "rgba(148,163,184,0.14)"),
+    borderStrong: get("--border-strong", "rgba(148,163,184,0.24)"),
+    textPrimary: get("--text-primary", "#f8fafc"),
+    textSecondary: get("--text-secondary", "#cbd5e1"),
+    textMuted: get("--text-muted", "#8b9bb4"),
+    accent: get("--accent", "#6366f1"),
+    pass: get("--status-pass", "#10b981"),
+    warn: get("--status-warn", "#f59e0b"),
+    fail: get("--status-fail", "#f43f5e"),
   };
 }

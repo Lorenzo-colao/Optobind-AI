@@ -407,245 +407,247 @@ export function PipelineBuilderView() {
         }
       />
 
-      {/* Presets, Quick Profiles & Reproducibility Bar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-rail)] px-4 py-1.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] font-medium text-[var(--text-muted)]">Preset</span>
-          <select
-            value={activePresetId}
-            onChange={(e) => {
-              const id = e.target.value;
-              const p = presets.find((x) => x.id === id);
-              if (p) applyPreset(p);
-              else setActivePresetId("");
-            }}
-            className="h-7 min-w-[190px] rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[12px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-          >
-            <option value="">— Brouillon personnalisé —</option>
-            {presets.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} ({p.source === "builtin" ? "Intégré" : "Perso"})
-              </option>
-            ))}
-          </select>
-
-          <span className="mx-0.5 h-4 w-px bg-[var(--border)]" aria-hidden="true" />
-
-          {/* 1-Click Compute Intensity Profiles (preserve target/ligand/contigs) */}
-          <button
-            type="button"
-            onClick={() => applyIntensityProfile("express")}
-            title="Test rapide (3 squelettes, sans Allostérie/Boltz-2/MD) — conserve cible & contigs"
-            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[10.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)]/60 hover:text-[var(--accent)]"
-          >
-            <Zap className="h-3 w-3 text-[var(--status-warn)]" />
-            Express
-          </button>
-          <button
-            type="button"
-            onClick={() => applyIntensityProfile("standard")}
-            title="Campagne équilibrée (6 squelettes, Allostérie + Boltz-2 + MD 2×)"
-            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[10.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)]/60 hover:text-[var(--accent)]"
-          >
-            <Gauge className="h-3 w-3 text-[var(--accent)]" />
-            Standard
-          </button>
-          <button
-            type="button"
-            onClick={() => applyIntensityProfile("a100_prod")}
-            title="Campagne Production A100 (60 diffusés → 12 sq., 2 cycles Maturation Switch, 8× MD 310 K)"
-            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[10.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)]/60 hover:text-[var(--accent)]"
-          >
-            <Flame className="h-3 w-3 text-[var(--status-pass)]" />
-            A100 Prod
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1">
-          <Button
-            variant="secondary"
-            size="sm"
-            className="h-7 px-2 text-[11.5px]"
-            onClick={() => {
-              setPresetName(activePreset?.source === "user" ? activePreset.name : "");
-              setPresetDesc(activePreset?.description || "");
-              setSaveDialogOpen(true);
-            }}
-          >
-            <Save className="h-3 w-3" />
-            Sauvegarder
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-7 px-2 text-[11.5px]"
-            onClick={handleDuplicateActive}
-            title="Dupliquer"
-          >
-            <Copy className="h-3 w-3" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-7 px-2 text-[11.5px]"
-            disabled={!activePreset || activePreset.source !== "user"}
-            onClick={handleDeleteActive}
-            title="Supprimer le preset utilisateur"
-          >
-            <Trash2 className="h-3 w-3" />
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            className="h-7 px-2 text-[11.5px]"
-            disabled={presets.length === 0}
-            onClick={() => setDiffOpen(true)}
-          >
-            <GitCompare className="h-3 w-3" />
-            Diff
-          </Button>
-          <span className="mx-0.5 h-4 w-px bg-[var(--border)]" aria-hidden="true" />
-          <input
-            ref={importInputRef}
-            type="file"
-            accept=".yaml,.yml,.json"
-            onChange={handleImportFile}
-            className="hidden"
-          />
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-7 px-2 text-[11.5px]"
-            onClick={() => importInputRef.current?.click()}
-          >
-            <Upload className="h-3 w-3" />
-            Import
-          </Button>
-          <Button variant="ghost" size="sm" className="h-7 px-2 text-[11.5px]" onClick={handleExportYaml}>
-            <Download className="h-3 w-3" />
-            YAML
-          </Button>
-          <Button variant="ghost" size="sm" className="h-7 px-2 text-[11.5px]" onClick={handleExportJson}>
-            JSON
-          </Button>
-        </div>
-      </div>
-
-      {/* Live Compute, Throughput & VRAM Estimator Strip */}
-      <div className="shrink-0 space-y-1.5 border-b border-[var(--border)] bg-[var(--bg-surface)] px-4 py-2">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <label className="flex items-center gap-1.5">
-              <Cpu className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-              <select
-                value={gpuProfile}
-                onChange={(e) => setGpuProfile(e.target.value as GpuProfileId)}
-                aria-label="Profil GPU cible pour estimation"
-                className="font-mono-num h-6 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-1.5 text-[11px] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-              >
-                {Object.values(GPU_PROFILES).map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <span className="font-mono-num inline-flex items-center gap-1 font-semibold text-[var(--text-primary)]">
-              <Clock className="h-3.5 w-3.5 text-[var(--accent)]" />
-              {formatEstDuration(estimate.totalMinutes)}
-            </span>
-
-            <Badge
-              tone={
-                estimate.vramRisk === "oom"
-                  ? "fail"
-                  : estimate.vramRisk === "tight"
-                    ? "warn"
-                    : "pass"
-              }
-              mono
+      {/* Unified Presets + Quick Profiles + Live Compute Estimator Bento Card */}
+      <div className="bento-card mx-6 mb-3 shrink-0 overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border)] px-4 py-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11.5px] font-medium text-[var(--text-muted)]">Preset</span>
+            <select
+              value={activePresetId}
+              onChange={(e) => {
+                const id = e.target.value;
+                const p = presets.find((x) => x.id === id);
+                if (p) applyPreset(p);
+                else setActivePresetId("");
+              }}
+              className="h-8 min-w-[200px] rounded-[9px] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[12px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
             >
-              VRAM ~{estimate.peakVramGb} / {GPU_PROFILES[gpuProfile].vramGb} Go
-            </Badge>
+              <option value="">— Brouillon personnalisé —</option>
+              {presets.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.source === "builtin" ? "Intégré" : "Perso"})
+                </option>
+              ))}
+            </select>
+
+            <span className="mx-0.5 h-4 w-px bg-[var(--border)]" aria-hidden="true" />
+
+            {/* 1-Click Compute Intensity Profiles (preserve target/ligand/contigs) */}
+            <button
+              type="button"
+              onClick={() => applyIntensityProfile("express")}
+              title="Test rapide (3 squelettes, sans Allostérie/Boltz-2/MD) — conserve cible & contigs"
+              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--accent-soft)]/50 hover:text-[var(--accent)]"
+            >
+              <Zap className="h-3 w-3 text-[var(--status-warn)]" />
+              Express
+            </button>
+            <button
+              type="button"
+              onClick={() => applyIntensityProfile("standard")}
+              title="Campagne équilibrée (6 squelettes, Allostérie + Boltz-2 + MD 2×)"
+              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--accent-soft)]/50 hover:text-[var(--accent)]"
+            >
+              <Gauge className="h-3 w-3 text-[var(--accent)]" />
+              Standard
+            </button>
+            <button
+              type="button"
+              onClick={() => applyIntensityProfile("a100_prod")}
+              title="Campagne Production A100 (60 diffusés → 12 sq., 2 cycles Maturation Switch, 8× MD 310 K)"
+              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--accent-soft)]/50 hover:text-[var(--accent)]"
+            >
+              <Flame className="h-3 w-3 text-[var(--status-pass)]" />
+              A100 Prod
+            </button>
           </div>
 
-          {/* Pipeline Throughput Summary */}
-          <div className="font-mono-num flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
-            <span>
-              <strong className="text-[var(--text-primary)]">{estimate.scaffoldsDiffused}</strong>{" "}
-              diffusés
-            </span>
-            <span className="text-[var(--text-muted)]">→</span>
-            <span>
-              <strong className="text-[var(--text-primary)]">{estimate.scaffoldsKept}</strong> sq.
-            </span>
-            <span className="text-[var(--text-muted)]">→</span>
-            <span>
-              <strong className="text-[var(--text-primary)]">{estimate.mpnnSequences}</strong> MPNN
-            </span>
-            <span className="text-[var(--text-muted)]">→</span>
-            <span>
-              <strong className="text-[var(--text-primary)]">{estimate.chaiCandidates}</strong>{" "}
-              Chai-1
-            </span>
-            {estimate.boltz2Candidates > 0 && (
-              <>
-                <span className="text-[var(--text-muted)]">→</span>
-                <span>
-                  <strong className="text-[var(--text-primary)]">
-                    {estimate.boltz2Candidates}
-                  </strong>{" "}
-                  Boltz-2
-                </span>
-              </>
-            )}
-            {estimate.mdSimulations > 0 && (
-              <>
-                <span className="text-[var(--text-muted)]">→</span>
-                <span>
-                  <strong className="text-[var(--status-pass)]">{estimate.mdSimulations}</strong> MD
-                </span>
-              </>
-            )}
+          <div className="flex flex-wrap items-center gap-1">
+            <Button
+              variant="secondary"
+              size="sm"
+              className="h-7 px-2.5 text-[11.5px]"
+              onClick={() => {
+                setPresetName(activePreset?.source === "user" ? activePreset.name : "");
+                setPresetDesc(activePreset?.description || "");
+                setSaveDialogOpen(true);
+              }}
+            >
+              <Save className="h-3 w-3" />
+              Sauvegarder
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-[11.5px]"
+              onClick={handleDuplicateActive}
+              title="Dupliquer"
+            >
+              <Copy className="h-3 w-3" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-[11.5px]"
+              disabled={!activePreset || activePreset.source !== "user"}
+              onClick={handleDeleteActive}
+              title="Supprimer le preset utilisateur"
+            >
+              <Trash2 className="h-3 w-3" />
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="h-7 px-2.5 text-[11.5px]"
+              disabled={presets.length === 0}
+              onClick={() => setDiffOpen(true)}
+            >
+              <GitCompare className="h-3 w-3" />
+              Diff
+            </Button>
+            <span className="mx-0.5 h-4 w-px bg-[var(--border)]" aria-hidden="true" />
+            <input
+              ref={importInputRef}
+              type="file"
+              accept=".yaml,.yml,.json"
+              onChange={handleImportFile}
+              className="hidden"
+            />
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-[11.5px]"
+              onClick={() => importInputRef.current?.click()}
+            >
+              <Upload className="h-3 w-3" />
+              Import
+            </Button>
+            <Button variant="ghost" size="sm" className="h-7 px-2 text-[11.5px]" onClick={handleExportYaml}>
+              <Download className="h-3 w-3" />
+              YAML
+            </Button>
+            <Button variant="ghost" size="sm" className="h-7 px-2 text-[11.5px]" onClick={handleExportJson}>
+              JSON
+            </Button>
           </div>
         </div>
 
-        {/* Stacked Stage Runtime Breakdown Bar */}
-        <div className="flex items-center gap-3">
-          <div className="flex h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
-            {estimate.slices.map((s) => (
-              <div
-                key={s.stage}
-                style={{ width: `${s.pct}%`, backgroundColor: s.color }}
-                title={`${s.label} : ${formatEstDuration(s.minutes)} (${Math.round(s.pct)}%)`}
-                className="h-full transition-all duration-200"
-              />
-            ))}
-          </div>
-          <div className="font-mono-num hidden shrink-0 items-center gap-2.5 text-[10px] text-[var(--text-muted)] lg:flex">
-            {estimate.slices.map((s) => (
-              <span key={s.stage} className="inline-flex items-center gap-1">
-                <span
-                  className="h-1.5 w-1.5 rounded-full"
-                  style={{ backgroundColor: s.color }}
-                />
-                <span>{s.label}</span>
-                <span className="text-[var(--text-secondary)]">
-                  {Math.max(1, Math.round(s.minutes))}m
-                </span>
+        {/* Live Compute, Throughput & VRAM Estimator Row */}
+        <div className="space-y-2 bg-[var(--bg-subtle)]/45 px-4 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <label className="flex items-center gap-1.5">
+                <Cpu className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                <select
+                  value={gpuProfile}
+                  onChange={(e) => setGpuProfile(e.target.value as GpuProfileId)}
+                  aria-label="Profil GPU cible pour estimation"
+                  className="font-mono-num h-7 rounded-[8px] border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[11.5px] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                >
+                  {Object.values(GPU_PROFILES).map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <span className="font-mono-num inline-flex items-center gap-1 font-semibold text-[var(--text-primary)]">
+                <Clock className="h-3.5 w-3.5 text-[var(--accent)]" />
+                {formatEstDuration(estimate.totalMinutes)}
               </span>
-            ))}
-          </div>
-        </div>
 
-        {/* Live Config Warnings */}
-        {estimate.warnings.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] text-[var(--status-warn)]">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-            <span>{estimate.warnings.join(" · ")}</span>
+              <Badge
+                tone={
+                  estimate.vramRisk === "oom"
+                    ? "fail"
+                    : estimate.vramRisk === "tight"
+                      ? "warn"
+                      : "pass"
+                }
+                mono
+              >
+                VRAM ~{estimate.peakVramGb} / {GPU_PROFILES[gpuProfile].vramGb} Go
+              </Badge>
+            </div>
+
+            {/* Pipeline Throughput Summary */}
+            <div className="font-mono-num flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+              <span>
+                <strong className="text-[var(--text-primary)]">{estimate.scaffoldsDiffused}</strong>{" "}
+                diffusés
+              </span>
+              <span className="text-[var(--text-muted)]">→</span>
+              <span>
+                <strong className="text-[var(--text-primary)]">{estimate.scaffoldsKept}</strong> sq.
+              </span>
+              <span className="text-[var(--text-muted)]">→</span>
+              <span>
+                <strong className="text-[var(--text-primary)]">{estimate.mpnnSequences}</strong> MPNN
+              </span>
+              <span className="text-[var(--text-muted)]">→</span>
+              <span>
+                <strong className="text-[var(--text-primary)]">{estimate.chaiCandidates}</strong>{" "}
+                Chai-1
+              </span>
+              {estimate.boltz2Candidates > 0 && (
+                <>
+                  <span className="text-[var(--text-muted)]">→</span>
+                  <span>
+                    <strong className="text-[var(--text-primary)]">
+                      {estimate.boltz2Candidates}
+                    </strong>{" "}
+                    Boltz-2
+                  </span>
+                </>
+              )}
+              {estimate.mdSimulations > 0 && (
+                <>
+                  <span className="text-[var(--text-muted)]">→</span>
+                  <span>
+                    <strong className="text-[var(--status-pass)]">{estimate.mdSimulations}</strong> MD
+                  </span>
+                </>
+              )}
+            </div>
           </div>
-        )}
+
+          {/* Stacked Stage Runtime Breakdown Bar */}
+          <div className="flex items-center gap-3">
+            <div className="flex h-2 flex-1 overflow-hidden rounded-full bg-[var(--bg-hover)]">
+              {estimate.slices.map((s) => (
+                <div
+                  key={s.stage}
+                  style={{ width: `${s.pct}%`, backgroundColor: s.color }}
+                  title={`${s.label} : ${formatEstDuration(s.minutes)} (${Math.round(s.pct)}%)`}
+                  className="h-full transition-all duration-200"
+                />
+              ))}
+            </div>
+            <div className="font-mono-num hidden shrink-0 items-center gap-2.5 text-[10.5px] text-[var(--text-muted)] lg:flex">
+              {estimate.slices.map((s) => (
+                <span key={s.stage} className="inline-flex items-center gap-1">
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ backgroundColor: s.color }}
+                  />
+                  <span>{s.label}</span>
+                  <span className="text-[var(--text-secondary)]">
+                    {Math.max(1, Math.round(s.minutes))}m
+                  </span>
+                </span>
+              ))}
+            </div>
+          </div>
+
+          {/* Live Config Warnings */}
+          {estimate.warnings.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] text-[var(--status-warn)]">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span>{estimate.warnings.join(" · ")}</span>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Interactive 11-stage DAG */}
@@ -660,37 +662,11 @@ export function PipelineBuilderView() {
         />
       )}
 
-      {/* Main Resizable Parameter Editor + Console Workspace */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {/* Main Resizable Parameter Editor + Console Workspace (Floating Bento Cards) */}
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden px-6 pb-5">
         {consoleState === "collapsed" ? (
           <>
-            <ParameterPanel
-              form={form}
-              selectedStage={selectedStage}
-              targets={targets}
-              ligands={ligands}
-              errorsByStage={errorsByStage}
-            />
-            <LiveConsole
-              draftConfig={watchedConfig}
-              isValid={totalErrors === 0}
-              collapsed
-              onToggleCollapse={() => setConsoleState("split")}
-              onJobStatusChange={setLiveJobStatus}
-            />
-          </>
-        ) : consoleState === "expanded" ? (
-          <LiveConsole
-            draftConfig={watchedConfig}
-            isValid={totalErrors === 0}
-            expanded
-            onToggleCollapse={() => setConsoleState("collapsed")}
-            onToggleExpand={() => setConsoleState("split")}
-            onJobStatusChange={setLiveJobStatus}
-          />
-        ) : (
-          <PanelGroup direction="vertical" autoSaveId="optobind-pipeline-v-v2">
-            <Panel defaultSize={62} minSize={24}>
+            <div className="bento-card flex min-h-0 flex-1 flex-col overflow-hidden">
               <ParameterPanel
                 form={form}
                 selectedStage={selectedStage}
@@ -698,16 +674,52 @@ export function PipelineBuilderView() {
                 ligands={ligands}
                 errorsByStage={errorsByStage}
               />
-            </Panel>
-            <PanelResizeHandle />
-            <Panel defaultSize={38} minSize={18}>
+            </div>
+            <div className="bento-card shrink-0 overflow-hidden">
               <LiveConsole
                 draftConfig={watchedConfig}
                 isValid={totalErrors === 0}
-                onToggleCollapse={() => setConsoleState("collapsed")}
-                onToggleExpand={() => setConsoleState("expanded")}
+                collapsed
+                onToggleCollapse={() => setConsoleState("split")}
                 onJobStatusChange={setLiveJobStatus}
               />
+            </div>
+          </>
+        ) : consoleState === "expanded" ? (
+          <div className="bento-card flex min-h-0 flex-1 flex-col overflow-hidden">
+            <LiveConsole
+              draftConfig={watchedConfig}
+              isValid={totalErrors === 0}
+              expanded
+              onToggleCollapse={() => setConsoleState("collapsed")}
+              onToggleExpand={() => setConsoleState("split")}
+              onJobStatusChange={setLiveJobStatus}
+            />
+          </div>
+        ) : (
+          <PanelGroup direction="vertical" autoSaveId="optobind-pipeline-v-v3">
+            <Panel defaultSize={62} minSize={24}>
+              <div className="bento-card flex h-full min-h-0 flex-col overflow-hidden">
+                <ParameterPanel
+                  form={form}
+                  selectedStage={selectedStage}
+                  targets={targets}
+                  ligands={ligands}
+                  errorsByStage={errorsByStage}
+                />
+              </div>
+            </Panel>
+            <PanelResizeHandle />
+            <Panel defaultSize={38} minSize={18}>
+              <div className="bento-card flex h-full min-h-0 flex-col overflow-hidden">
+                <LiveConsole
+                  draftConfig={watchedConfig}
+                  isValid={totalErrors === 0}
+                  onToggleCollapse={() => setConsoleState("collapsed")}
+                  onToggleExpand={() => setConsoleState("expanded")}
+                  onJobStatusChange={setLiveJobStatus}
+                />
+              </div>
             </Panel>
           </PanelGroup>
         )}

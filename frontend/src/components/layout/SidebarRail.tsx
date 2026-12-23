@@ -19,12 +19,38 @@ import type { AppView, ColabHealth } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
 import { cn, InfoTooltip } from "@/ui/design-system";
 
-const NAV_ITEMS: Array<{ id: AppView; label: string; icon: typeof LayoutDashboard; shortcut: string }> = [
-  { id: "overview", label: "Vue d'ensemble", icon: LayoutDashboard, shortcut: "1" },
-  { id: "builder", label: "Cible & Contigs", icon: Box, shortcut: "2" },
-  { id: "pipeline", label: "Pipeline Studio", icon: Activity, shortcut: "3" },
-  { id: "analytics", label: "Explorateur", icon: BarChart3, shortcut: "4" },
-  { id: "compare", label: "Comparateur", icon: Columns2, shortcut: "5" },
+interface NavGroup {
+  title: string;
+  items: Array<{
+    id: AppView;
+    label: string;
+    hint: string;
+    icon: typeof LayoutDashboard;
+    shortcut: string;
+  }>;
+}
+
+const NAV_GROUPS: NavGroup[] = [
+  {
+    title: "Tableau de bord",
+    items: [
+      { id: "overview", label: "Vue d'ensemble", hint: "KPIs & campagnes", icon: LayoutDashboard, shortcut: "1" },
+    ],
+  },
+  {
+    title: "Conception",
+    items: [
+      { id: "builder", label: "Cible & Contigs", hint: "PDB & motifs 3D", icon: Box, shortcut: "2" },
+      { id: "pipeline", label: "Pipeline Studio", hint: "Config & GPU", icon: Activity, shortcut: "3" },
+    ],
+  },
+  {
+    title: "Résultats",
+    items: [
+      { id: "analytics", label: "Explorateur", hint: "Pareto & 3D", icon: BarChart3, shortcut: "4" },
+      { id: "compare", label: "Comparateur", hint: "2–4 finalistes", icon: Columns2, shortcut: "5" },
+    ],
+  },
 ];
 
 export function SidebarRail({ colab }: { colab?: ColabHealth }) {
@@ -47,44 +73,53 @@ export function SidebarRail({ colab }: { colab?: ColabHealth }) {
   const isConnected = Boolean(colab?.connected);
   const vramTotal = colab?.vram_total_mb ?? 0;
   const vramFree = colab?.vram_free_mb ?? 0;
-  const vramUsedPct = vramTotal > 0 ? Math.max(0, Math.min(100, ((vramTotal - vramFree) / vramTotal) * 100)) : 0;
+  const vramUsedPct =
+    vramTotal > 0 ? Math.max(0, Math.min(100, ((vramTotal - vramFree) / vramTotal) * 100)) : 0;
 
   return (
     <aside
       className={cn(
         "flex h-full shrink-0 flex-col border-r border-[var(--border)] bg-[var(--bg-rail)] transition-[width] duration-200",
-        collapsed ? "w-[56px]" : "w-[224px]",
+        collapsed ? "w-[68px]" : "w-[244px]",
       )}
     >
       {/* Brand header */}
-      <div className="flex h-[48px] items-center justify-between border-b border-[var(--border)] px-3">
+      <div className="flex h-[60px] items-center justify-between px-4">
         {!collapsed && (
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-sm)] bg-[var(--accent-soft)] text-[var(--accent)]">
-              <FlaskConical className="h-3.5 w-3.5" />
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] bg-[var(--accent)] text-white shadow-xs">
+              <FlaskConical className="h-4 w-4" />
             </span>
-            <span className="truncate text-[13px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-              OptoBind Studio
-            </span>
+            <div className="min-w-0 leading-tight">
+              <div className="truncate text-[14px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                OptoBind
+              </div>
+              <div className="text-[10.5px] font-medium text-[var(--text-muted)]">
+                Protein Studio
+              </div>
+            </div>
           </div>
         )}
         <button
           type="button"
           onClick={() => setCollapsed(!collapsed)}
           aria-label={collapsed ? "Déplier la barre latérale" : "Replier la barre latérale"}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+          className={cn(
+            "flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+            collapsed && "mx-auto",
+          )}
         >
           {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
         </button>
       </div>
 
-      {/* Command Palette quick trigger */}
-      <div className="px-2 pt-2.5 pb-1">
+      {/* Quick Search Pill */}
+      <div className="px-3 pb-3">
         <button
           type="button"
           onClick={() => setCommandOpen(true)}
           className={cn(
-            "flex w-full items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 h-8 text-[12px] text-[var(--text-muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-secondary)] cursor-pointer",
+            "flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-[10px] bg-[var(--bg-subtle)] px-3 text-[12.5px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]",
             collapsed && "justify-center px-0",
           )}
           title="Palette de commandes (Ctrl+K)"
@@ -92,99 +127,117 @@ export function SidebarRail({ colab }: { colab?: ColabHealth }) {
           <Search className="h-3.5 w-3.5 shrink-0" />
           {!collapsed && (
             <>
-              <span className="flex-1 text-left">Rechercher...</span>
-              <kbd className="font-mono-num rounded border border-[var(--border)] px-1 py-0.2 text-[10px]">
-                Ctrl K
+              <span className="flex-1 text-left">Rechercher…</span>
+              <kbd className="font-mono-num rounded-[5px] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] shadow-xs">
+                ⌘K
               </kbd>
             </>
           )}
         </button>
       </div>
 
-      {/* Navigation */}
-      <nav className="flex-1 space-y-0.5 overflow-y-auto px-2 py-2" aria-label="Navigation principale">
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
-          const active = activeView === item.id;
-          const btn = (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setActiveView(item.id)}
-              aria-current={active ? "page" : undefined}
-              className={cn(
-                "relative flex h-8 w-full items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 text-[13px] font-medium transition-colors cursor-pointer",
-                collapsed && "justify-center px-0",
-                active
-                  ? "text-[var(--text-primary)]"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
-              )}
-            >
-              {active && (
-                <motion.span
-                  layoutId="sidebar-active-pill"
-                  transition={{ type: "spring", stiffness: 420, damping: 34, mass: 0.9 }}
-                  className="absolute inset-0 rounded-[var(--radius-sm)] bg-[var(--accent-soft)] border border-[var(--accent)]/25"
-                />
-              )}
-              <Icon className={cn("relative z-10 h-4 w-4 shrink-0", active && "text-[var(--accent)]")} />
-              {!collapsed && (
-                <>
-                  <span className="relative z-10 flex-1 truncate text-left">{item.label}</span>
-                  {item.id === "pipeline" && activeJobId && (
-                    <span className="relative z-10 h-1.5 w-1.5 rounded-full bg-[var(--status-pass)]" />
+      {/* Grouped Workflow Navigation */}
+      <nav className="flex-1 space-y-4 overflow-y-auto px-3 py-1" aria-label="Navigation principale">
+        {NAV_GROUPS.map((group) => (
+          <div key={group.title} className="space-y-1">
+            {!collapsed && (
+              <div className="px-2.5 pb-0.5 text-[10.5px] font-semibold tracking-[0.04em] text-[var(--text-muted)] uppercase">
+                {group.title}
+              </div>
+            )}
+            {group.items.map((item) => {
+              const Icon = item.icon;
+              const active = activeView === item.id;
+              const btn = (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveView(item.id)}
+                  aria-current={active ? "page" : undefined}
+                  className={cn(
+                    "relative flex h-9 w-full cursor-pointer items-center gap-3 rounded-[10px] px-2.5 text-[13px] font-medium transition-colors",
+                    collapsed && "justify-center px-0",
+                    active
+                      ? "text-[var(--accent)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
                   )}
-                  {item.id === "compare" && compareCount > 0 && (
-                    <span className="relative z-10 font-mono-num rounded-full bg-[var(--accent)] px-1.5 text-[10px] font-semibold text-[var(--accent-ink)]">
-                      {compareCount}
-                    </span>
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="sidebar-active-pill"
+                      transition={{ type: "spring", stiffness: 420, damping: 34, mass: 0.9 }}
+                      className="absolute inset-0 rounded-[10px] bg-[var(--accent-soft)]"
+                    />
                   )}
-                </>
-              )}
-            </button>
-          );
-          return collapsed ? (
-            <InfoTooltip key={item.id} content={`${item.label} (${item.shortcut})`} side="right">
-              {btn}
-            </InfoTooltip>
-          ) : (
-            btn
-          );
-        })}
+                  <Icon
+                    className={cn(
+                      "relative z-10 h-[17px] w-[17px] shrink-0",
+                      active ? "text-[var(--accent)]" : "text-[var(--text-muted)]",
+                    )}
+                  />
+                  {!collapsed && (
+                    <>
+                      <span className="relative z-10 flex-1 truncate text-left">{item.label}</span>
+                      {item.id === "pipeline" && activeJobId && (
+                        <span className="relative z-10 h-2 w-2 rounded-full bg-[var(--status-pass)]" />
+                      )}
+                      {item.id === "compare" && compareCount > 0 && (
+                        <span className="font-mono-num relative z-10 rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                          {compareCount}
+                        </span>
+                      )}
+                    </>
+                  )}
+                </button>
+              );
+              return collapsed ? (
+                <InfoTooltip key={item.id} content={`${item.label} (${item.shortcut})`} side="right">
+                  {btn}
+                </InfoTooltip>
+              ) : (
+                btn
+              );
+            })}
+          </div>
+        ))}
       </nav>
 
-      {/* Bottom dock: GPU + Preferences */}
-      <div className="space-y-2 border-t border-[var(--border)] p-2">
+      {/* Bottom Dock: GPU Card + Clean Controls */}
+      <div className="space-y-2.5 border-t border-[var(--border)] p-3">
         {!collapsed ? (
           <button
             type="button"
             onClick={() => setColabModalOpen(true)}
-            className="w-full rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] p-2.5 text-left transition-colors hover:border-[var(--border-strong)] cursor-pointer"
+            className="w-full cursor-pointer rounded-[12px] bg-[var(--bg-subtle)] p-3 text-left transition-colors hover:bg-[var(--bg-hover)]"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">
-                <Cpu className="h-3.5 w-3.5" />
+              <span className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-secondary)]">
+                <Cpu className="h-3.5 w-3.5 text-[var(--accent)]" />
                 GPU Runtime
               </span>
               <span
                 className={cn(
                   "h-2 w-2 rounded-full",
-                  isConnected ? "bg-[var(--status-pass)]" : "bg-[var(--text-muted)]/60",
+                  isConnected ? "bg-[var(--status-pass)]" : "bg-[var(--text-muted)]/50",
                 )}
               />
             </div>
             <div className="mt-1 truncate text-[12px] font-medium text-[var(--text-primary)]">
-              {mockMode ? "Mode Démo actif" : isConnected ? colab?.gpu_name || "Colab connecté" : "Hors ligne"}
+              {mockMode
+                ? "Mode Démo actif"
+                : isConnected
+                  ? colab?.gpu_name || "Colab connecté"
+                  : "Connecter Colab GPU"}
             </div>
             {isConnected && vramTotal > 0 && (
-              <div className="mt-1.5">
-                <div className="flex justify-between font-mono-num text-[10px] text-[var(--text-muted)]">
+              <div className="mt-2">
+                <div className="font-mono-num flex justify-between text-[10px] text-[var(--text-muted)]">
                   <span>VRAM</span>
                   <span>
                     {((vramTotal - vramFree) / 1024).toFixed(1)} / {(vramTotal / 1024).toFixed(0)} Go
                   </span>
                 </div>
-                <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-[var(--bg-hover)]">
+                <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-surface)]">
                   <div
                     className="h-full rounded-full bg-[var(--accent)] transition-[width] duration-300"
                     style={{ width: `${vramUsedPct}%` }}
@@ -194,12 +247,12 @@ export function SidebarRail({ colab }: { colab?: ColabHealth }) {
             )}
           </button>
         ) : (
-          <InfoTooltip content={isConnected ? colab?.gpu_name || "GPU connecté" : "GPU hors ligne"} side="right">
+          <InfoTooltip content={isConnected ? colab?.gpu_name || "GPU connecté" : "Connecter Colab GPU"} side="right">
             <button
               type="button"
               onClick={() => setColabModalOpen(true)}
               aria-label="Runtime GPU"
-              className="flex h-8 w-full items-center justify-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              className="flex h-9 w-full cursor-pointer items-center justify-center rounded-[10px] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
             >
               <Cpu className={cn("h-4 w-4", isConnected && "text-[var(--status-pass)]")} />
             </button>
@@ -207,15 +260,16 @@ export function SidebarRail({ colab }: { colab?: ColabHealth }) {
         )}
 
         {/* Controls row */}
-        <div className={cn("flex items-center gap-1", collapsed && "flex-col")}>
-          <InfoTooltip content={theme === "dark" ? "Passer en mode clair" : "Passer en mode sombre"} side="right">
+        <div className={cn("flex items-center gap-1 rounded-[10px] bg-[var(--bg-subtle)] p-1", collapsed && "flex-col")}>
+          <InfoTooltip content={theme === "dark" ? "Mode clair" : "Mode sombre"} side="right">
             <button
               type="button"
               onClick={toggleTheme}
               aria-label="Basculer le thème"
-              className="flex h-7 flex-1 items-center justify-center gap-1 rounded-[var(--radius-sm)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+              className="flex h-7 flex-1 cursor-pointer items-center justify-center gap-1 rounded-[7px] text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
             >
               {theme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+              {!collapsed && <span>{theme === "dark" ? "Clair" : "Sombre"}</span>}
             </button>
           </InfoTooltip>
           <InfoTooltip content={`Densité : ${density === "comfort" ? "Confort" : "Compact"}`} side="right">
@@ -223,7 +277,7 @@ export function SidebarRail({ colab }: { colab?: ColabHealth }) {
               type="button"
               onClick={toggleDensity}
               aria-label="Basculer la densité"
-              className="flex h-7 flex-1 items-center justify-center gap-1 rounded-[var(--radius-sm)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+              className="flex h-7 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[7px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
             </button>
@@ -233,7 +287,7 @@ export function SidebarRail({ colab }: { colab?: ColabHealth }) {
               type="button"
               onClick={() => setShortcutsOpen(true)}
               aria-label="Raccourcis clavier"
-              className="flex h-7 flex-1 items-center justify-center rounded-[var(--radius-sm)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+              className="flex h-7 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[7px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
             >
               <HelpCircle className="h-3.5 w-3.5" />
             </button>
@@ -245,14 +299,16 @@ export function SidebarRail({ colab }: { colab?: ColabHealth }) {
             type="button"
             onClick={() => setMockMode(!mockMode)}
             className={cn(
-              "flex h-7 w-full items-center justify-between rounded-[var(--radius-sm)] border px-2 text-[11px] font-medium transition-colors cursor-pointer",
+              "flex h-8 w-full cursor-pointer items-center justify-between rounded-[10px] px-3 text-[11.5px] font-medium transition-colors",
               mockMode
-                ? "border-[var(--status-warn)]/40 bg-[var(--status-warn-soft)] text-[var(--status-warn)]"
-                : "border-[var(--border)] bg-transparent text-[var(--text-muted)] hover:text-[var(--text-secondary)]",
+                ? "bg-[var(--status-warn-soft)] text-[var(--status-warn)]"
+                : "text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-secondary)]",
             )}
           >
-            <span>Mode Démo (mock)</span>
-            <span className="font-mono-num">{mockMode ? "ON" : "OFF"}</span>
+            <span>Mode Démo</span>
+            <span className="font-mono-num text-[10.5px] font-semibold">
+              {mockMode ? "ACTIF" : "OFF"}
+            </span>
           </button>
         )}
       </div>

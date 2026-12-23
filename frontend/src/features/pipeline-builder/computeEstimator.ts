@@ -145,12 +145,12 @@ export function estimateCampaignCost(
     : 0;
 
   const candidateSlices: Array<{ stage: StageId; label: string; minutes: number; color: string }> = [
-    { stage: "boltzgen", label: "BoltzGen", minutes: bgMin, color: "#2f8f9d" },
-    { stage: "ligandmpnn", label: "MPNN", minutes: mpnnMin + prefilterMin, color: "#4e79a7" },
-    { stage: "chai_hq", label: "Chai-1", minutes: chaiExpressMin + chaiHqMin + refineMin, color: "#65cbf3" },
-    { stage: "allostery", label: "Allostérie", minutes: allosteryMin + switchMin, color: "#d49a3a" },
-    { stage: "boltz2", label: "Boltz-2", minutes: b2Min + matMin, color: "#8c7ae6" },
-    { stage: "md_reporting", label: "MD 310 K", minutes: mdMin, color: "#2da876" },
+    { stage: "boltzgen", label: "BoltzGen", minutes: bgMin, color: "#4f46e5" },
+    { stage: "ligandmpnn", label: "MPNN", minutes: mpnnMin + prefilterMin, color: "#0ea5e9" },
+    { stage: "chai_hq", label: "Chai-1", minutes: chaiExpressMin + chaiHqMin + refineMin, color: "#38bdf8" },
+    { stage: "allostery", label: "Allostérie", minutes: allosteryMin + switchMin, color: "#f59e0b" },
+    { stage: "boltz2", label: "Boltz-2", minutes: b2Min + matMin, color: "#8b5cf6" },
+    { stage: "md_reporting", label: "MD 310 K", minutes: mdMin, color: "#10b981" },
   ];
   const rawSlices = candidateSlices.filter((s) => s.minutes > 0.05);
 

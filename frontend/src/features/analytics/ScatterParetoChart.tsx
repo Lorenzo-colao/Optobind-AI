@@ -483,13 +483,14 @@ export function ScatterParetoChart({
           </div>`;
         },
       },
+      toolbox: { show: false },
       brush: {
         toolbox: [],
         xAxisIndex: 0,
         yAxisIndex: 0,
         brushStyle: {
           borderWidth: 1,
-          color: "rgba(47, 143, 157, 0.14)",
+          color: "rgba(99, 102, 241, 0.14)",
           borderColor: c.accent,
         },
         throttleType: "debounce",
@@ -528,9 +529,9 @@ export function ScatterParetoChart({
             min: colorBounds[0],
             max: colorBounds[1],
             orient: "vertical",
-            right: 4,
+            right: 6,
             top: "middle",
-            itemHeight: 120,
+            itemHeight: 104,
             itemWidth: 10,
             text: [colorDef.shortLabel ?? "", ""],
             textStyle: { color: c.textMuted, fontSize: 10, fontFamily: "var(--font-mono)" },

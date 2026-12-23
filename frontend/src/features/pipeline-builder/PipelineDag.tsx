@@ -35,7 +35,7 @@ export function PipelineDag({
   const enabledCount = PIPELINE_STAGES.filter((s) => stageEnabled[s.id]).length;
 
   return (
-    <section className="shrink-0 border-b border-[var(--border)] bg-[var(--bg-surface)] px-4 py-3">
+    <section className="bento-card mx-6 mb-3 shrink-0 px-4 py-3">
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span className="text-[12px] font-semibold text-[var(--text-primary)]">

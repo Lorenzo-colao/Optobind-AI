@@ -1,68 +1,70 @@
-# OptoBind Studio v2 — Design System (`DESIGN.md`)
+# OptoBind Studio v3 — Design System (`DESIGN.md`)
 
-**Mode:** Operate — Scientific Instrument Workbench  
-**References:** Linear, Vercel, Raycast, Benchling, Weights & Biases, RCSB / Mol* Workbench  
+**Mode:** Modern Scientific Analytics Workbench (Setproduct Bento-inspired)  
+**References:** Setproduct Analytics (Material-X / Xela), Linear, Stripe Dashboard, Benchling, RCSB / Mol* Workbench  
 **Scope:** Complete frontend redesign (`frontend/` → compiled into `optobind_ai/web/dist/`, served by `web_server.py`). Legacy UI remains intact at `optobind_ai/web/static/` (`?legacy=1` fallback).
 
 ---
 
 ## 1. Visual World & Principles
 
-OptoBind Studio v2 is a clinical, high-density structural biology workbench built for scientists running *de novo* protein/biosensor campaigns (BoltzGen / RFdiffusion All-Atom, LigandMPNN / SolubleMPNN, Chai-1, Boltz-2, OpenMM 310 K MD).
+OptoBind Studio v3 pairs **modern Bento analytics ergonomics** with **clinical structural biology precision** for scientists running *de novo* protein/biosensor campaigns (BoltzGen / RFdiffusion All-Atom, LigandMPNN / SolubleMPNN, Chai-1, Boltz-2, OpenMM 310 K MD).
 
-- **Editorial & restrained:** Near-monochrome neutral surfaces, crisp `1px` hairlines, generous alignment rhythm, and **one single accent color** for primary actions and active states.
-- **Data owns the color:** Vivid hues are strictly reserved for scientific encodings (AlphaFold `pLDDT`, Viridis/Cividis `PAE` heatmaps, Pareto density, and semantic `PASS` / `WARN` / `FAIL` states).
+- **Floating Bento architecture:** Airy cool-alabaster ground (`#F3F5F9` light) / midnight obsidian (`#0B0E14` dark) hosting floating rounded `.bento-card` panels (`14px` radius, soft `--shadow-card` elevation, `12px`–`20px` breathing gutters) instead of edge-to-edge 1px wireframes.
+- **Luminous Indigo focus:** Near-monochrome neutral canvas + pure white/obsidian cards + **one crisp Indigo primary accent** (`#4F46E5` light / `#6366F1` dark) paired with semantic Emerald/Amber/Rose for scientific statuses.
+- **Data owns the color:** Vivid hues are reserved for scientific encodings (AlphaFold `pLDDT`, Viridis `PAE` heatmaps, Kabsch 3D superposition tints, and `PASS` / `WARN` / `FAIL` states).
 - **Zero clutter bans:**
-  - No neon purple/blue/cyan gradients, no decorative glassmorphism.
+  - No neon gradients, no decorative glassmorphism, no stacked double toolbars.
   - No kickers/eyebrows above headings; headings carry their own weight.
-  - No nested cards or ghost cards (declare elevation once: `1px` border OR subtle offset shadow, never both).
-  - No one-sided colored border bars on rounded boxes; use full borders, subtle tints, or leading icons.
+  - No nested ghost cards (`.bento-card` declares elevation once via `--shadow-card`).
   - No emoji or Unicode glyphs as UI icons; **Lucide React** is the single icon family.
-- **Browser surfaces themed:** `::selection`, `caret-color`, custom thin scrollbars, `:focus-visible` rings, `text-underline-offset`, and `tabular-nums` are all wired to design tokens.
+- **Browser surfaces themed:** `::selection`, `caret-color`, custom thin scrollbars, `:focus-visible` rings, `text-underline-offset`, and `tabular-nums` are wired to design tokens.
 
 ---
 
 ## 2. Color Tokens (CSS Variables)
 
-### Dark Mode (Default — Calibrated Slate/Zinc, never `#000000`)
+### Dark Mode (`[data-theme="dark"]` — Midnight Obsidian, never `#000000`)
 | Token | Hex | Role |
 |---|---|---|
-| `--bg-canvas` | `#0B0D10` | Primary workspace ground & Mol* dark background |
-| `--bg-rail` | `#0E1116` | Left navigation rail & anchored GPU dock |
-| `--bg-surface` | `#111419` | Primary panels, inspector, data grid |
-| `--bg-subtle` | `#171B22` | Recessed inputs, table headers, code/log wells |
-| `--bg-hover` | `#1D222B` | Interactive hover surface |
-| `--border` | `#232934` | Crisp `1px` structural hairlines |
-| `--border-strong` | `#323B4A` | Focused / active dividers & resize handles |
-| `--text-primary` | `#F1F4F8` | Primary ink, headings, active values (AAA contrast) |
-| `--text-secondary` | `#A9B4C4` | Descriptions, body labels, table cells (AA+) |
-| `--text-muted` | `#727E90` | Units, metadata, placeholders (>= 4.5:1) |
-| `--accent` | `#2F8F9D` | Single sober teal accent — primary CTAs, active tabs |
-| `--accent-hover` | `#3AA5B5` | Hover state for primary accent |
-| `--accent-soft` | `rgba(47, 143, 157, 0.14)` | Selected rows, active nav item tint |
-| `--status-pass` | `#2DA876` | Validated / PASS / connected GPU |
-| `--status-warn` | `#D49A3A` | Degraded / gray-zone / warning |
-| `--status-fail` | `#DC5B57` | Rejected / FAIL / clash / error |
+| `--bg-canvas` | `#0B0E14` | Primary workspace ground |
+| `--bg-rail` | `#10141E` | Left navigation rail |
+| `--bg-surface` | `#141925` | Floating `.bento-card` panels, inspector, data grid |
+| `--bg-subtle` | `#1B2232` | Segmented pill wells, inputs, recessed headers |
+| `--bg-hover` | `#222B3E` | Interactive hover surface |
+| `--molstar-bg` | `#111622` | Calibrated Mol* 3D dark canvas |
+| `--border` | `rgba(148,163,184,0.14)` | Subtle dividers & card edges |
+| `--border-strong` | `rgba(148,163,184,0.24)` | Active outlines & grabber pills |
+| `--text-primary` | `#F8FAFC` | Primary ink, headings, KPI numerals |
+| `--text-secondary` | `#CBD5E1` | Descriptions, body labels, table cells |
+| `--text-muted` | `#8B9BB4` | Units, metadata, placeholders |
+| `--accent` | `#6366F1` | Luminous Indigo primary accent |
+| `--accent-hover` | `#7579F7` | Hover state for primary accent |
+| `--accent-soft` | `rgba(99, 102, 241, 0.16)` | Selected pills, active nav tint |
+| `--status-pass` | `#10B981` | Validated / PASS / connected GPU |
+| `--status-warn` | `#F59E0B` | Warning / Apo superposition contrast |
+| `--status-fail` | `#F43F5E` | Rejected / FAIL / clash / error |
 
-### Light Mode (Clinical — `[data-theme="light"]`)
+### Light Mode (`[data-theme="light"]` — Airy Cool Alabaster)
 | Token | Hex | Role |
 |---|---|---|
-| `--bg-canvas` | `#F8F9FB` | Primary workspace ground & Mol* light background |
-| `--bg-rail` | `#F1F4F7` | Crisp clinical left rail |
-| `--bg-surface` | `#FFFFFF` | Elevated panels & data grid |
-| `--bg-subtle` | `#F2F4F8` | Inputs, recessed headers, log surface |
-| `--bg-hover` | `#E9EDF3` | Hover surface |
-| `--border` | `#E2E7EE` | Crisp `1px` hairlines |
-| `--border-strong` | `#C7D0DC` | Active dividers & resize handles |
-| `--text-primary` | `#11161E` | Primary ink |
-| `--text-secondary` | `#4A5565` | Body / cells |
-| `--text-muted` | `#667285` | Metadata / units (>= 4.5:1) |
-| `--accent` | `#1E6F7D` | Clinical teal accent |
-| `--accent-hover` | `#185A66` | Hover state |
-| `--accent-soft` | `rgba(30, 111, 125, 0.10)` | Active tints |
-| `--status-pass` | `#1B8158` | Validated / PASS |
-| `--status-warn` | `#A96E12` | Warning / gray-zone |
-| `--status-fail` | `#C13E3A` | FAIL / error |
+| `--bg-canvas` | `#F3F5F9` | Airy cool-alabaster ground |
+| `--bg-rail` | `#FFFFFF` | Clean white navigation rail |
+| `--bg-surface` | `#FFFFFF` | Floating pure-white `.bento-card` panels |
+| `--bg-subtle` | `#F5F7FB` | Segmented pill wells, inputs, table headers |
+| `--bg-hover` | `#EEF2F8` | Hover surface |
+| `--molstar-bg` | `#F8FAFC` | Calibrated Mol* 3D light canvas |
+| `--border` | `#E5E9F2` | Subtle hairlines |
+| `--border-strong` | `#CFD7E6` | Active dividers |
+| `--text-primary` | `#0F172A` | Primary ink |
+| `--text-secondary` | `#475569` | Body / cells |
+| `--text-muted` | `#64748B` | Metadata / units |
+| `--accent` | `#4F46E5` | Crisp Indigo primary accent |
+| `--accent-hover` | `#4338CA` | Hover state |
+| `--accent-soft` | `rgba(79, 70, 229, 0.10)` | Active tints |
+| `--status-pass` | `#059669` | Validated / PASS |
+| `--status-warn` | `#D97706` | Warning / gray-zone |
+| `--status-fail` | `#E11D48` | FAIL / error |
 
 ### Scientific Data Palettes (Reserved strictly for data)
 - **AlphaFold `pLDDT` standard:**
