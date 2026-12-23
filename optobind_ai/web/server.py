@@ -316,6 +316,155 @@ def _resolve_variant_pdb(run_dir: Path, variant_name: str, kind: str = "predicte
     return None
 
 
+def _extract_ca_atoms_from_text(text: str, fmt: str) -> tuple[dict[tuple[str, int], list[float]], list[list[float]]]:
+    """Extrait les coordonnées CA (par clé (chain, resseq) et en liste séquentielle)."""
+    by_key: dict[tuple[str, int], list[float]] = {}
+    seq: list[list[float]] = []
+    if fmt == "cif":
+        headers: list[str] = []
+        in_atom = False
+        for ln in text.splitlines():
+            s = ln.strip()
+            if s.startswith("_atom_site."):
+                in_atom = True
+                headers.append(s)
+                continue
+            if in_atom and (not s or s.startswith("#") or s.startswith("loop_")):
+                if seq:
+                    break
+                in_atom = False
+                headers = []
+                continue
+            if in_atom and headers and (s.startswith("ATOM") or s.startswith("HETATM")):
+                parts = s.split()
+                if len(parts) < len(headers):
+                    continue
+                idx = {h: i for i, h in enumerate(headers)}
+                if parts[idx.get("_atom_site.group_PDB", 0)] != "ATOM":
+                    continue
+                atom_name = parts[idx.get("_atom_site.label_atom_id", idx.get("_atom_site.auth_atom_id", 0))]
+                if atom_name != "CA":
+                    continue
+                xi, yi, zi = idx.get("_atom_site.Cartn_x"), idx.get("_atom_site.Cartn_y"), idx.get("_atom_site.Cartn_z")
+                if xi is None or yi is None or zi is None:
+                    continue
+                ch_i = idx.get("_atom_site.auth_asym_id", idx.get("_atom_site.label_asym_id"))
+                seq_i = idx.get("_atom_site.auth_seq_id", idx.get("_atom_site.label_seq_id"))
+                try:
+                    pt = [float(parts[xi]), float(parts[yi]), float(parts[zi])]
+                    rseq = int(parts[seq_i]) if seq_i is not None else len(seq) + 1
+                except ValueError:
+                    continue
+                ch = parts[ch_i] if ch_i is not None else "A"
+                if (ch, rseq) not in by_key:
+                    by_key[(ch, rseq)] = pt
+                    seq.append(pt)
+        return by_key, seq
+
+    for ln in text.splitlines():
+        if not ln.startswith("ATOM  "):
+            continue
+        if ln[12:16].strip() != "CA":
+            continue
+        ch = ln[21]
+        try:
+            rseq = int(ln[22:26].strip())
+            pt = [float(ln[30:38]), float(ln[38:46]), float(ln[46:54])]
+        except ValueError:
+            continue
+        if (ch, rseq) not in by_key:
+            by_key[(ch, rseq)] = pt
+            seq.append(pt)
+    return by_key, seq
+
+
+def _kabsch_align_structure_text(
+    mobile_text: str,
+    mobile_fmt: str,
+    ref_text: str,
+    ref_fmt: str,
+) -> tuple[str, float | None]:
+    """Superpose tous les atomes (ATOM + HETATM) de ``mobile_text`` sur ``ref_text`` par Kabsch CA."""
+    if np is None:
+        return mobile_text, None
+
+    mob_map, mob_seq = _extract_ca_atoms_from_text(mobile_text, mobile_fmt)
+    ref_map, ref_seq = _extract_ca_atoms_from_text(ref_text, ref_fmt)
+
+    common_keys = sorted(set(mob_map.keys()) & set(ref_map.keys()))
+    if len(common_keys) >= 3:
+        P = np.asarray([mob_map[k] for k in common_keys], dtype=np.float64)
+        Q = np.asarray([ref_map[k] for k in common_keys], dtype=np.float64)
+    else:
+        n = min(len(mob_seq), len(ref_seq))
+        if n < 3:
+            return mobile_text, None
+        P = np.asarray(mob_seq[:n], dtype=np.float64)
+        Q = np.asarray(ref_seq[:n], dtype=np.float64)
+
+    c_p = P.mean(axis=0)
+    c_q = Q.mean(axis=0)
+    P0 = P - c_p
+    Q0 = Q - c_q
+    H = P0.T @ Q0
+    U, _S, Vt = np.linalg.svd(H)
+    d = float(np.linalg.det(Vt.T @ U.T))
+    D = np.diag([1.0, 1.0, -1.0 if d < 0.0 else 1.0])
+    R = U @ D @ Vt
+
+    P_aligned = P0 @ R + c_q
+    ca_rmsd = float(np.sqrt(np.mean(np.sum((P_aligned - Q) ** 2, axis=1))))
+
+    if mobile_fmt == "cif":
+        out_lines: list[str] = []
+        headers: list[str] = []
+        in_atom = False
+        idx: dict[str, int] = {}
+        for ln in mobile_text.splitlines():
+            s = ln.strip()
+            if s.startswith("_atom_site."):
+                in_atom = True
+                headers.append(s)
+                idx = {h: i for i, h in enumerate(headers)}
+                out_lines.append(ln)
+                continue
+            if in_atom and (not s or s.startswith("#") or s.startswith("loop_")):
+                in_atom = False
+                headers = []
+                idx = {}
+                out_lines.append(ln)
+                continue
+            if in_atom and headers and (s.startswith("ATOM") or s.startswith("HETATM")):
+                parts = s.split()
+                xi, yi, zi = idx.get("_atom_site.Cartn_x"), idx.get("_atom_site.Cartn_y"), idx.get("_atom_site.Cartn_z")
+                if xi is not None and yi is not None and zi is not None and len(parts) >= len(headers):
+                    try:
+                        v = np.array([float(parts[xi]), float(parts[yi]), float(parts[zi])], dtype=np.float64)
+                        nv = (v - c_p) @ R + c_q
+                        parts[xi] = f"{nv[0]:.3f}"
+                        parts[yi] = f"{nv[1]:.3f}"
+                        parts[zi] = f"{nv[2]:.3f}"
+                        out_lines.append(" ".join(parts))
+                        continue
+                    except ValueError:
+                        pass
+            out_lines.append(ln)
+        return "\n".join(out_lines) + ("\n" if mobile_text.endswith("\n") else ""), round(ca_rmsd, 3)
+
+    out_lines = []
+    for ln in mobile_text.splitlines():
+        if (ln.startswith("ATOM  ") or ln.startswith("HETATM")) and len(ln) >= 54:
+            try:
+                v = np.array([float(ln[30:38]), float(ln[38:46]), float(ln[46:54])], dtype=np.float64)
+                nv = (v - c_p) @ R + c_q
+                out_lines.append(f"{ln[:30]}{nv[0]:8.3f}{nv[1]:8.3f}{nv[2]:8.3f}{ln[54:]}")
+                continue
+            except ValueError:
+                pass
+        out_lines.append(ln)
+    return "\n".join(out_lines) + ("\n" if mobile_text.endswith("\n") else ""), round(ca_rmsd, 3)
+
+
 def _available_structures(run_dir: Path, variant_name: str) -> list[str]:
     return [k for k in ALL_STRUCTURE_KINDS if _resolve_variant_pdb(run_dir, variant_name, kind=k) is not None]
 
@@ -1468,14 +1617,30 @@ async def api_run_structure(request: Request) -> JSONResponse:
 
     metal_info = analyze_metal_coordination(pdb_p)
     cys_info = analyze_cysteines(pdb_p)
+    fmt = "cif" if pdb_p.suffix.lower() in (".cif", ".mmcif") else "pdb"
+    pdb_text = pdb_p.read_text(encoding="utf-8", errors="ignore")
+
+    align_to = str(request.query_params.get("align_to", "")).strip().lower()
+    aligned_to: str | None = None
+    ca_rmsd_a: float | None = None
+    if align_to and align_to in ALL_STRUCTURE_KINDS and align_to != resolved_kind:
+        ref_p = _resolve_variant_pdb(run_dir, variant_name, kind=align_to)
+        if ref_p is not None and ref_p.is_file():
+            ref_fmt = "cif" if ref_p.suffix.lower() in (".cif", ".mmcif") else "pdb"
+            ref_text = ref_p.read_text(encoding="utf-8", errors="ignore")
+            pdb_text, ca_rmsd_a = _kabsch_align_structure_text(pdb_text, fmt, ref_text, ref_fmt)
+            if ca_rmsd_a is not None:
+                aligned_to = align_to
 
     return JSONResponse({
         "variant_name": variant_name,
         "kind": resolved_kind,
         "requested_kind": kind,
         "filename": pdb_p.name,
-        "format": "cif" if pdb_p.suffix.lower() in (".cif", ".mmcif") else "pdb",
-        "pdb_text": pdb_p.read_text(encoding="utf-8", errors="ignore"),
+        "format": fmt,
+        "pdb_text": pdb_text,
+        "aligned_to": aligned_to,
+        "ca_rmsd_a": ca_rmsd_a,
         "metal_coordination": metal_info,
         "cysteines": cys_info,
     })

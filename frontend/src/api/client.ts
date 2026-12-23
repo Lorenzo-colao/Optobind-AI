@@ -86,10 +86,17 @@ export const api = {
     return fetchJson<RunDetail>(`/api/runs/${encodeURIComponent(runId)}`);
   },
 
-  async getStructure(runId: string, variantName: string, kind: StructureKind = "predicted"): Promise<StructurePayload> {
-    if (mockEnabled) return mockAdapter.getStructure(runId, variantName, kind);
+  async getStructure(
+    runId: string,
+    variantName: string,
+    kind: StructureKind = "predicted",
+    alignTo?: StructureKind,
+  ): Promise<StructurePayload> {
+    if (mockEnabled) return mockAdapter.getStructure(runId, variantName, kind, alignTo);
+    const params = new URLSearchParams({ kind });
+    if (alignTo) params.set("align_to", alignTo);
     return fetchJson<StructurePayload>(
-      `/api/runs/${encodeURIComponent(runId)}/structure/${encodeURIComponent(variantName)}?kind=${encodeURIComponent(kind)}`,
+      `/api/runs/${encodeURIComponent(runId)}/structure/${encodeURIComponent(variantName)}?${params.toString()}`,
     );
   },
 

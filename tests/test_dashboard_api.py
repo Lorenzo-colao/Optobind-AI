@@ -474,6 +474,32 @@ class TestDashboardAPI(unittest.TestCase):
         self.assertIn("jobs", r.json())
         self.assertEqual(self.client.get("/api/jobs/nonexistent/stream").status_code, 404)
 
+    def test_structure_kabsch_align_to(self) -> None:
+        # Translate + rotate synthetic apo PDB, then verify ?align_to=predicted recovers ~0.0 Å CA RMSD
+        apo_path = self.run_dir / "pdbs" / f"{self.v1}__apo" / "pred.pdb"
+        src = apo_path.read_text(encoding="utf-8")
+        shifted_lines = []
+        for ln in src.splitlines():
+            if ln.startswith(("ATOM  ", "HETATM")) and len(ln) >= 54:
+                x = float(ln[30:38])
+                y = float(ln[38:46])
+                z = float(ln[46:54])
+                # 90-deg rotation in XY + translation (+15, -8, +4)
+                nx, ny, nz = -y + 15.0, x - 8.0, z + 4.0
+                shifted_lines.append(f"{ln[:30]}{nx:8.3f}{ny:8.3f}{nz:8.3f}{ln[54:]}")
+            else:
+                shifted_lines.append(ln)
+        apo_path.write_text("\n".join(shifted_lines) + "\n", encoding="utf-8")
+
+        r = self.client.get(
+            f"/api/runs/{self.run_id}/structure/{self.v1}?kind=apo&align_to=predicted"
+        )
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(body["aligned_to"], "predicted")
+        self.assertIsNotNone(body["ca_rmsd_a"])
+        self.assertLess(body["ca_rmsd_a"], 0.05)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

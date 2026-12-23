@@ -6,41 +6,122 @@ import {
   AlertCircle,
   Box,
   Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
   Copy,
   Dna,
   Download,
+  Eye,
+  EyeOff,
   GitCompareArrows,
+  Layers2,
   Loader2,
+  Maximize2,
+  Minimize2,
   SlidersHorizontal,
 } from "lucide-react";
 import { api } from "@/api/client";
 import type { DnaOptimizeResult, StructureKind, VariantRow } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
 import { Badge, Button, Switch, cn } from "@/ui/design-system";
-import { MolstarViewport } from "./MolstarViewport";
+import { MolstarViewport, type SuperposedStructure } from "./MolstarViewport";
 import { SequenceRibbon } from "./SequenceRibbon";
 import { PlddtChart } from "./PlddtChart";
 import { PaeHeatmap } from "./PaeHeatmap";
-import { fmtMetric, parseMetricNum } from "./molstarLoader";
+import { fmtMetric, parseMetricNum, plddtColor } from "./molstarLoader";
 
 export interface VariantInspectorProps {
   runId: string;
   variant: VariantRow | null;
   className?: string;
+  rankIndex?: number | null;
+  totalCount?: number;
+  onPrevVariant?: () => void;
+  onNextVariant?: () => void;
+  isFocus3D?: boolean;
+  onToggleFocus3D?: () => void;
 }
 
 type InspectorTab = "structure" | "pae" | "biophysics" | "dna";
+type SuperposePairId = "holo_apo" | "md_holo_apo" | "chai_boltz2";
 
-const STRUCTURE_LABELS: Array<{ kind: StructureKind; label: string }> = [
-  { kind: "predicted", label: "Chai-1 Holo" },
-  { kind: "boltz2", label: "Boltz-2" },
-  { kind: "apo", label: "Apo" },
-  { kind: "md_holo", label: "MD Holo" },
-  { kind: "md_apo", label: "MD Apo" },
-  { kind: "scaffold", label: "Scaffold" },
+interface SuperposePairDef {
+  id: SuperposePairId;
+  label: string;
+  refKind: StructureKind;
+  refLabel: string;
+  refColor: number;
+  refCss: string;
+  mobKind: StructureKind;
+  mobLabel: string;
+  mobColor: number;
+  mobCss: string;
+}
+
+const SUPERPOSE_PAIRS: SuperposePairDef[] = [
+  {
+    id: "holo_apo",
+    label: "Holo ↔ Apo",
+    refKind: "predicted",
+    refLabel: "Chai-1 Holo",
+    refColor: 0x2f8f9d,
+    refCss: "#2f8f9d",
+    mobKind: "apo",
+    mobLabel: "Apo (aligné)",
+    mobColor: 0xd49a3a,
+    mobCss: "#d49a3a",
+  },
+  {
+    id: "md_holo_apo",
+    label: "MD H↔A",
+    refKind: "md_holo",
+    refLabel: "MD Holo",
+    refColor: 0x2f8f9d,
+    refCss: "#2f8f9d",
+    mobKind: "md_apo",
+    mobLabel: "MD Apo (aligné)",
+    mobColor: 0xd49a3a,
+    mobCss: "#d49a3a",
+  },
+  {
+    id: "chai_boltz2",
+    label: "Chai ↔ B2",
+    refKind: "predicted",
+    refLabel: "Chai-1 Holo",
+    refColor: 0x2f8f9d,
+    refCss: "#2f8f9d",
+    mobKind: "boltz2",
+    mobLabel: "Boltz-2 (aligné)",
+    mobColor: 0x8c7ae6,
+    mobCss: "#8c7ae6",
+  },
 ];
 
-const INSPECTOR_TABS: Array<{ id: InspectorTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+const STRUCTURE_LABELS: Array<{ kind: StructureKind; label: string; title: string }> = [
+  { kind: "predicted", label: "Holo", title: "Chai-1 Holo" },
+  { kind: "boltz2", label: "B2", title: "Boltz-2" },
+  { kind: "apo", label: "Apo", title: "Chai-1 Apo (sans cible)" },
+  { kind: "md_holo", label: "MD Holo", title: "OpenMM MD Holo 310 K" },
+  { kind: "md_apo", label: "MD Apo", title: "OpenMM MD Apo 310 K" },
+  { kind: "scaffold", label: "Scaf", title: "Backbone BoltzGen initial" },
+];
+
+function shortVariantLabel(variantName: string, runId?: string): string {
+  if (runId && variantName.startsWith(`${runId}_`)) {
+    return variantName.slice(runId.length + 1);
+  }
+  const idx = variantName.indexOf("scaffold_");
+  if (idx > 0) return variantName.slice(idx);
+  return variantName;
+}
+
+const INSPECTOR_TABS: Array<{
+  id: InspectorTab;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
   { id: "structure", label: "3D & Séq", icon: Box },
   { id: "pae", label: "PAE & pLDDT", icon: Activity },
   { id: "biophysics", label: "Biophysique", icon: SlidersHorizontal },
@@ -82,12 +163,12 @@ function ThresholdGauge({
   return (
     <div className="space-y-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-2">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-[11.5px] font-medium text-[var(--text-secondary)] truncate">
+        <span className="truncate text-[11.5px] font-medium text-[var(--text-secondary)]">
           {label}
         </span>
         <span
           className={cn(
-            "text-[12px] font-semibold font-mono-num",
+            "font-mono-num text-[12px] font-semibold",
             ok === true
               ? "text-[var(--status-pass)]"
               : ok === false
@@ -99,7 +180,7 @@ function ThresholdGauge({
         </span>
       </div>
 
-      <div className="relative h-1.5 w-full rounded-full bg-[var(--bg-subtle)] overflow-visible">
+      <div className="relative h-1.5 w-full overflow-visible rounded-full bg-[var(--bg-subtle)]">
         {value !== null && (
           <div
             className="h-full rounded-full transition-all duration-200"
@@ -116,7 +197,7 @@ function ThresholdGauge({
         />
       </div>
 
-      <div className="flex items-center justify-between text-[10px] font-mono-num text-[var(--text-muted)]">
+      <div className="font-mono-num flex items-center justify-between text-[10px] text-[var(--text-muted)]">
         <span>
           {min}
           {unit}
@@ -134,7 +215,32 @@ function ThresholdGauge({
   );
 }
 
-export function VariantInspector({ runId, variant, className }: VariantInspectorProps) {
+function formatSignedDelta(
+  holo: number | null,
+  apo: number | null,
+  digits = 1,
+  unit = "",
+  invertSign = false,
+): { text: string; tone: "pass" | "fail" | "neutral" } {
+  if (holo === null || apo === null) return { text: "—", tone: "neutral" };
+  const diff = invertSign ? apo - holo : holo - apo;
+  const sign = diff > 0 ? "+" : "";
+  const text = `${sign}${diff.toFixed(digits)}${unit}`;
+  if (Math.abs(diff) < 1e-4) return { text, tone: "neutral" };
+  return { text, tone: diff > 0 ? "pass" : "fail" };
+}
+
+export function VariantInspector({
+  runId,
+  variant,
+  className,
+  rankIndex = null,
+  totalCount = 0,
+  onPrevVariant,
+  onNextVariant,
+  isFocus3D = false,
+  onToggleFocus3D,
+}: VariantInspectorProps) {
   const highlightedResidue = useStudioStore((s) => s.highlightedResidue);
   const setHighlightedResidue = useStudioStore((s) => s.setHighlightedResidue);
   const selectedStructureKind = useStudioStore((s) => s.selectedStructureKind);
@@ -145,6 +251,12 @@ export function VariantInspector({ runId, variant, className }: VariantInspector
   const [tab, setTab] = React.useState<InspectorTab>("structure");
   const [colorMode, setColorMode] = React.useState<"plddt" | "chain" | "spectrum" | "illustrative">("plddt");
   const [reprMode, setReprMode] = React.useState<"cartoon" | "sticks">("cartoon");
+  const [superposePair, setSuperposePair] = React.useState<SuperposePairId | null>(null);
+  const [pairVisible, setPairVisible] = React.useState<{ ref: boolean; mob: boolean }>({
+    ref: true,
+    mob: true,
+  });
+  const [ribbonOpen, setRibbonOpen] = React.useState(true);
   const [copiedSeq, setCopiedSeq] = React.useState(false);
 
   // DNA Synthesis state
@@ -155,9 +267,10 @@ export function VariantInspector({ runId, variant, className }: VariantInspector
 
   const variantName = variant?.variant_name ?? "";
 
-  // Reset DNA result when switching variant
+  // Reset DNA result and pair visibility when switching variant
   React.useEffect(() => {
     setDnaResult(null);
+    setPairVisible({ ref: true, mob: true });
   }, [variantName, runId]);
 
   const diagnosticsQuery = useQuery({
@@ -170,9 +283,27 @@ export function VariantInspector({ runId, variant, className }: VariantInspector
   const availableKinds: StructureKind[] = React.useMemo(() => {
     const fromDiag = diagnosticsQuery.data?.available_structures;
     if (fromDiag && fromDiag.length > 0) return fromDiag;
+    const fromRow = Array.isArray(variant?.available_structures)
+      ? (variant.available_structures as unknown as StructureKind[])
+      : null;
+    if (fromRow && fromRow.length > 0) return fromRow;
     if (variant?.has_predicted_pdb) return ["predicted", "scaffold"];
     return ["scaffold"];
-  }, [diagnosticsQuery.data?.available_structures, variant?.has_predicted_pdb]);
+  }, [diagnosticsQuery.data?.available_structures, variant?.available_structures, variant?.has_predicted_pdb]);
+
+  const availablePairs = React.useMemo(
+    () =>
+      SUPERPOSE_PAIRS.filter(
+        (p) => availableKinds.includes(p.refKind) && availableKinds.includes(p.mobKind),
+      ),
+    [availableKinds],
+  );
+
+  // Fall back to single-structure mode if the active superposition pair is not available on this variant
+  const activePair: SuperposePairDef | null = React.useMemo(() => {
+    if (!superposePair) return null;
+    return availablePairs.find((p) => p.id === superposePair) ?? null;
+  }, [superposePair, availablePairs]);
 
   const activeKind: StructureKind = availableKinds.includes(selectedStructureKind)
     ? selectedStructureKind
@@ -180,12 +311,61 @@ export function VariantInspector({ runId, variant, className }: VariantInspector
       ? "predicted"
       : availableKinds[0];
 
+  // Single-structure query
   const structureQuery = useQuery({
     queryKey: ["structure", runId, variantName, activeKind],
     queryFn: () => api.getStructure(runId, variantName, activeKind),
-    enabled: Boolean(runId && variantName && tab === "structure"),
+    enabled: Boolean(runId && variantName && tab === "structure" && !activePair),
     staleTime: 120_000,
   });
+
+  // Superposition pair queries (reference + Kabsch-aligned mobile structure)
+  const pairRefQuery = useQuery({
+    queryKey: ["structure", runId, variantName, activePair?.refKind ?? "predicted"],
+    queryFn: () => api.getStructure(runId, variantName, activePair!.refKind),
+    enabled: Boolean(runId && variantName && tab === "structure" && activePair),
+    staleTime: 120_000,
+  });
+
+  const pairMobQuery = useQuery({
+    queryKey: [
+      "structure",
+      runId,
+      variantName,
+      activePair?.mobKind ?? "apo",
+      "align",
+      activePair?.refKind ?? "predicted",
+    ],
+    queryFn: () => api.getStructure(runId, variantName, activePair!.mobKind, activePair!.refKind),
+    enabled: Boolean(runId && variantName && tab === "structure" && activePair),
+    staleTime: 120_000,
+  });
+
+  const superposedStructures = React.useMemo<SuperposedStructure[] | undefined>(() => {
+    if (!activePair) return undefined;
+    const out: SuperposedStructure[] = [];
+    if (pairRefQuery.data?.pdb_text) {
+      out.push({
+        id: `${variantName}:${activePair.refKind}`,
+        label: activePair.refLabel,
+        pdbText: pairRefQuery.data.pdb_text,
+        format: pairRefQuery.data.format,
+        color: activePair.refColor,
+        visible: pairVisible.ref,
+      });
+    }
+    if (pairMobQuery.data?.pdb_text) {
+      out.push({
+        id: `${variantName}:${activePair.mobKind}:aligned`,
+        label: activePair.mobLabel,
+        pdbText: pairMobQuery.data.pdb_text,
+        format: pairMobQuery.data.format,
+        color: activePair.mobColor,
+        visible: pairVisible.mob,
+      });
+    }
+    return out.length > 0 ? out : undefined;
+  }, [activePair, pairRefQuery.data, pairMobQuery.data, pairVisible, variantName]);
 
   const dnaMutation = useMutation({
     mutationFn: () =>
@@ -208,6 +388,20 @@ export function VariantInspector({ runId, variant, className }: VariantInspector
     } catch {
       /* ignore */
     }
+  };
+
+  const handleDownloadActivePdb = () => {
+    const payload = activePair ? pairRefQuery.data : structureQuery.data;
+    if (!payload?.pdb_text) return;
+    const blob = new Blob([payload.pdb_text], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = payload.filename || `${variantName}_${payload.kind}.${payload.format}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleCopyDna = async () => {
@@ -238,7 +432,7 @@ export function VariantInspector({ runId, variant, className }: VariantInspector
     return (
       <div
         className={cn(
-          "flex h-full min-h-[280px] flex-col items-center justify-center gap-2 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] px-6 text-center",
+          "flex h-full min-h-[280px] flex-col items-center justify-center gap-2 bg-[var(--bg-surface)] px-6 text-center",
           className,
         )}
       >
@@ -246,27 +440,91 @@ export function VariantInspector({ runId, variant, className }: VariantInspector
         <p className="text-[13px] font-medium text-[var(--text-primary)]">
           Aucune variante sélectionnée
         </p>
-        <p className="text-[12px] text-[var(--text-muted)] max-w-xs">
-          Cliquez sur un point du graphique ou une ligne du tableau pour inspecter la structure 3D, les scores PAE/pLDDT et la synthèse ADN.
+        <p className="max-w-xs text-[12px] text-[var(--text-muted)]">
+          Cliquez sur un point du graphique ou utilisez les flèches ↑/↓ dans le tableau pour
+          inspecter la structure 3D, la superposition Holo↔Apo et la biophysique.
         </p>
       </div>
     );
   }
 
   const passedStr = String(variant.passed ?? "").toLowerCase();
-  const isPass = passedStr === "true" || passedStr === "1" || passedStr === "pass" || passedStr === "yes";
+  const isPass =
+    passedStr === "true" || passedStr === "1" || passedStr === "pass" || passedStr === "yes";
   const inCompare = compareSelection.includes(variant.variant_name);
   const compareFull = !inCompare && compareSelection.length >= 4;
   const sequence = diagnosticsQuery.data?.sequence || variant.sequence || "";
+
+  const plddtVal = parseMetricNum(variant.plddt_mean);
+  const mrmsdVal = parseMetricNum(variant.motif_rmsd_angstrom);
+  const switchVal = parseMetricNum(variant.allosteric_switch_score);
+  const bindProbVal = parseMetricNum(variant.boltz2_bind_prob);
+  const mdLigVal =
+    diagnosticsQuery.data?.md_metrics?.holo_lig_rmsd_a ??
+    parseMetricNum(variant.md_holo_lig_rmsd_a);
+  const mdApoLigVal =
+    diagnosticsQuery.data?.md_metrics?.apo_lig_rmsd_a ??
+    parseMetricNum(variant.md_apo_lig_rmsd_a);
+  const mdScore =
+    diagnosticsQuery.data?.md_metrics?.stability_score ??
+    parseMetricNum(variant.md_stability_score);
 
   const helixPct = parseMetricNum(variant.helix_pct) ?? 0;
   const betaPct = parseMetricNum(variant.beta_pct) ?? 0;
   const coilPct = parseMetricNum(variant.coil_pct) ?? Math.max(0, 100 - helixPct - betaPct);
   const ssTotal = Math.max(1, helixPct + betaPct + coilPct);
 
-  const mdScore =
-    diagnosticsQuery.data?.md_metrics?.stability_score ??
-    parseMetricNum(variant.md_stability_score);
+  // Holo vs Apo paired biophysical metrics
+  const apoPlddt = parseMetricNum(variant.apo_plddt);
+  const apoIptm = parseMetricNum(variant.apo_iptm);
+  const apoBurial = parseMetricNum(variant.apo_ligand_burial_pct);
+  const apoPhoto = parseMetricNum(variant.apo_photophysics_score);
+  const holoIptm = parseMetricNum(variant.iptm);
+  const holoBurial = parseMetricNum(variant.ligand_burial_pct);
+  const holoPhoto = parseMetricNum(variant.photophysics_score);
+  const pocketRmsd = parseMetricNum(variant.holo_apo_pocket_rmsd);
+
+  const hasApoMetrics =
+    apoPlddt !== null ||
+    apoIptm !== null ||
+    apoBurial !== null ||
+    apoPhoto !== null ||
+    pocketRmsd !== null ||
+    mdApoLigVal !== null;
+
+  const apoComparisonRows = [
+    {
+      label: "pLDDT moyen",
+      holo: plddtVal !== null ? plddtVal.toFixed(1) : "—",
+      apo: apoPlddt !== null ? apoPlddt.toFixed(1) : "—",
+      delta: formatSignedDelta(plddtVal, apoPlddt, 1),
+    },
+    {
+      label: "ipTM interface",
+      holo: holoIptm !== null ? holoIptm.toFixed(3) : "—",
+      apo: apoIptm !== null ? apoIptm.toFixed(3) : "—",
+      delta: formatSignedDelta(holoIptm, apoIptm, 3),
+    },
+    {
+      label: "Burial ligand",
+      holo: holoBurial !== null ? `${holoBurial.toFixed(1)}%` : "—",
+      apo: apoBurial !== null ? `${apoBurial.toFixed(1)}%` : "—",
+      delta: formatSignedDelta(holoBurial, apoBurial, 1, "%"),
+    },
+    {
+      label: "Photophysique",
+      holo: holoPhoto !== null ? holoPhoto.toFixed(1) : "—",
+      apo: apoPhoto !== null ? apoPhoto.toFixed(1) : "—",
+      delta: formatSignedDelta(holoPhoto, apoPhoto, 1),
+    },
+    {
+      label: "MD Lig RMSD (310 K)",
+      holo: mdLigVal !== null ? `${mdLigVal.toFixed(2)} Å` : "—",
+      apo: mdApoLigVal !== null ? `${mdApoLigVal.toFixed(2)} Å` : "—",
+      // For a Turn-ON sensor, higher Apo Lig RMSD than Holo Lig RMSD is desirable (Apo - Holo > 0)
+      delta: formatSignedDelta(mdLigVal, mdApoLigVal, 2, " Å", true),
+    },
+  ];
 
   const specItems: Array<{ label: string; value: string }> = [
     { label: "Longueur", value: `${variant.sequence_length || sequence.length} AA` },
@@ -295,56 +553,179 @@ export function VariantInspector({ runId, variant, className }: VariantInspector
     { label: "Shift ligand", value: fmtMetric(variant.boltz2_ligand_shift_a, 2, " Å") },
   ];
 
+  const isPairLoading = Boolean(activePair && (pairRefQuery.isFetching || pairMobQuery.isFetching));
+  const alignedCaRmsd = activePair ? pairMobQuery.data?.ca_rmsd_a ?? null : null;
+
   return (
-    <div
-      className={cn(
-        "flex h-full flex-col overflow-hidden rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)]",
-        className,
-      )}
-    >
+    <div className={cn("flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)]", className)}>
       {/* Inspector Header */}
-      <div className="shrink-0 border-b border-[var(--border)] px-3.5 py-2.5 space-y-2">
+      <div className="shrink-0 space-y-2 border-b border-[var(--border)] px-3 py-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <h3 className="truncate text-[14px] font-semibold tracking-[-0.01em] text-[var(--text-primary)] font-mono-num">
-              {variant.variant_name}
+          <div className="flex min-w-0 items-center gap-1.5">
+            {rankIndex !== null && totalCount > 0 && (
+              <div className="inline-flex shrink-0 items-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-0.5">
+                <button
+                  type="button"
+                  onClick={onPrevVariant}
+                  disabled={!onPrevVariant || rankIndex <= 0}
+                  title="Candidat précédent (↑)"
+                  aria-label="Candidat précédent"
+                  className="flex h-5 w-5 items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <span className="font-mono-num px-1.5 text-[10.5px] text-[var(--text-muted)]">
+                  #{rankIndex + 1}/{totalCount}
+                </span>
+                <button
+                  type="button"
+                  onClick={onNextVariant}
+                  disabled={!onNextVariant || rankIndex >= totalCount - 1}
+                  title="Candidat suivant (↓)"
+                  aria-label="Candidat suivant"
+                  className="flex h-5 w-5 items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            <h3
+              className="font-mono-num truncate text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]"
+              title={variant.variant_name}
+            >
+              {shortVariantLabel(variant.variant_name, runId)}
             </h3>
             <Badge tone={isPass ? "pass" : "fail"} mono>
               {isPass ? "PASS" : "FAIL"}
             </Badge>
-            <span className="text-[11px] font-mono-num text-[var(--text-muted)]">
-              Score {fmtMetric(variant.composite_score, 1)}
-            </span>
           </div>
 
-          <Button
-            size="sm"
-            variant={inCompare ? "primary" : "secondary"}
-            disabled={compareFull}
-            onClick={() => toggleCompareVariant(variant.variant_name)}
-            title={
-              compareFull
-                ? "Maximum 4 variantes en comparaison"
-                : inCompare
-                  ? "Retirer de la comparaison"
-                  : "Ajouter à la comparaison"
-            }
-          >
-            <GitCompareArrows className="h-3.5 w-3.5" />
-            <span>{inCompare ? "Comparée" : "Comparer"}</span>
-          </Button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button
+              size="sm"
+              variant={inCompare ? "primary" : "secondary"}
+              disabled={compareFull}
+              onClick={() => toggleCompareVariant(variant.variant_name)}
+              className="h-7 px-2 text-[11.5px]"
+              title={
+                compareFull
+                  ? "Maximum 4 variantes en comparaison"
+                  : inCompare
+                    ? "Retirer de la comparaison"
+                    : "Ajouter à la comparaison"
+              }
+            >
+              <GitCompareArrows className="h-3.5 w-3.5" />
+              <span>{inCompare ? "Comparée" : "Comparer"}</span>
+            </Button>
+
+            {onToggleFocus3D && (
+              <Button
+                size="icon"
+                variant={isFocus3D ? "primary" : "secondary"}
+                onClick={onToggleFocus3D}
+                className="h-7 w-7"
+                title={isFocus3D ? "Revenir à la vue équilibrée" : "Agrandir l’inspecteur 3D"}
+                aria-label={isFocus3D ? "Réduire l’inspecteur 3D" : "Agrandir l’inspecteur 3D"}
+              >
+                {isFocus3D ? (
+                  <Minimize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                )}
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {/* Instant 5-KPI Scientific Summary Strip */}
+        <div className="grid grid-cols-5 divide-x divide-[var(--border)] overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)]/75">
+          <div className="px-2 py-1">
+            <div className="text-[9.5px] text-[var(--text-muted)]">Score</div>
+            <div className="font-mono-num text-[12px] font-semibold text-[var(--text-primary)]">
+              {fmtMetric(variant.composite_score, 1)}
+            </div>
+          </div>
+          <div className="px-2 py-1">
+            <div className="text-[9.5px] text-[var(--text-muted)]">pLDDT</div>
+            <div className="font-mono-num flex items-center gap-1 text-[12px] font-semibold text-[var(--text-primary)]">
+              {plddtVal !== null && (
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: plddtColor(plddtVal) }}
+                />
+              )}
+              <span>{plddtVal !== null ? plddtVal.toFixed(1) : "—"}</span>
+            </div>
+          </div>
+          <div className="px-2 py-1">
+            <div className="text-[9.5px] text-[var(--text-muted)]">mRMSD</div>
+            <div
+              className={cn(
+                "font-mono-num text-[12px] font-semibold",
+                mrmsdVal === null
+                  ? "text-[var(--text-muted)]"
+                  : mrmsdVal <= 1.5
+                    ? "text-[var(--status-pass)]"
+                    : "text-[var(--status-fail)]",
+              )}
+            >
+              {mrmsdVal !== null && mrmsdVal < 90 ? `${mrmsdVal.toFixed(2)}Å` : "—"}
+            </div>
+          </div>
+          <div className="px-2 py-1">
+            <div className="text-[9.5px] text-[var(--text-muted)]">Switch</div>
+            <div
+              className={cn(
+                "font-mono-num text-[12px] font-semibold",
+                switchVal === null
+                  ? "text-[var(--text-muted)]"
+                  : switchVal >= 20
+                    ? "text-[var(--status-pass)]"
+                    : "text-[var(--text-secondary)]",
+              )}
+            >
+              {switchVal !== null ? switchVal.toFixed(1) : "—"}
+            </div>
+          </div>
+          <div className="px-2 py-1">
+            <div className="text-[9.5px] text-[var(--text-muted)]">
+              {mdLigVal !== null ? "MD Lig" : "P(bind)"}
+            </div>
+            <div
+              className={cn(
+                "font-mono-num text-[12px] font-semibold",
+                mdLigVal !== null
+                  ? mdLigVal <= 3.5
+                    ? "text-[var(--status-pass)]"
+                    : "text-[var(--status-fail)]"
+                  : bindProbVal === null
+                    ? "text-[var(--text-muted)]"
+                    : bindProbVal >= 0.45
+                      ? "text-[var(--status-pass)]"
+                      : "text-[var(--text-secondary)]",
+              )}
+            >
+              {mdLigVal !== null
+                ? `${mdLigVal.toFixed(2)}Å`
+                : bindProbVal !== null
+                  ? bindProbVal.toFixed(2)
+                  : "—"}
+            </div>
+          </div>
         </div>
 
         {/* Fail reasons alert banner */}
-        {!isPass && variant.fail_reasons && (
-          <div className="flex items-start gap-2 rounded-[var(--radius-sm)] border border-[var(--status-fail)]/30 bg-[var(--status-fail-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--status-fail)]">
-            <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+        {!isPass && variant.fail_reasons && variant.fail_reasons !== "OK" && (
+          <div className="flex items-start gap-2 rounded-[var(--radius-sm)] border border-[var(--status-fail)]/30 bg-[var(--status-fail-soft)] px-2.5 py-1 text-[11px] text-[var(--status-fail)]">
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <span className="leading-snug">{variant.fail_reasons}</span>
           </div>
         )}
 
         {/* 4 sub-tabs with Framer Motion layoutId */}
-        <div className="flex items-center gap-1 border-t border-[var(--border)] pt-2 -mx-1 px-1 overflow-x-auto">
+        <div className="-mx-1 flex items-center gap-1 overflow-x-auto border-t border-[var(--border)] px-1 pt-1.5">
           {INSPECTOR_TABS.map((t) => {
             const Icon = t.icon;
             const active = tab === t.id;
@@ -354,17 +735,17 @@ export function VariantInspector({ runId, variant, className }: VariantInspector
                 type="button"
                 onClick={() => setTab(t.id)}
                 className={cn(
-                  "relative inline-flex shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[12px] font-medium transition-colors cursor-pointer",
+                  "relative inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 py-1 text-[12px] font-medium transition-colors",
                   active
                     ? "text-[var(--text-primary)]"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]",
+                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
                 )}
               >
                 {active && (
                   <motion.span
                     layoutId="inspector-subtab-indicator"
                     transition={{ type: "spring", stiffness: 420, damping: 34, mass: 0.9 }}
-                    className="absolute inset-0 rounded-[var(--radius-sm)] bg-[var(--accent-soft)] border border-[var(--accent)]/30"
+                    className="absolute inset-0 rounded-[var(--radius-sm)] border border-[var(--accent)]/30 bg-[var(--accent-soft)]"
                   />
                 )}
                 <Icon className={cn("relative z-10 h-3.5 w-3.5", active && "text-[var(--accent)]")} />
@@ -375,418 +756,642 @@ export function VariantInspector({ runId, variant, className }: VariantInspector
         </div>
       </div>
 
-      {/* Inspector Scrollable Body */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
-        {tab === "structure" && (
-          <div className="flex flex-col gap-3 h-full">
-            {/* Structure kind & display controls */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1">
-                {STRUCTURE_LABELS.filter((item) => availableKinds.includes(item.kind)).map(
-                  (item) => (
-                    <button
-                      key={item.kind}
-                      type="button"
-                      onClick={() => setSelectedStructureKind(item.kind)}
-                      className={cn(
-                        "rounded-[var(--radius-sm)] border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer",
-                        activeKind === item.kind
-                          ? "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
-                          : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-                      )}
-                    >
-                      {item.label}
-                    </button>
-                  ),
-                )}
-              </div>
+      {/* Inspector Body */}
+      {tab === "structure" ? (
+        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2.5">
+          {/* Structure states + 1-click Holo↔Apo superposition controls */}
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5">
+            <div className="flex flex-wrap items-center gap-1">
+              {STRUCTURE_LABELS.filter((item) => availableKinds.includes(item.kind)).map((item) => {
+                const isActive = !activePair && activeKind === item.kind;
+                return (
+                  <button
+                    key={item.kind}
+                    type="button"
+                    title={item.title}
+                    onClick={() => {
+                      setSuperposePair(null);
+                      setSelectedStructureKind(item.kind);
+                    }}
+                    className={cn(
+                      "cursor-pointer rounded-[var(--radius-sm)] border px-1.5 py-0.5 text-[11px] font-medium transition-colors",
+                      isActive
+                        ? "border-[var(--accent)]/45 bg-[var(--accent-soft)] text-[var(--accent)]"
+                        : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                    )}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
 
-              <div className="flex items-center gap-1.5">
-                <select
-                  aria-label="Coloration 3D"
-                  value={colorMode}
-                  onChange={(e) =>
-                    setColorMode(e.target.value as "plddt" | "chain" | "spectrum" | "illustrative")
-                  }
-                  className="h-7 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2 text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                >
-                  <option value="plddt">pLDDT</option>
-                  <option value="chain">Chaîne</option>
-                  <option value="spectrum">Spectre N→C</option>
-                  <option value="illustrative">Illustratif</option>
-                </select>
-                <select
-                  aria-label="Représentation 3D"
-                  value={reprMode}
-                  onChange={(e) => setReprMode(e.target.value as "cartoon" | "sticks")}
-                  className="h-7 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2 text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                >
-                  <option value="cartoon">Cartoon</option>
-                  <option value="sticks">Sticks</option>
-                </select>
-              </div>
+              {availablePairs.length > 0 && (
+                <>
+                  <span className="mx-0.5 h-4 w-px bg-[var(--border-strong)]" aria-hidden="true" />
+                  {availablePairs.map((pair) => {
+                    const isActive = activePair?.id === pair.id;
+                    return (
+                      <button
+                        key={pair.id}
+                        type="button"
+                        onClick={() => {
+                          setSuperposePair(isActive ? null : pair.id);
+                          setPairVisible({ ref: true, mob: true });
+                        }}
+                        title={`Superposer ${pair.refLabel} et ${pair.mobLabel} (alignement Kabsch Cα)`}
+                        className={cn(
+                          "inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] border px-2 py-0.5 text-[11px] font-medium transition-colors",
+                          isActive
+                            ? "border-[var(--accent)] bg-[var(--accent)] text-white"
+                            : "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--accent)]/60 hover:bg-[var(--accent-soft)]",
+                        )}
+                      >
+                        <Layers2 className="h-3 w-3" />
+                        <span>{pair.label}</span>
+                      </button>
+                    );
+                  })}
+                </>
+              )}
             </div>
 
-            {/* Mol* 3D Viewport */}
-            <div className="h-[340px] min-h-[260px] shrink-0">
-              <MolstarViewport
-                pdbText={structureQuery.data?.pdb_text ?? null}
-                format={structureQuery.data?.format ?? "pdb"}
-                filename={structureQuery.data?.filename ?? variant.variant_name}
-                colorMode={colorMode}
-                reprMode={reprMode}
-                highlightedResidue={highlightedResidue}
-                emptyMessage={
-                  structureQuery.isFetching
-                    ? "Chargement de la structure 3D…"
-                    : structureQuery.isError
-                      ? "Impossible de charger ce fichier structurel."
-                      : "Aucune structure 3D disponible pour ce mode."
-                }
-              />
+            <div className="flex items-center gap-1">
+              {!activePair && (
+                <>
+                  <select
+                    aria-label="Coloration 3D"
+                    value={colorMode}
+                    onChange={(e) =>
+                      setColorMode(e.target.value as "plddt" | "chain" | "spectrum" | "illustrative")
+                    }
+                    className="h-6 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                  >
+                    <option value="plddt">pLDDT</option>
+                    <option value="chain">Chaîne</option>
+                    <option value="spectrum">Spectre N→C</option>
+                    <option value="illustrative">Illustratif</option>
+                  </select>
+                  <select
+                    aria-label="Représentation 3D"
+                    value={reprMode}
+                    onChange={(e) => setReprMode(e.target.value as "cartoon" | "sticks")}
+                    className="h-6 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                  >
+                    <option value="cartoon">Cartoon</option>
+                    <option value="sticks">Sticks</option>
+                  </select>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={handleDownloadActivePdb}
+                disabled={!(activePair ? pairRefQuery.data?.pdb_text : structureQuery.data?.pdb_text)}
+                title="Télécharger la structure affichée (PDB/CIF)"
+                aria-label="Télécharger PDB"
+                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              >
+                <Download className="h-3 w-3" />
+              </button>
             </div>
-
-            {/* Synchronized Sequence Ribbon */}
-            <SequenceRibbon
-              sequence={sequence}
-              perResiduePlddt={diagnosticsQuery.data?.per_residue_plddt ?? []}
-              motifPositions={diagnosticsQuery.data?.motif_positions ?? []}
-              pocketPositions={diagnosticsQuery.data?.pocket_positions ?? []}
-              liabilityPositions={diagnosticsQuery.data?.liability_positions ?? []}
-              highlightedResidue={highlightedResidue}
-              onSelectResidue={(res) => setHighlightedResidue(res)}
-            />
           </div>
-        )}
 
-        {tab === "pae" && (
-          <div className="space-y-3">
-            {diagnosticsQuery.isFetching && !diagnosticsQuery.data ? (
-              <div className="flex h-[220px] items-center justify-center gap-2 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-muted)]">
-                <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
-                <span>Chargement des diagnostics PAE &amp; pLDDT…</span>
-              </div>
-            ) : (
-              <>
-                <PlddtChart
-                  values={diagnosticsQuery.data?.per_residue_plddt ?? []}
-                  highlightedResidue={highlightedResidue}
-                  onSelectResidue={(res) => setHighlightedResidue(res)}
-                />
-                <PaeHeatmap
-                  matrix={diagnosticsQuery.data?.pae_matrix ?? null}
-                  stride={diagnosticsQuery.data?.pae_stride ?? 1}
-                  onSelectResidue={(res) => setHighlightedResidue(res)}
-                />
-              </>
-            )}
-          </div>
-        )}
-
-        {tab === "biophysics" && (
-          <div className="space-y-3">
-            {/* Threshold gauge bars */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <ThresholdGauge
-                label="pLDDT moyen"
-                value={parseMetricNum(variant.plddt_mean)}
-                min={0}
-                max={100}
-                threshold={85}
-                mode="gte"
-              />
-              <ThresholdGauge
-                label="mRMSD motif"
-                value={parseMetricNum(variant.motif_rmsd_angstrom)}
-                unit=" Å"
-                min={0}
-                max={4}
-                threshold={1.5}
-                mode="lte"
-                digits={2}
-              />
-              <ThresholdGauge
-                label="RMSD global"
-                value={parseMetricNum(variant.rmsd_angstrom)}
-                unit=" Å"
-                min={0}
-                max={6}
-                threshold={2.0}
-                mode="lte"
-                digits={2}
-              />
-              <ThresholdGauge
-                label="Burial ligand"
-                value={parseMetricNum(variant.ligand_burial_pct)}
-                unit="%"
-                min={0}
-                max={100}
-                threshold={45}
-                mode="gte"
-              />
-              <ThresholdGauge
-                label="Photophysique"
-                value={parseMetricNum(variant.photophysics_score)}
-                min={0}
-                max={100}
-                threshold={35}
-                mode="gte"
-              />
-              <ThresholdGauge
-                label="Switch allostérique"
-                value={parseMetricNum(variant.allosteric_switch_score)}
-                min={0}
-                max={100}
-                threshold={20}
-                mode="gte"
-              />
-              <ThresholdGauge
-                label="Boltz-2 P(bind)"
-                value={parseMetricNum(variant.boltz2_bind_prob)}
-                min={0}
-                max={1}
-                threshold={0.5}
-                mode="gte"
-                digits={2}
-              />
-              <ThresholdGauge
-                label="MD Score (310 K)"
-                value={mdScore}
-                min={0}
-                max={100}
-                threshold={55}
-                mode="gte"
-              />
-            </div>
-
-            {/* Secondary structure H / E / C bar */}
-            <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] p-2.5 space-y-2">
-              <div className="flex items-center justify-between text-[11.5px]">
-                <span className="font-medium text-[var(--text-primary)]">
-                  Structure secondaire
-                </span>
-                <div className="flex items-center gap-3 font-mono-num text-[11px] text-[var(--text-secondary)]">
-                  <span className="inline-flex items-center gap-1">
-                    <span className="h-2 w-2 rounded-[2px] bg-[#2f8f9d]" />H {helixPct.toFixed(1)}%
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <span className="h-2 w-2 rounded-[2px] bg-[#d49a3a]" />E {betaPct.toFixed(1)}%
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <span className="h-2 w-2 rounded-[2px] bg-[#7b8799]" />C {coilPct.toFixed(1)}%
-                  </span>
-                </div>
-              </div>
-              <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
-                <div
-                  className="h-full bg-[#2f8f9d]"
-                  style={{ width: `${(helixPct / ssTotal) * 100}%` }}
-                />
-                <div
-                  className="h-full bg-[#d49a3a]"
-                  style={{ width: `${(betaPct / ssTotal) * 100}%` }}
-                />
-                <div
-                  className="h-full bg-[#7b8799]"
-                  style={{ width: `${(coilPct / ssTotal) * 100}%` }}
-                />
-              </div>
-            </div>
-
-            {/* Full physico-chemical spec grid */}
-            <div className="grid grid-cols-2 gap-1.5">
-              {specItems.map((item) => (
-                <div
-                  key={item.label}
-                  className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)]/55 px-2.5 py-1.5 text-[11.5px]"
-                >
-                  <span className="text-[var(--text-muted)] truncate">{item.label}</span>
-                  <span className="font-mono-num font-medium text-[var(--text-primary)] whitespace-nowrap">
-                    {item.value}
-                  </span>
-                </div>
-              ))}
-            </div>
-
-            {/* Raw AA sequence box */}
-            <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-2.5 space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
-                  Séquence brute ({sequence.length} AA)
-                </span>
+          {/* Active Superposition Controls + Live Δ Holo/Apo Strip */}
+          {activePair && (
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--accent)]/30 bg-[var(--accent-soft)]/50 px-2.5 py-1.5 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={handleCopySequence}
-                  className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--border)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                  onClick={() => setPairVisible((v) => ({ ...v, ref: !v.ref }))}
+                  className={cn(
+                    "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium transition-opacity",
+                    !pairVisible.ref && "opacity-45",
+                  )}
                 >
-                  {copiedSeq ? (
-                    <>
-                      <Check className="h-3 w-3 text-[var(--status-pass)]" />
-                      <span>Copié</span>
-                    </>
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ backgroundColor: activePair.refCss }}
+                  />
+                  <span>{activePair.refLabel}</span>
+                  {pairVisible.ref ? (
+                    <Eye className="h-3 w-3 text-[var(--text-muted)]" />
                   ) : (
-                    <>
-                      <Copy className="h-3 w-3" />
-                      <span>Copier</span>
-                    </>
+                    <EyeOff className="h-3 w-3 text-[var(--text-muted)]" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPairVisible((v) => ({ ...v, mob: !v.mob }))}
+                  className={cn(
+                    "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium transition-opacity",
+                    !pairVisible.mob && "opacity-45",
+                  )}
+                >
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ backgroundColor: activePair.mobCss }}
+                  />
+                  <span>{activePair.mobLabel}</span>
+                  {pairVisible.mob ? (
+                    <Eye className="h-3 w-3 text-[var(--text-muted)]" />
+                  ) : (
+                    <EyeOff className="h-3 w-3 text-[var(--text-muted)]" />
                   )}
                 </button>
               </div>
-              <p className="break-all font-mono-num text-[11px] leading-relaxed text-[var(--text-primary)] select-all">
-                {sequence || "—"}
-              </p>
-            </div>
-          </div>
-        )}
 
-        {tab === "dna" && (
-          <div className="space-y-3">
-            <div className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-subtle)]/40 p-3 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="space-y-1">
-                  <label className="text-[11.5px] font-medium text-[var(--text-secondary)]">
-                    Organisme hôte
-                  </label>
-                  <div className="flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] p-0.5">
-                    <button
-                      type="button"
-                      onClick={() => setDnaHost("ecoli")}
-                      className={cn(
-                        "rounded-[4px] px-2.5 py-1 text-[11.5px] font-medium transition-colors cursor-pointer",
-                        dnaHost === "ecoli"
-                          ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                          : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-                      )}
-                    >
-                      E. coli BL21(DE3)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDnaHost("hek293")}
-                      className={cn(
-                        "rounded-[4px] px-2.5 py-1 text-[11.5px] font-medium transition-colors cursor-pointer",
-                        dnaHost === "hek293"
-                          ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                          : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-                      )}
-                    >
-                      HEK293
-                    </button>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2.5 pt-4">
-                  <Switch
-                    id="his-tev-switch"
-                    checked={addHisTev}
-                    onCheckedChange={setAddHisTev}
-                  />
-                  <label
-                    htmlFor="his-tev-switch"
-                    className="text-[12px] text-[var(--text-primary)] cursor-pointer select-none"
-                  >
-                    Ajouter tag His6-TEV (N-ter)
-                  </label>
-                </div>
+              <div className="font-mono-num flex flex-wrap items-center gap-2.5 text-[11px] text-[var(--text-secondary)]">
+                {alignedCaRmsd !== null && (
+                  <span>
+                    Cα RMSD{" "}
+                    <strong className="text-[var(--text-primary)]">{alignedCaRmsd.toFixed(2)} Å</strong>
+                  </span>
+                )}
+                {activePair.id === "holo_apo" && (
+                  <>
+                    {pocketRmsd !== null && (
+                      <span>
+                        ΔPoche{" "}
+                        <strong className="text-[var(--text-primary)]">{pocketRmsd.toFixed(2)} Å</strong>
+                      </span>
+                    )}
+                    {variant.delta_photophysics_on_off && (
+                      <span>
+                        ΔPhoto{" "}
+                        <strong className="text-[var(--text-primary)]">
+                          {variant.delta_photophysics_on_off}
+                        </strong>
+                      </span>
+                    )}
+                  </>
+                )}
+                {activePair.id === "md_holo_apo" && mdLigVal !== null && mdApoLigVal !== null && (
+                  <span>
+                    Lig Holo→Apo{" "}
+                    <strong className="text-[var(--text-primary)]">
+                      {mdLigVal.toFixed(2)} → {mdApoLigVal.toFixed(2)} Å
+                    </strong>
+                  </span>
+                )}
+                {activePair.id === "chai_boltz2" && variant.boltz2_ligand_shift_a && (
+                  <span>
+                    Shift Lig{" "}
+                    <strong className="text-[var(--text-primary)]">
+                      {fmtMetric(variant.boltz2_ligand_shift_a, 2, " Å")}
+                    </strong>
+                  </span>
+                )}
               </div>
+            </div>
+          )}
 
-              <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border)]">
-                <span className="text-[11px] text-[var(--text-muted)] font-mono-num">
-                  Entrée : {sequence.length} AA{addHisTev ? " (+14 AA His6-TEV)" : ""}
-                </span>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={!sequence || dnaMutation.isPending}
-                  onClick={() => dnaMutation.mutate()}
+          {/* Full-Height Responsive Mol* 3D Viewport */}
+          <div className="min-h-[240px] flex-1">
+            <MolstarViewport
+              pdbText={activePair ? undefined : (structureQuery.data?.pdb_text ?? null)}
+              format={activePair ? undefined : (structureQuery.data?.format ?? "pdb")}
+              filename={structureQuery.data?.filename ?? variant.variant_name}
+              structures={activePair ? superposedStructures : undefined}
+              colorMode={colorMode}
+              reprMode={reprMode}
+              highlightedResidue={highlightedResidue}
+              className="h-full w-full"
+              emptyMessage={
+                isPairLoading || structureQuery.isFetching
+                  ? "Chargement de la structure 3D…"
+                  : structureQuery.isError || pairRefQuery.isError || pairMobQuery.isError
+                    ? "Impossible de charger ce fichier structurel."
+                    : "Aucune structure 3D disponible pour ce mode."
+              }
+            />
+          </div>
+
+          {/* Collapsible Synchronized Sequence Ribbon */}
+          <div className="shrink-0">
+            {ribbonOpen ? (
+              <div className="relative">
+                <SequenceRibbon
+                  sequence={sequence}
+                  perResiduePlddt={diagnosticsQuery.data?.per_residue_plddt ?? []}
+                  motifPositions={diagnosticsQuery.data?.motif_positions ?? []}
+                  pocketPositions={diagnosticsQuery.data?.pocket_positions ?? []}
+                  liabilityPositions={diagnosticsQuery.data?.liability_positions ?? []}
+                  highlightedResidue={highlightedResidue}
+                  onSelectResidue={(res) => setHighlightedResidue(res)}
+                />
+                <button
+                  type="button"
+                  onClick={() => setRibbonOpen(false)}
+                  title="Réduire le ruban de séquence pour agrandir la vue 3D"
+                  className="absolute top-1.5 right-[92px] inline-flex cursor-pointer items-center gap-0.5 rounded-[4px] border border-[var(--border)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 >
-                  {dnaMutation.isPending ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Dna className="h-3.5 w-3.5" />
-                  )}
-                  <span>Optimiser l’ADN</span>
-                </Button>
+                  <ChevronDown className="h-3 w-3" />
+                </button>
               </div>
-            </div>
-
-            {dnaMutation.isError && (
-              <div className="flex items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--status-fail)]/30 bg-[var(--status-fail-soft)] px-3 py-2 text-[12px] text-[var(--status-fail)]">
-                <AlertCircle className="h-4 w-4 shrink-0" />
-                <span>
-                  {dnaMutation.error instanceof Error
-                    ? dnaMutation.error.message
-                    : "Erreur lors de l’optimisation de codons."}
+            ) : (
+              <button
+                type="button"
+                onClick={() => setRibbonOpen(true)}
+                className="flex w-full cursor-pointer items-center justify-between rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                <span className="font-mono-num">
+                  Ruban de séquence ({sequence.length} AA) — cliquer pour afficher
                 </span>
-              </div>
-            )}
-
-            {dnaResult && (
-              <div className="space-y-3 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] p-3">
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1.5">
-                    <div className="text-[10.5px] text-[var(--text-muted)]">Longueur</div>
-                    <div className="text-[13px] font-semibold font-mono-num text-[var(--text-primary)]">
-                      {dnaResult.dna_length_bp} bp
-                    </div>
-                  </div>
-                  <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1.5">
-                    <div className="text-[10.5px] text-[var(--text-muted)]">Taux GC</div>
-                    <div className="text-[13px] font-semibold font-mono-num text-[var(--text-primary)]">
-                      {dnaResult.gc_percent.toFixed(1)}%
-                    </div>
-                  </div>
-                  <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1.5">
-                    <div className="text-[10.5px] text-[var(--text-muted)]">CAI</div>
-                    <div className="text-[13px] font-semibold font-mono-num text-[var(--text-primary)]">
-                      {dnaResult.cai !== undefined ? dnaResult.cai.toFixed(2) : "—"}
-                    </div>
-                  </div>
-                  <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1.5">
-                    <div className="text-[10.5px] text-[var(--text-muted)]">Sites retirés</div>
-                    <div className="text-[12px] font-medium font-mono-num text-[var(--text-primary)] truncate">
-                      {dnaResult.removed_sites && dnaResult.removed_sites.length > 0
-                        ? dnaResult.removed_sites.join(", ")
-                        : "Aucun"}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
-                      Séquence codante (FASTA)
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <Button size="sm" variant="secondary" onClick={handleCopyDna}>
-                        {copiedDna ? (
-                          <>
-                            <Check className="h-3.5 w-3.5 text-[var(--status-pass)]" />
-                            <span>Copié</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="h-3.5 w-3.5" />
-                            <span>Copier FASTA</span>
-                          </>
-                        )}
-                      </Button>
-                      <Button size="sm" variant="secondary" onClick={handleDownloadFasta}>
-                        <Download className="h-3.5 w-3.5" />
-                        <span>Télécharger</span>
-                      </Button>
-                    </div>
-                  </div>
-
-                  <pre className="max-h-[200px] overflow-auto rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-2.5 font-mono-num text-[11px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-all select-all">
-                    {dnaResult.fasta}
-                  </pre>
-                </div>
-              </div>
+                <ChevronUp className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+              </button>
             )}
           </div>
-        )}
-      </div>
+        </div>
+      ) : (
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+          {tab === "pae" && (
+            <div className="space-y-3">
+              {diagnosticsQuery.isFetching && !diagnosticsQuery.data ? (
+                <div className="flex h-[220px] items-center justify-center gap-2 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-muted)]">
+                  <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
+                  <span>Chargement des diagnostics PAE &amp; pLDDT…</span>
+                </div>
+              ) : (
+                <>
+                  <PlddtChart
+                    values={diagnosticsQuery.data?.per_residue_plddt ?? []}
+                    highlightedResidue={highlightedResidue}
+                    onSelectResidue={(res) => setHighlightedResidue(res)}
+                  />
+                  <PaeHeatmap
+                    matrix={diagnosticsQuery.data?.pae_matrix ?? null}
+                    stride={diagnosticsQuery.data?.pae_stride ?? 1}
+                    onSelectResidue={(res) => setHighlightedResidue(res)}
+                  />
+                </>
+              )}
+            </div>
+          )}
+
+          {tab === "biophysics" && (
+            <div className="space-y-3">
+              {/* Holo vs Apo dedicated comparative table */}
+              {hasApoMetrics && (
+                <div className="overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)]">
+                  <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1.5">
+                    <span className="text-[11.5px] font-semibold text-[var(--text-primary)]">
+                      Comparaison d’états Holo (ON) ↔ Apo (OFF)
+                    </span>
+                    <div className="font-mono-num flex items-center gap-2 text-[10.5px] text-[var(--text-muted)]">
+                      {pocketRmsd !== null && <span>ΔPoche {pocketRmsd.toFixed(2)} Å</span>}
+                      {availablePairs.some((p) => p.id === "holo_apo") && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSuperposePair("holo_apo");
+                            setTab("structure");
+                          }}
+                          className="cursor-pointer rounded border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)] hover:bg-[var(--accent)] hover:text-white"
+                        >
+                          Voir en 3D
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="divide-y divide-[var(--border)] text-[11.5px]">
+                    <div className="grid grid-cols-4 bg-[var(--bg-subtle)]/40 px-2.5 py-1 text-[10px] font-medium text-[var(--text-muted)]">
+                      <span>Métrique</span>
+                      <span className="text-right">Holo</span>
+                      <span className="text-right">Apo</span>
+                      <span className="text-right">Δ ON–OFF</span>
+                    </div>
+                    {apoComparisonRows.map((row) => (
+                      <div
+                        key={row.label}
+                        className="grid grid-cols-4 items-center px-2.5 py-1.5"
+                      >
+                        <span className="truncate text-[var(--text-secondary)]">{row.label}</span>
+                        <span className="font-mono-num text-right text-[var(--text-primary)]">
+                          {row.holo}
+                        </span>
+                        <span className="font-mono-num text-right text-[var(--text-secondary)]">
+                          {row.apo}
+                        </span>
+                        <span
+                          className={cn(
+                            "font-mono-num text-right font-medium",
+                            row.delta.tone === "pass"
+                              ? "text-[var(--status-pass)]"
+                              : row.delta.tone === "fail"
+                                ? "text-[var(--status-fail)]"
+                                : "text-[var(--text-muted)]",
+                          )}
+                        >
+                          {row.delta.text}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Threshold gauge bars */}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <ThresholdGauge
+                  label="pLDDT moyen"
+                  value={plddtVal}
+                  min={0}
+                  max={100}
+                  threshold={85}
+                  mode="gte"
+                />
+                <ThresholdGauge
+                  label="mRMSD motif"
+                  value={mrmsdVal}
+                  unit=" Å"
+                  min={0}
+                  max={4}
+                  threshold={1.5}
+                  mode="lte"
+                  digits={2}
+                />
+                <ThresholdGauge
+                  label="RMSD global"
+                  value={parseMetricNum(variant.rmsd_angstrom)}
+                  unit=" Å"
+                  min={0}
+                  max={6}
+                  threshold={2.0}
+                  mode="lte"
+                  digits={2}
+                />
+                <ThresholdGauge
+                  label="Burial ligand"
+                  value={holoBurial}
+                  unit="%"
+                  min={0}
+                  max={100}
+                  threshold={45}
+                  mode="gte"
+                />
+                <ThresholdGauge
+                  label="Photophysique"
+                  value={holoPhoto}
+                  min={0}
+                  max={100}
+                  threshold={35}
+                  mode="gte"
+                />
+                <ThresholdGauge
+                  label="Switch allostérique"
+                  value={switchVal}
+                  min={0}
+                  max={100}
+                  threshold={20}
+                  mode="gte"
+                />
+                <ThresholdGauge
+                  label="Boltz-2 P(bind)"
+                  value={bindProbVal}
+                  min={0}
+                  max={1}
+                  threshold={0.45}
+                  mode="gte"
+                  digits={2}
+                />
+                <ThresholdGauge
+                  label="MD Score (310 K)"
+                  value={mdScore}
+                  min={0}
+                  max={100}
+                  threshold={45}
+                  mode="gte"
+                />
+              </div>
+
+              {/* Secondary structure H / E / C bar */}
+              <div className="space-y-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] p-2.5">
+                <div className="flex items-center justify-between text-[11.5px]">
+                  <span className="font-medium text-[var(--text-primary)]">
+                    Structure secondaire
+                  </span>
+                  <div className="font-mono-num flex items-center gap-3 text-[11px] text-[var(--text-secondary)]">
+                    <span className="inline-flex items-center gap-1">
+                      <span className="h-2 w-2 rounded-[2px] bg-[#2f8f9d]" />H {helixPct.toFixed(1)}%
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="h-2 w-2 rounded-[2px] bg-[#d49a3a]" />E {betaPct.toFixed(1)}%
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="h-2 w-2 rounded-[2px] bg-[#7b8799]" />C {coilPct.toFixed(1)}%
+                    </span>
+                  </div>
+                </div>
+                <div className="flex h-2 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                  <div
+                    className="h-full bg-[#2f8f9d]"
+                    style={{ width: `${(helixPct / ssTotal) * 100}%` }}
+                  />
+                  <div
+                    className="h-full bg-[#d49a3a]"
+                    style={{ width: `${(betaPct / ssTotal) * 100}%` }}
+                  />
+                  <div
+                    className="h-full bg-[#7b8799]"
+                    style={{ width: `${(coilPct / ssTotal) * 100}%` }}
+                  />
+                </div>
+              </div>
+
+              {/* Full physico-chemical spec grid */}
+              <div className="grid grid-cols-2 gap-1.5">
+                {specItems.map((item) => (
+                  <div
+                    key={item.label}
+                    className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)]/55 px-2.5 py-1.5 text-[11.5px]"
+                  >
+                    <span className="truncate text-[var(--text-muted)]">{item.label}</span>
+                    <span className="font-mono-num whitespace-nowrap font-medium text-[var(--text-primary)]">
+                      {item.value}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              {/* Raw AA sequence box */}
+              <div className="space-y-1.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                    Séquence brute ({sequence.length} AA)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCopySequence}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-[4px] border border-[var(--border)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  >
+                    {copiedSeq ? (
+                      <>
+                        <Check className="h-3 w-3 text-[var(--status-pass)]" />
+                        <span>Copié</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" />
+                        <span>Copier</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+                <p className="font-mono-num break-all text-[11px] leading-relaxed text-[var(--text-primary)] select-all">
+                  {sequence || "—"}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {tab === "dna" && (
+            <div className="space-y-3">
+              <div className="space-y-3 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-subtle)]/40 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                      Organisme hôte
+                    </label>
+                    <div className="flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setDnaHost("ecoli")}
+                        className={cn(
+                          "cursor-pointer rounded-[4px] px-2.5 py-1 text-[11.5px] font-medium transition-colors",
+                          dnaHost === "ecoli"
+                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                        )}
+                      >
+                        E. coli BL21(DE3)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDnaHost("hek293")}
+                        className={cn(
+                          "cursor-pointer rounded-[4px] px-2.5 py-1 text-[11.5px] font-medium transition-colors",
+                          dnaHost === "hek293"
+                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                        )}
+                      >
+                        HEK293
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2.5 pt-4">
+                    <Switch
+                      id="his-tev-switch"
+                      checked={addHisTev}
+                      onCheckedChange={setAddHisTev}
+                    />
+                    <label
+                      htmlFor="his-tev-switch"
+                      className="cursor-pointer text-[12px] text-[var(--text-primary)] select-none"
+                    >
+                      Ajouter tag His6-TEV (N-ter)
+                    </label>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-1">
+                  <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
+                    Entrée : {sequence.length} AA{addHisTev ? " (+14 AA His6-TEV)" : ""}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={!sequence || dnaMutation.isPending}
+                    onClick={() => dnaMutation.mutate()}
+                  >
+                    {dnaMutation.isPending ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Dna className="h-3.5 w-3.5" />
+                    )}
+                    <span>Optimiser l’ADN</span>
+                  </Button>
+                </div>
+              </div>
+
+              {dnaMutation.isError && (
+                <div className="flex items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--status-fail)]/30 bg-[var(--status-fail-soft)] px-3 py-2 text-[12px] text-[var(--status-fail)]">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>
+                    {dnaMutation.error instanceof Error
+                      ? dnaMutation.error.message
+                      : "Erreur lors de l’optimisation de codons."}
+                  </span>
+                </div>
+              )}
+
+              {dnaResult && (
+                <div className="space-y-3 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] p-3">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1.5">
+                      <div className="text-[10.5px] text-[var(--text-muted)]">Longueur</div>
+                      <div className="font-mono-num text-[13px] font-semibold text-[var(--text-primary)]">
+                        {dnaResult.dna_length_bp} bp
+                      </div>
+                    </div>
+                    <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1.5">
+                      <div className="text-[10.5px] text-[var(--text-muted)]">Taux GC</div>
+                      <div className="font-mono-num text-[13px] font-semibold text-[var(--text-primary)]">
+                        {dnaResult.gc_percent.toFixed(1)}%
+                      </div>
+                    </div>
+                    <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1.5">
+                      <div className="text-[10.5px] text-[var(--text-muted)]">CAI</div>
+                      <div className="font-mono-num text-[13px] font-semibold text-[var(--text-primary)]">
+                        {dnaResult.cai !== undefined ? dnaResult.cai.toFixed(2) : "—"}
+                      </div>
+                    </div>
+                    <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1.5">
+                      <div className="text-[10.5px] text-[var(--text-muted)]">Sites retirés</div>
+                      <div className="font-mono-num truncate text-[12px] font-medium text-[var(--text-primary)]">
+                        {dnaResult.removed_sites && dnaResult.removed_sites.length > 0
+                          ? dnaResult.removed_sites.join(", ")
+                          : "Aucun"}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                        Séquence codante (FASTA)
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <Button size="sm" variant="secondary" onClick={handleCopyDna}>
+                          {copiedDna ? (
+                            <>
+                              <Check className="h-3.5 w-3.5 text-[var(--status-pass)]" />
+                              <span>Copié</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3.5 w-3.5" />
+                              <span>Copier FASTA</span>
+                            </>
+                          )}
+                        </Button>
+                        <Button size="sm" variant="secondary" onClick={handleDownloadFasta}>
+                          <Download className="h-3.5 w-3.5" />
+                          <span>Télécharger</span>
+                        </Button>
+                      </div>
+                    </div>
+
+                    <pre className="font-mono-num max-h-[200px] overflow-auto rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-2.5 text-[11px] leading-relaxed whitespace-pre-wrap break-all text-[var(--text-primary)] select-all">
+                      {dnaResult.fasta}
+                    </pre>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

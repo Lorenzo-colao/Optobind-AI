@@ -30,8 +30,26 @@ export default function App() {
         pipeline: <PipelineBuilderView />,
         analytics: (
           <AnalyticsExplorerView
-            inspectorSlot={({ runId, variant }) => (
-              <VariantInspector runId={runId} variant={variant} />
+            inspectorSlot={({
+              runId,
+              variant,
+              rankIndex,
+              totalCount,
+              onPrevVariant,
+              onNextVariant,
+              isFocus3D,
+              onToggleFocus3D,
+            }) => (
+              <VariantInspector
+                runId={runId}
+                variant={variant}
+                rankIndex={rankIndex}
+                totalCount={totalCount}
+                onPrevVariant={onPrevVariant}
+                onNextVariant={onNextVariant}
+                isFocus3D={isFocus3D}
+                onToggleFocus3D={onToggleFocus3D}
+              />
             )}
           />
         ),

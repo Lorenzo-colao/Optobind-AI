@@ -1,6 +1,6 @@
 import * as React from "react";
 import * as echarts from "echarts";
-import { BoxSelect, TrendingUp, X } from "lucide-react";
+import { ArrowLeftRight, BoxSelect, TrendingUp, X } from "lucide-react";
 import type { VariantRow } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
 import { Button, cn } from "@/ui/design-system";
@@ -17,9 +17,7 @@ import {
 } from "./metrics";
 
 export interface ScatterParetoChartProps {
-  /** All rows for the current run (used for reference & Pareto calculation when unfiltered). */
   allRows: VariantRow[];
-  /** Currently filtered rows displayed prominently. */
   filteredRows: VariantRow[];
   className?: string;
 }
@@ -38,6 +36,45 @@ const COLOR_BY_OPTIONS = [
   "boltz2_kd_um",
   "md_stability_score",
 ] as const;
+
+interface ScatterPreset {
+  id: string;
+  label: string;
+  xKey: string;
+  yKey: string;
+  colorKey: string;
+}
+
+const SCATTER_PRESETS: ScatterPreset[] = [
+  {
+    id: "quality",
+    label: "Qualité 3D",
+    xKey: "plddt_mean",
+    yKey: "motif_rmsd_angstrom",
+    colorKey: "composite_score",
+  },
+  {
+    id: "switch",
+    label: "Switch ON/OFF",
+    xKey: "allosteric_switch_score",
+    yKey: "delta_photophysics_on_off",
+    colorKey: "plddt_mean",
+  },
+  {
+    id: "boltz2",
+    label: "Boltz-2",
+    xKey: "boltz2_bind_prob",
+    yKey: "boltz2_ligand_shift_a",
+    colorKey: "boltz2_kd_um",
+  },
+  {
+    id: "md",
+    label: "MD 310 K",
+    xKey: "md_holo_lig_rmsd_a",
+    yKey: "md_apo_lig_rmsd_a",
+    colorKey: "md_stability_score",
+  },
+];
 
 interface PointDatum {
   value: [number, number, number];
@@ -70,7 +107,9 @@ export function ScatterParetoChart({
   const selectedVariantId = useStudioStore((s) => s.selectedVariantId);
   const setSelectedVariantId = useStudioStore((s) => s.setSelectedVariantId);
   const compareSelection = useStudioStore((s) => s.compareSelection);
-  const brushedVariantNames = useStudioStore((s) => s.activeFilters.brushedVariantNames);
+  const toggleCompareVariant = useStudioStore((s) => s.toggleCompareVariant);
+  const activeFilters = useStudioStore((s) => s.activeFilters);
+  const brushedVariantNames = activeFilters.brushedVariantNames;
   const updateFilters = useStudioStore((s) => s.updateFilters);
 
   const [xKey, setXKey] = React.useState<string>("plddt_mean");
@@ -89,7 +128,25 @@ export function ScatterParetoChart({
 
   const isBooleanColor = colorKey === "passed";
 
-  // Build scatter points from filtered rows (if brush is active, plot all non-brushed rows as muted context)
+  // Check which presets actually have data in this run
+  const presetAvailability = React.useMemo(() => {
+    const map: Record<string, boolean> = {};
+    for (const preset of SCATTER_PRESETS) {
+      let count = 0;
+      for (const r of allRows) {
+        if (
+          isValidCoord(preset.xKey, parseNum(r[preset.xKey])) &&
+          isValidCoord(preset.yKey, parseNum(r[preset.yKey]))
+        ) {
+          count++;
+          if (count >= 1) break;
+        }
+      }
+      map[preset.id] = count > 0;
+    }
+    return map;
+  }, [allRows]);
+
   const plotSource = React.useMemo(() => {
     return brushedVariantNames && brushedVariantNames.length > 0 ? allRows : filteredRows;
   }, [allRows, filteredRows, brushedVariantNames]);
@@ -112,7 +169,6 @@ export function ScatterParetoChart({
     return out;
   }, [plotSource, xKey, yKey, colorKey, isBooleanColor]);
 
-  // Keep ref in sync for event handlers without rebinding
   React.useEffect(() => {
     mainPointsRef.current = mainPoints;
   }, [mainPoints]);
@@ -184,7 +240,30 @@ export function ScatterParetoChart({
     return [{ value: [xv, yv] as [number, number], variantName: r.variant_name }];
   }, [allRows, selectedVariantId, xKey, yKey]);
 
-  // Initialize ECharts Canvas 2D once (explicitly never WebGL / echarts-gl)
+  // Dynamic reference thresholds synced with activeFilters or catalog defaults
+  const xThreshold = React.useMemo(() => {
+    if (xKey === "plddt_mean") return activeFilters.minPlddt ?? xDef.threshold ?? null;
+    if (xKey === "motif_rmsd_angstrom") return activeFilters.maxMrmsd ?? xDef.threshold ?? null;
+    if (xKey === "rmsd_angstrom") return activeFilters.maxRmsd ?? xDef.threshold ?? null;
+    if (xKey === "iptm") return activeFilters.minIptm ?? xDef.threshold ?? null;
+    if (xKey === "allosteric_switch_score") return activeFilters.minSwitch ?? xDef.threshold ?? null;
+    if (xKey === "boltz2_bind_prob") return activeFilters.minBindProb ?? xDef.threshold ?? null;
+    if (xKey === "md_holo_lig_rmsd_a") return activeFilters.maxMdLig ?? xDef.threshold ?? null;
+    return xDef.threshold ?? null;
+  }, [xKey, xDef.threshold, activeFilters]);
+
+  const yThreshold = React.useMemo(() => {
+    if (yKey === "plddt_mean") return activeFilters.minPlddt ?? yDef.threshold ?? null;
+    if (yKey === "motif_rmsd_angstrom") return activeFilters.maxMrmsd ?? yDef.threshold ?? null;
+    if (yKey === "rmsd_angstrom") return activeFilters.maxRmsd ?? yDef.threshold ?? null;
+    if (yKey === "iptm") return activeFilters.minIptm ?? yDef.threshold ?? null;
+    if (yKey === "allosteric_switch_score") return activeFilters.minSwitch ?? yDef.threshold ?? null;
+    if (yKey === "boltz2_bind_prob") return activeFilters.minBindProb ?? yDef.threshold ?? null;
+    if (yKey === "md_holo_lig_rmsd_a") return activeFilters.maxMdLig ?? yDef.threshold ?? null;
+    return yDef.threshold ?? null;
+  }, [yKey, yDef.threshold, activeFilters]);
+
+  // Initialize ECharts Canvas 2D once (never WebGL)
   React.useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -192,16 +271,25 @@ export function ScatterParetoChart({
     const chart = echarts.init(el, undefined, { renderer: "canvas" });
     chartRef.current = chart;
 
-    const handleClick = (params: echarts.ECElementEvent) => {
+    const extractVariantName = (params: echarts.ECElementEvent): string | null => {
       const data = params.data as { variantName?: string } | [number, number, number] | undefined;
       if (data && !Array.isArray(data) && typeof data.variantName === "string") {
-        setSelectedVariantId(data.variantName);
-        return;
+        return data.variantName;
       }
       if (params.seriesIndex === 0 && typeof params.dataIndex === "number") {
-        const pt = mainPointsRef.current[params.dataIndex];
-        if (pt) setSelectedVariantId(pt.variantName);
+        return mainPointsRef.current[params.dataIndex]?.variantName ?? null;
       }
+      return null;
+    };
+
+    const handleClick = (params: echarts.ECElementEvent) => {
+      const name = extractVariantName(params);
+      if (name) setSelectedVariantId(name);
+    };
+
+    const handleDblClick = (params: echarts.ECElementEvent) => {
+      const name = extractVariantName(params);
+      if (name) toggleCompareVariant(name);
     };
 
     const handleBrushEnd = (params: unknown) => {
@@ -234,6 +322,7 @@ export function ScatterParetoChart({
     };
 
     chart.on("click", handleClick);
+    chart.on("dblclick", handleDblClick);
     chart.on("brushEnd", handleBrushEnd);
 
     const ro = new ResizeObserver(() => {
@@ -244,13 +333,13 @@ export function ScatterParetoChart({
     return () => {
       ro.disconnect();
       chart.off("click", handleClick);
+      chart.off("dblclick", handleDblClick);
       chart.off("brushEnd", handleBrushEnd);
       chart.dispose();
       chartRef.current = null;
     };
-  }, [setSelectedVariantId, updateFilters]);
+  }, [setSelectedVariantId, toggleCompareVariant, updateFilters]);
 
-  // Toggle brush cursor mode
   React.useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
@@ -263,7 +352,6 @@ export function ScatterParetoChart({
     });
   }, [brushMode]);
 
-  // Clear visual brush rectangle when external filter resets
   React.useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
@@ -272,7 +360,6 @@ export function ScatterParetoChart({
     }
   }, [brushedVariantNames]);
 
-  // Update option cleanly whenever data, axes, overlays, or theme change
   React.useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
@@ -303,10 +390,36 @@ export function ScatterParetoChart({
         passed: p.passed,
         colorRaw: p.colorRaw,
         itemStyle: {
-          opacity: inBrush ? 0.85 : 0.14,
+          opacity: inBrush ? 0.88 : 0.14,
         },
       };
     });
+
+    const markLineData: Array<Record<string, unknown>> = [];
+    if (xThreshold !== null && mainPoints.length > 0) {
+      markLineData.push({
+        xAxis: xThreshold,
+        label: {
+          formatter: `${xDef.shortLabel ?? xDef.label} ${xThreshold}`,
+          color: c.warn,
+          fontSize: 9.5,
+          fontFamily: "var(--font-mono)",
+          position: "insideEndTop",
+        },
+      });
+    }
+    if (yThreshold !== null && mainPoints.length > 0) {
+      markLineData.push({
+        yAxis: yThreshold,
+        label: {
+          formatter: `${yDef.shortLabel ?? yDef.label} ${yThreshold}`,
+          color: c.warn,
+          fontSize: 9.5,
+          fontFamily: "var(--font-mono)",
+          position: "insideEndTop",
+        },
+      });
+    }
 
     const axisLabelStyle = {
       color: c.textMuted,
@@ -320,8 +433,8 @@ export function ScatterParetoChart({
       backgroundColor: "transparent",
       grid: {
         top: 16,
-        right: isBooleanColor ? 20 : 68,
-        bottom: 38,
+        right: isBooleanColor ? 20 : 66,
+        bottom: 36,
         left: 52,
       },
       tooltip: {
@@ -350,7 +463,7 @@ export function ScatterParetoChart({
                  <span style="font-family:var(--font-mono);font-variant-numeric:tabular-nums;">${escapeHtml(formatMetricValue(colorDef, d.colorRaw))}</span>
                </div>`
             : "";
-          return `<div style="min-width:170px;">
+          return `<div style="min-width:175px;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px;">
               <span style="font-weight:600;font-family:var(--font-mono);font-size:11px;">${escapeHtml(d.variantName)}</span>
               <span style="color:${badgeColor};font-weight:600;font-size:10px;">${badgeTxt}</span>
@@ -364,10 +477,14 @@ export function ScatterParetoChart({
               <span style="font-family:var(--font-mono);font-variant-numeric:tabular-nums;">${escapeHtml(formatMetricValue(yDef, d.value[1]))}${yDef.unit ? ` ${escapeHtml(yDef.unit)}` : ""}</span>
             </div>
             ${colorLine}
+            <div style="margin-top:4px;padding-top:3px;border-top:1px solid ${c.border};color:${c.textMuted};font-size:10px;">
+              Clic : inspecter · Double-clic : comparer
+            </div>
           </div>`;
         },
       },
       brush: {
+        toolbox: [],
         xAxisIndex: 0,
         yAxisIndex: 0,
         brushStyle: {
@@ -382,12 +499,12 @@ export function ScatterParetoChart({
         type: "value",
         name: `${xDef.shortLabel ?? xDef.label}${xDef.unit ? ` (${xDef.unit})` : ""}`,
         nameLocation: "middle",
-        nameGap: 24,
+        nameGap: 23,
         nameTextStyle: { color: c.textSecondary, fontSize: 11, fontWeight: 500 },
         scale: true,
         axisLine: { lineStyle: { color: c.borderStrong } },
         axisTick: { lineStyle: { color: c.borderStrong } },
-        splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.55 } },
+        splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.5 } },
         axisLabel: axisLabelStyle,
       },
       yAxis: {
@@ -399,7 +516,7 @@ export function ScatterParetoChart({
         scale: true,
         axisLine: { lineStyle: { color: c.borderStrong } },
         axisTick: { lineStyle: { color: c.borderStrong } },
-        splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.55 } },
+        splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.5 } },
         axisLabel: axisLabelStyle,
       },
       visualMap: isBooleanColor
@@ -413,7 +530,7 @@ export function ScatterParetoChart({
             orient: "vertical",
             right: 4,
             top: "middle",
-            itemHeight: 130,
+            itemHeight: 120,
             itemWidth: 10,
             text: [colorDef.shortLabel ?? "", ""],
             textStyle: { color: c.textMuted, fontSize: 10, fontFamily: "var(--font-mono)" },
@@ -437,6 +554,15 @@ export function ScatterParetoChart({
             scale: 1.45,
             itemStyle: { borderColor: c.textPrimary, borderWidth: 1.5 },
           },
+          markLine:
+            markLineData.length > 0
+              ? {
+                  symbol: ["none", "none"],
+                  silent: true,
+                  lineStyle: { color: c.warn, type: "dashed", width: 1, opacity: 0.7 },
+                  data: markLineData as never,
+                }
+              : undefined,
           z: 2,
         },
         {
@@ -496,6 +622,8 @@ export function ScatterParetoChart({
     colorBounds,
     isBooleanColor,
     brushedVariantNames,
+    xThreshold,
+    yThreshold,
     theme,
   ]);
 
@@ -504,13 +632,49 @@ export function ScatterParetoChart({
     chartRef.current?.dispatchAction({ type: "brush", areas: [] });
   };
 
+  const handleSwapAxes = () => {
+    setXKey(yKey);
+    setYKey(xKey);
+  };
+
   const selectCls =
     "h-6 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]";
 
   return (
-    <div className={cn("flex h-full min-h-[210px] flex-col bg-[var(--bg-surface)]", className)}>
+    <div className={cn("flex h-full min-h-[200px] flex-col bg-[var(--bg-surface)]", className)}>
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-1.5">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* 1-Click Scientific View Presets */}
+          <div className="flex items-center gap-0.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-0.5">
+            {SCATTER_PRESETS.map((preset) => {
+              const active = xKey === preset.xKey && yKey === preset.yKey;
+              const available = presetAvailability[preset.id];
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  disabled={!available}
+                  onClick={() => {
+                    setXKey(preset.xKey);
+                    setYKey(preset.yKey);
+                    setColorKey(preset.colorKey);
+                  }}
+                  className={cn(
+                    "h-5 cursor-pointer rounded-[3px] px-2 text-[10.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-35",
+                    active
+                      ? "bg-[var(--bg-surface)] text-[var(--accent)] border border-[var(--border-strong)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
+                  )}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <span className="hidden h-4 w-px bg-[var(--border)] sm:inline-block" aria-hidden="true" />
+
+          {/* Custom axis selectors + Swap */}
           <label className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
             <span>X</span>
             <select value={xKey} onChange={(e) => setXKey(e.target.value)} className={selectCls} aria-label="Axe X">
@@ -521,6 +685,15 @@ export function ScatterParetoChart({
               ))}
             </select>
           </label>
+          <button
+            type="button"
+            onClick={handleSwapAxes}
+            title="Inverser les axes X et Y"
+            aria-label="Inverser X et Y"
+            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <ArrowLeftRight className="h-3 w-3" />
+          </button>
           <label className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
             <span>Y</span>
             <select value={yKey} onChange={(e) => setYKey(e.target.value)} className={selectCls} aria-label="Axe Y">
@@ -560,7 +733,7 @@ export function ScatterParetoChart({
               onClick={handleClearBrush}
             >
               <X className="h-3 w-3" />
-              Effacer sélection ({brushedVariantNames.length})
+              Brush ({brushedVariantNames.length})
             </Button>
           )}
           <Button
@@ -584,7 +757,7 @@ export function ScatterParetoChart({
               brushMode && "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]",
             )}
             onClick={() => setBrushMode((v) => !v)}
-            title="Activer la sélection rectangulaire (brush)"
+            title="Sélection rectangulaire (brush)"
           >
             <BoxSelect className="h-3 w-3" />
             Brush

@@ -12,10 +12,12 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowDown,
+  ArrowRight,
   ArrowUp,
   ArrowUpDown,
   Columns3,
   Download,
+  GitCompareArrows,
   Loader2,
   Search,
   X,
@@ -23,6 +25,7 @@ import {
 import type { ExportFormat, VariantRow } from "@/api/types";
 import { api } from "@/api/client";
 import { useStudioStore } from "@/store/useStudioStore";
+import { plddtColor } from "@/features/viewer-3d/molstarLoader";
 import { Badge, Button, cn } from "@/ui/design-system";
 import {
   COMPARE_TINTS,
@@ -40,11 +43,90 @@ export interface VirtualizedVariantTableProps {
   runId: string;
   rows: VariantRow[];
   className?: string;
+  onRowDoubleClick?: (variant: VariantRow) => void;
 }
 
-const DEFAULT_VISIBILITY: VisibilityState = Object.fromEntries(
-  METRIC_CATALOG.map((m) => [m.key, DEFAULT_VISIBLE_COLUMNS.includes(m.key)]),
-);
+type ColumnPresetId = "essential" | "switch" | "boltz2" | "md" | "biophysics" | "custom";
+
+const COLUMN_PRESETS: Array<{ id: Exclude<ColumnPresetId, "custom">; label: string; cols: string[] }> = [
+  {
+    id: "essential",
+    label: "Essentiel",
+    cols: DEFAULT_VISIBLE_COLUMNS,
+  },
+  {
+    id: "switch",
+    label: "Switch ON/OFF",
+    cols: [
+      "variant_name",
+      "passed",
+      "allosteric_switch_score",
+      "holo_apo_pocket_rmsd",
+      "delta_burial_pct",
+      "delta_photophysics_on_off",
+      "delta_iptm_on_off",
+      "apo_plddt",
+      "apo_photophysics_score",
+      "selectivity_margin",
+    ],
+  },
+  {
+    id: "boltz2",
+    label: "Boltz-2",
+    cols: [
+      "variant_name",
+      "passed",
+      "boltz2_consensus_score",
+      "boltz2_bind_prob",
+      "boltz2_kd_um",
+      "boltz2_delta_g_kcal",
+      "boltz2_ligand_shift_a",
+      "boltz2_metal_shift_a",
+      "boltz2_chai_rmsd",
+      "boltz2_plddt",
+    ],
+  },
+  {
+    id: "md",
+    label: "MD 310 K",
+    cols: [
+      "variant_name",
+      "passed",
+      "md_stability_score",
+      "md_holo_lig_rmsd_a",
+      "md_apo_lig_rmsd_a",
+      "md_holo_prot_rmsd_a",
+      "md_holo_photo_mean",
+      "plddt_mean",
+      "allosteric_switch_score",
+    ],
+  },
+  {
+    id: "biophysics",
+    label: "Biophysique",
+    cols: [
+      "variant_name",
+      "passed",
+      "composite_score",
+      "solubility_percent",
+      "n_steric_clashes",
+      "n_liabilities",
+      "n_buns",
+      "n_interface_hbonds",
+      "ligand_burial_pct",
+      "photophysics_score",
+      "gravy",
+      "pi",
+    ],
+  },
+];
+
+function buildVisibilityFromList(cols: string[]): VisibilityState {
+  const set = new Set(cols);
+  return Object.fromEntries(METRIC_CATALOG.map((m) => [m.key, set.has(m.key)]));
+}
+
+const DEFAULT_VISIBILITY: VisibilityState = buildVisibilityFromList(DEFAULT_VISIBLE_COLUMNS);
 
 function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
@@ -57,13 +139,24 @@ function downloadBlob(blob: Blob, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function shortVariantLabel(variantName: string, runId?: string): string {
+  if (runId && variantName.startsWith(`${runId}_`)) {
+    return variantName.slice(runId.length + 1);
+  }
+  const idx = variantName.indexOf("scaffold_");
+  if (idx > 0) return variantName.slice(idx);
+  return variantName;
+}
+
 function getColumnWidth(def: MetricDef): number {
-  if (def.key === "variant_name") return 190;
-  if (def.key === "passed") return 76;
+  if (def.key === "variant_name") return 215;
+  if (def.key === "passed") return 70;
+  if (def.key === "composite_score") return 98;
+  if (def.key === "plddt_mean") return 88;
   if (def.key === "sequence") return 220;
   if (def.key.endsWith("_details") || def.key === "fail_reasons") return 170;
   if (def.key.endsWith("_pdb") || def.key === "fasta_path") return 180;
-  if (def.kind === "number") return 90;
+  if (def.kind === "number") return 86;
   return 115;
 }
 
@@ -71,8 +164,10 @@ export function VirtualizedVariantTable({
   runId,
   rows,
   className,
+  onRowDoubleClick,
 }: VirtualizedVariantTableProps) {
   const density = useStudioStore((s) => s.density);
+  const setActiveView = useStudioStore((s) => s.setActiveView);
   const selectedVariantId = useStudioStore((s) => s.selectedVariantId);
   const setSelectedVariantId = useStudioStore((s) => s.setSelectedVariantId);
   const compareSelection = useStudioStore((s) => s.compareSelection);
@@ -82,6 +177,7 @@ export function VirtualizedVariantTable({
   const [sorting, setSorting] = React.useState<SortingState>([
     { id: "composite_score", desc: true },
   ]);
+  const [activePreset, setActivePreset] = React.useState<ColumnPresetId>("essential");
   const [columnVisibility, setColumnVisibility] =
     React.useState<VisibilityState>(DEFAULT_VISIBILITY);
   const [colSearch, setColSearch] = React.useState("");
@@ -100,11 +196,34 @@ export function VirtualizedVariantTable({
     return map;
   }, [compareSelection]);
 
+  const applyPreset = (presetId: Exclude<ColumnPresetId, "custom">) => {
+    const p = COLUMN_PRESETS.find((x) => x.id === presetId);
+    if (!p) return;
+    setActivePreset(presetId);
+    setColumnVisibility(buildVisibilityFromList(p.cols));
+  };
+
   const columns = React.useMemo<ColumnDef<VariantRow>[]>(() => {
+    const rankCol: ColumnDef<VariantRow> = {
+      id: "_rank",
+      header: () => <span className="text-[10px] text-[var(--text-muted)]">#</span>,
+      size: 38,
+      enableSorting: false,
+      enableHiding: false,
+      cell: ({ row, table: tbl }) => {
+        const idx = tbl.getRowModel().rows.findIndex((r) => r.id === row.id);
+        return (
+          <span className="font-mono-num block w-full text-right text-[10.5px] text-[var(--text-muted)]">
+            {idx >= 0 ? idx + 1 : ""}
+          </span>
+        );
+      },
+    };
+
     const compareCol: ColumnDef<VariantRow> = {
       id: "_compare",
       header: () => <span className="sr-only">Comparer</span>,
-      size: 38,
+      size: 34,
       enableSorting: false,
       enableHiding: false,
       cell: ({ row }) => {
@@ -165,46 +284,142 @@ export function VirtualizedVariantTable({
               ? (rowA, rowB) => Number(isPassed(rowA.original)) - Number(isPassed(rowB.original))
               : "alphanumeric",
         cell: ({ row }) => {
-          const val = row.original[def.key];
+          const r = row.original;
+          const val = r[def.key];
+
           if (def.key === "variant_name") {
-            const dotColor = compareColorMap.get(row.original.variant_name);
+            const dotColor = compareColorMap.get(r.variant_name);
+            const hasApo = Boolean(r.has_apo_pdb) || parseNum(r.allosteric_switch_score) !== null;
+            const hasB2 = Boolean(r.has_boltz2_pdb) || parseNum(r.boltz2_bind_prob) !== null;
+            const hasMd = Boolean(r.has_md_holo_pdb) || parseNum(r.md_stability_score) !== null;
             return (
-              <div className="flex items-center gap-1.5 truncate">
-                {dotColor && (
+              <div className="flex w-full min-w-0 items-center justify-between gap-1.5">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  {dotColor && (
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: dotColor }}
+                      title="Sélectionné pour comparaison"
+                    />
+                  )}
                   <span
-                    className="h-2 w-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: dotColor }}
-                    title="Sélectionné pour comparaison"
-                  />
+                    className="font-mono-num truncate text-[12px] font-medium text-[var(--text-primary)]"
+                    title={r.variant_name}
+                  >
+                    {shortVariantLabel(r.variant_name, runId)}
+                  </span>
+                </div>
+                {(hasApo || hasB2 || hasMd) && (
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    {hasApo && (
+                      <span
+                        title="Structure Apo / Allostérie disponible"
+                        className="rounded bg-[var(--bg-subtle)] px-1 text-[9px] font-medium text-[var(--text-muted)]"
+                      >
+                        Apo
+                      </span>
+                    )}
+                    {hasB2 && (
+                      <span
+                        title="Validation Boltz-2 disponible"
+                        className="rounded bg-[var(--bg-subtle)] px-1 text-[9px] font-medium text-[var(--accent)]"
+                      >
+                        B2
+                      </span>
+                    )}
+                    {hasMd && (
+                      <span
+                        title="Trajectoire MD OpenMM 310 K disponible"
+                        className="rounded bg-[var(--status-pass-soft)] px-1 text-[9px] font-medium text-[var(--status-pass)]"
+                      >
+                        MD
+                      </span>
+                    )}
+                  </div>
                 )}
-                <span className="font-mono-num truncate text-[12px] font-medium text-[var(--text-primary)]">
-                  {row.original.variant_name}
-                </span>
               </div>
             );
           }
 
           if (def.key === "passed") {
-            const passed = isPassed(row.original);
-            const validated = isValidated(row.original);
-            if (passed) {
-              return <Badge tone="pass">PASS</Badge>;
-            }
-            if (validated) {
-              return <Badge tone="fail">FAIL</Badge>;
-            }
+            const passed = isPassed(r);
+            const validated = isValidated(r);
+            if (passed) return <Badge tone="pass">PASS</Badge>;
+            if (validated) return <Badge tone="fail">FAIL</Badge>;
             return <Badge tone="neutral">Pend.</Badge>;
           }
 
+          if (def.key === "composite_score") {
+            const n = parseNum(val);
+            const txt = formatMetricValue(def, val);
+            const pct = n !== null ? Math.max(0, Math.min(100, n)) : 0;
+            return (
+              <div className="relative flex w-full items-center justify-end overflow-hidden rounded-[3px] px-1.5 py-0.5">
+                {n !== null && n > 0 && (
+                  <div
+                    className="pointer-events-none absolute inset-y-0 left-0 rounded-[3px] bg-[var(--accent)]/15"
+                    style={{ width: `${pct}%` }}
+                  />
+                )}
+                <span
+                  className={cn(
+                    "font-mono-num relative z-10 text-[12px] font-semibold",
+                    txt === "—" ? "text-[var(--text-muted)]" : "text-[var(--text-primary)]",
+                  )}
+                >
+                  {txt}
+                </span>
+              </div>
+            );
+          }
+
+          if (def.key === "plddt_mean") {
+            const n = parseNum(val);
+            const txt = formatMetricValue(def, val);
+            if (txt === "—" || n === null) {
+              return (
+                <span className="font-mono-num block w-full text-right text-[12px] text-[var(--text-muted)]">
+                  —
+                </span>
+              );
+            }
+            return (
+              <div className="flex w-full items-center justify-end gap-1.5">
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: plddtColor(n) }}
+                />
+                <span className="font-mono-num text-[12px] text-[var(--text-primary)]">{txt}</span>
+              </div>
+            );
+          }
+
           if (def.kind === "number") {
+            const n = parseNum(val);
             const txt = formatMetricValue(def, val);
             const isDim = txt === "—";
+            let semanticCls = "text-[var(--text-secondary)]";
+            if (!isDim && n !== null) {
+              if (def.key === "motif_rmsd_angstrom") {
+                semanticCls =
+                  n <= 1.5 ? "text-[var(--status-pass)]" : n > 2.5 ? "text-[var(--status-fail)]" : semanticCls;
+              } else if (def.key === "allosteric_switch_score") {
+                semanticCls = n >= 20 ? "text-[var(--status-pass)]" : semanticCls;
+              } else if (def.key === "boltz2_bind_prob") {
+                semanticCls = n >= 0.45 ? "text-[var(--status-pass)]" : semanticCls;
+              } else if (def.key === "md_holo_lig_rmsd_a") {
+                semanticCls =
+                  n <= 3.5 ? "text-[var(--status-pass)]" : "text-[var(--status-fail)]";
+              } else if (def.key === "delta_photophysics_on_off") {
+                semanticCls =
+                  n > 0 ? "text-[var(--status-pass)]" : n < -5 ? "text-[var(--status-fail)]" : semanticCls;
+              }
+            }
             return (
               <span
                 className={cn(
                   "font-mono-num block w-full truncate text-right text-[12px]",
-                  isDim ? "text-[var(--text-muted)]" : "text-[var(--text-secondary)]",
-                  def.key === "composite_score" && !isDim && "font-medium text-[var(--text-primary)]",
+                  isDim ? "text-[var(--text-muted)]" : semanticCls,
                 )}
               >
                 {txt}
@@ -230,15 +445,18 @@ export function VirtualizedVariantTable({
       return col;
     });
 
-    return [compareCol, ...metricCols];
-  }, [compareSelection, compareColorMap, toggleCompareVariant]);
+    return [rankCol, compareCol, ...metricCols];
+  }, [compareSelection, compareColorMap, toggleCompareVariant, runId]);
 
   const table = useReactTable({
     data: rows,
     columns,
     state: { sorting, columnVisibility },
     onSortingChange: setSorting,
-    onColumnVisibilityChange: setColumnVisibility,
+    onColumnVisibilityChange: (updater) => {
+      setActivePreset("custom");
+      setColumnVisibility(updater);
+    },
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
   });
@@ -257,10 +475,18 @@ export function VirtualizedVariantTable({
     overscan: 14,
   });
 
-  // Re-measure virtualized rows cleanly whenever density changes
   React.useEffect(() => {
     rowVirtualizer.measure();
   }, [rowHeight, rowVirtualizer]);
+
+  // Keep selected row visible when navigating via keyboard or scatter click
+  React.useEffect(() => {
+    if (!selectedVariantId) return;
+    const idx = tableRows.findIndex((r) => r.original.variant_name === selectedVariantId);
+    if (idx >= 0) {
+      rowVirtualizer.scrollToIndex(idx, { align: "auto" });
+    }
+  }, [selectedVariantId, tableRows, rowVirtualizer]);
 
   const visibleCount = Object.values(columnVisibility).filter(Boolean).length;
 
@@ -302,22 +528,53 @@ export function VirtualizedVariantTable({
 
   return (
     <div className={cn("flex h-full min-h-0 flex-col bg-[var(--bg-surface)]", className)}>
-      {/* Table toolbar & selective export bar */}
+      {/* Table toolbar: Column View Presets, Quick-Compare CTA & Selective Export */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-surface)] px-3 py-1.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-mono-num text-[11px] text-[var(--text-secondary)]">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Column view presets */}
+          <div className="flex items-center gap-0.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-0.5">
+            {COLUMN_PRESETS.map((p) => {
+              const active = activePreset === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => applyPreset(p.id)}
+                  className={cn(
+                    "h-5 cursor-pointer rounded-[3px] px-2 text-[10.5px] font-medium transition-colors",
+                    active
+                      ? "border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--accent)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
+                  )}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
             {tableRows.length} lignes
           </span>
 
           {compareSelection.length > 0 && (
-            <div className="flex items-center gap-1.5 rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] text-[var(--accent)]">
-              <span className="font-mono-num font-medium">
-                {compareSelection.length}/4 sélectionnés
-              </span>
+            <div className="flex items-center gap-1 rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] py-0.5 pr-1 pl-2 text-[11px] text-[var(--accent)]">
+              <GitCompareArrows className="h-3 w-3" />
+              <span className="font-mono-num font-medium">{compareSelection.length}/4</span>
+              {compareSelection.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() => setActiveView("compare")}
+                  className="ml-0.5 inline-flex cursor-pointer items-center gap-0.5 rounded-full bg-[var(--accent)] px-1.5 py-0 text-[10px] font-medium text-white hover:bg-[var(--accent-hover)]"
+                >
+                  Ouvrir
+                  <ArrowRight className="h-2.5 w-2.5" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={clearCompareSelection}
-                className="rounded-full p-0.5 hover:bg-[var(--accent)]/20 cursor-pointer"
+                className="cursor-pointer rounded-full p-0.5 hover:bg-[var(--accent)]/20"
                 title="Effacer la sélection"
                 aria-label="Effacer la sélection"
               >
@@ -351,7 +608,7 @@ export function VirtualizedVariantTable({
                 type="button"
                 disabled={exporting !== null || exportTargets.length === 0}
                 onClick={() => handleExport(fmt)}
-                className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45 cursor-pointer"
+                className="inline-flex h-5 cursor-pointer items-center gap-1 rounded px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
               >
                 {exporting === fmt && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
                 {label}
@@ -393,7 +650,7 @@ export function VirtualizedVariantTable({
                       size="sm"
                       variant="subtle"
                       className="h-6 flex-1 text-[11px]"
-                      onClick={() => setColumnVisibility(DEFAULT_VISIBILITY)}
+                      onClick={() => applyPreset("essential")}
                     >
                       Défaut (10)
                     </Button>
@@ -401,11 +658,12 @@ export function VirtualizedVariantTable({
                       size="sm"
                       variant="subtle"
                       className="h-6 flex-1 text-[11px]"
-                      onClick={() =>
+                      onClick={() => {
+                        setActivePreset("custom");
                         setColumnVisibility(
                           Object.fromEntries(METRIC_CATALOG.map((m) => [m.key, true])),
-                        )
-                      }
+                        );
+                      }}
                     >
                       Tout afficher
                     </Button>
@@ -435,12 +693,13 @@ export function VirtualizedVariantTable({
                                   type="checkbox"
                                   checked={checked}
                                   disabled={locked}
-                                  onChange={() =>
+                                  onChange={() => {
+                                    setActivePreset("custom");
                                     setColumnVisibility((prev) => ({
                                       ...prev,
                                       [m.key]: !prev[m.key],
-                                    }))
-                                  }
+                                    }));
+                                  }}
                                   className="h-3.5 w-3.5 accent-[var(--accent)]"
                                 />
                                 <span className="truncate text-[var(--text-primary)]">
@@ -484,7 +743,7 @@ export function VirtualizedVariantTable({
                 const canSort = header.column.getCanSort();
                 const sorted = header.column.getIsSorted();
                 const def = METRIC_CATALOG.find((m) => m.key === header.column.id);
-                const alignRight = def?.kind === "number";
+                const alignRight = def?.kind === "number" || header.column.id === "_rank";
                 return (
                   <div
                     key={header.id}
@@ -536,11 +795,10 @@ export function VirtualizedVariantTable({
                     role="row"
                     data-index={vi.index}
                     onClick={() => setSelectedVariantId(row.original.variant_name)}
+                    onDoubleClick={() => onRowDoubleClick?.(row.original)}
                     className={cn(
                       "absolute top-0 left-0 flex w-full cursor-pointer items-center border-b border-[var(--border)]/65 transition-colors duration-100",
-                      isSelected
-                        ? "bg-[var(--accent-soft)]"
-                        : "hover:bg-[var(--bg-hover)]",
+                      isSelected ? "bg-[var(--accent-soft)]" : "hover:bg-[var(--bg-hover)]",
                     )}
                     style={{
                       height: "var(--row-height)",

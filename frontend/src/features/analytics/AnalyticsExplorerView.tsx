@@ -1,19 +1,31 @@
 import * as React from "react";
+import * as Popover from "@radix-ui/react-popover";
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  ArrowRight,
   BarChart3,
+  Box,
   ChevronDown,
   ChevronUp,
+  Columns2,
   Download,
   FileSpreadsheet,
   FolderArchive,
   RefreshCw,
   RotateCcw,
   Search,
+  SlidersHorizontal,
+  Table2,
+  Trophy,
   X,
 } from "lucide-react";
-import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
+import {
+  Panel,
+  PanelGroup,
+  PanelResizeHandle,
+  type ImperativePanelGroupHandle,
+} from "react-resizable-panels";
 import { api, isApiMockMode } from "@/api/client";
 import type { VariantRow } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
@@ -21,40 +33,65 @@ import { Badge, Button, PanelHeader, Skeleton, cn } from "@/ui/design-system";
 import { DistributionHistograms } from "./DistributionHistograms";
 import { ScatterParetoChart } from "./ScatterParetoChart";
 import { VirtualizedVariantTable } from "./VirtualizedVariantTable";
-import { applyFilters, countActiveFilters, isPassed, isValidated } from "./metrics";
+import { applyFilters, countActiveFilters, isPassed, isValidated, parseNum } from "./metrics";
+
+export interface InspectorSlotProps {
+  runId: string;
+  variant: VariantRow | null;
+  rankIndex: number | null;
+  totalCount: number;
+  onPrevVariant: () => void;
+  onNextVariant: () => void;
+  isFocus3D: boolean;
+  onToggleFocus3D: () => void;
+}
 
 export interface AnalyticsExplorerViewProps {
-  inspectorSlot: (props: { runId: string; variant: VariantRow | null }) => React.ReactNode;
+  inspectorSlot: (props: InspectorSlotProps) => React.ReactNode;
 }
+
+type LayoutMode = "balanced" | "focus3d" | "focusData" | "table";
+type FunnelStage = "all" | "validated" | "allostery" | "boltz2" | "md" | "passed";
 
 interface ThresholdFieldProps {
   label: string;
   value: number | null;
   placeholder: string;
   step?: string;
+  unit?: string;
   onChange: (val: number | null) => void;
 }
 
-function ThresholdField({ label, value, placeholder, step = "0.1", onChange }: ThresholdFieldProps) {
+function ThresholdField({
+  label,
+  value,
+  placeholder,
+  step = "0.1",
+  unit,
+  onChange,
+}: ThresholdFieldProps) {
   return (
-    <label className="flex h-6 shrink-0 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-1.5 text-[11px] focus-within:border-[var(--accent)]">
-      <span className="whitespace-nowrap text-[var(--text-muted)]">{label}</span>
-      <input
-        type="number"
-        step={step}
-        value={value === null ? "" : value}
-        placeholder={placeholder}
-        onChange={(e) => {
-          const raw = e.target.value.trim();
-          if (raw === "") {
-            onChange(null);
-            return;
-          }
-          const n = Number(raw);
-          if (Number.isFinite(n)) onChange(n);
-        }}
-        className="font-mono-num w-11 bg-transparent text-right text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 outline-none"
-      />
+    <label className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[11.5px] focus-within:border-[var(--accent)]">
+      <span className="whitespace-nowrap text-[var(--text-secondary)]">{label}</span>
+      <div className="flex items-center gap-1">
+        <input
+          type="number"
+          step={step}
+          value={value === null ? "" : value}
+          placeholder={placeholder}
+          onChange={(e) => {
+            const raw = e.target.value.trim();
+            if (raw === "") {
+              onChange(null);
+              return;
+            }
+            const n = Number(raw);
+            if (Number.isFinite(n)) onChange(n);
+          }}
+          className="font-mono-num w-14 bg-transparent text-right text-[12px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 outline-none"
+        />
+        {unit && <span className="font-mono-num text-[10px] text-[var(--text-muted)]">{unit}</span>}
+      </div>
     </label>
   );
 }
@@ -81,6 +118,48 @@ function triggerRunDownload(runId: string, kind: "csv" | "xlsx" | "zip"): void {
   a.remove();
 }
 
+function hasAllostery(r: VariantRow): boolean {
+  return parseNum(r.allosteric_switch_score) !== null || Boolean(r.has_apo_pdb);
+}
+
+function hasBoltz2(r: VariantRow): boolean {
+  return (
+    parseNum(r.boltz2_bind_prob) !== null ||
+    parseNum(r.boltz2_consensus_score) !== null ||
+    Boolean(r.has_boltz2_pdb)
+  );
+}
+
+function hasMd(r: VariantRow): boolean {
+  return (
+    parseNum(r.md_stability_score) !== null ||
+    parseNum(r.md_holo_lig_rmsd_a) !== null ||
+    Boolean(r.has_md_holo_pdb)
+  );
+}
+
+const LAYOUT_OPTIONS: Array<{
+  id: LayoutMode;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  hLayout: [number, number];
+  vLayout: [number, number];
+}> = [
+  { id: "balanced", label: "Équilibré", icon: Columns2, hLayout: [58, 42], vLayout: [48, 52] },
+  { id: "focus3d", label: "Focus 3D", icon: Box, hLayout: [34, 66], vLayout: [36, 64] },
+  { id: "focusData", label: "Analytics", icon: BarChart3, hLayout: [72, 28], vLayout: [58, 42] },
+  { id: "table", label: "Tableau", icon: Table2, hLayout: [100, 0], vLayout: [0, 100] },
+];
+
+function shortVariantLabel(variantName: string, runId?: string | null): string {
+  if (runId && variantName.startsWith(`${runId}_`)) {
+    return variantName.slice(runId.length + 1);
+  }
+  const idx = variantName.indexOf("scaffold_");
+  if (idx > 0) return variantName.slice(idx);
+  return variantName;
+}
+
 export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewProps) {
   const currentRunId = useStudioStore((s) => s.currentRunId);
   const setCurrentRunId = useStudioStore((s) => s.setCurrentRunId);
@@ -91,7 +170,13 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
   const resetFilters = useStudioStore((s) => s.resetFilters);
   const mockMode = useStudioStore((s) => s.mockMode);
 
-  const [histogramsOpen, setHistogramsOpen] = React.useState(true);
+  const [layoutMode, setLayoutMode] = React.useState<LayoutMode>("balanced");
+  const [funnelStage, setFunnelStage] = React.useState<FunnelStage>("all");
+  const [histogramsOpen, setHistogramsOpen] = React.useState(false);
+
+  const hGroupRef = React.useRef<ImperativePanelGroupHandle | null>(null);
+  const vGroupRef = React.useRef<ImperativePanelGroupHandle | null>(null);
+  const searchInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const runsQuery = useQuery({
     queryKey: ["runs", mockMode],
@@ -110,6 +195,11 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
     }
   }, [runsQuery.data, currentRunId, setCurrentRunId]);
 
+  // Reset funnel stage when switching runs
+  React.useEffect(() => {
+    setFunnelStage("all");
+  }, [currentRunId]);
+
   const detailQuery = useQuery({
     queryKey: ["run-detail", currentRunId, mockMode],
     queryFn: () => api.getRunDetail(currentRunId!),
@@ -119,34 +209,148 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
 
   const allRows = detailQuery.data?.variants ?? [];
 
-  const filteredRows = React.useMemo(
-    () => applyFilters(allRows, activeFilters),
-    [allRows, activeFilters],
-  );
-
-  const statusCounts = React.useMemo(() => {
+  const funnelCounts = React.useMemo(() => {
     let validated = 0;
+    let allostery = 0;
+    let boltz2 = 0;
+    let md = 0;
     let passed = 0;
     for (const r of allRows) {
       if (isValidated(r)) validated++;
+      if (hasAllostery(r)) allostery++;
+      if (hasBoltz2(r)) boltz2++;
+      if (hasMd(r)) md++;
       if (isPassed(r)) passed++;
     }
-    return { all: allRows.length, validated, passed };
+    return { all: allRows.length, validated, allostery, boltz2, md, passed };
   }, [allRows]);
+
+  const topCandidate = React.useMemo(() => {
+    if (allRows.length === 0) return null;
+    return allRows.find((r) => isPassed(r)) ?? allRows[0];
+  }, [allRows]);
+
+  const filteredRows = React.useMemo(() => {
+    const base = applyFilters(allRows, activeFilters);
+    if (funnelStage === "allostery") return base.filter(hasAllostery);
+    if (funnelStage === "boltz2") return base.filter(hasBoltz2);
+    if (funnelStage === "md") return base.filter(hasMd);
+    return base;
+  }, [allRows, activeFilters, funnelStage]);
 
   const selectedVariant = React.useMemo(() => {
     if (!selectedVariantId) return null;
     return allRows.find((r) => r.variant_name === selectedVariantId) ?? null;
   }, [allRows, selectedVariantId]);
 
+  const selectedRankIndex = React.useMemo(() => {
+    if (!selectedVariantId) return null;
+    const idx = filteredRows.findIndex((r) => r.variant_name === selectedVariantId);
+    return idx >= 0 ? idx : null;
+  }, [filteredRows, selectedVariantId]);
+
   // Auto-select top candidate once a run loads if nothing is selected
   React.useEffect(() => {
     if (allRows.length === 0 || selectedVariantId) return;
-    const firstPass = allRows.find((r) => isPassed(r)) ?? allRows[0];
-    if (firstPass) setSelectedVariantId(firstPass.variant_name);
-  }, [allRows, selectedVariantId, setSelectedVariantId]);
+    if (topCandidate) setSelectedVariantId(topCandidate.variant_name);
+  }, [allRows.length, selectedVariantId, topCandidate, setSelectedVariantId]);
 
-  const activeFilterCount = countActiveFilters(activeFilters);
+  const handleSelectPrev = React.useCallback(() => {
+    if (filteredRows.length === 0) return;
+    if (selectedRankIndex === null) {
+      setSelectedVariantId(filteredRows[0].variant_name);
+      return;
+    }
+    const nextIdx = Math.max(0, selectedRankIndex - 1);
+    setSelectedVariantId(filteredRows[nextIdx].variant_name);
+  }, [filteredRows, selectedRankIndex, setSelectedVariantId]);
+
+  const handleSelectNext = React.useCallback(() => {
+    if (filteredRows.length === 0) return;
+    if (selectedRankIndex === null) {
+      setSelectedVariantId(filteredRows[0].variant_name);
+      return;
+    }
+    const nextIdx = Math.min(filteredRows.length - 1, selectedRankIndex + 1);
+    setSelectedVariantId(filteredRows[nextIdx].variant_name);
+  }, [filteredRows, selectedRankIndex, setSelectedVariantId]);
+
+  // Keyboard navigation: ↑/↓ or j/k to scrub variants, / to focus search
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+      if (isTyping) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key === "ArrowDown" || e.key === "j") {
+        e.preventDefault();
+        handleSelectNext();
+      } else if (e.key === "ArrowUp" || e.key === "k") {
+        e.preventDefault();
+        handleSelectPrev();
+      } else if (e.key === "/") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleSelectNext, handleSelectPrev]);
+
+  const applyLayoutMode = React.useCallback((mode: LayoutMode) => {
+    setLayoutMode(mode);
+    const preset = LAYOUT_OPTIONS.find((o) => o.id === mode);
+    if (!preset) return;
+    if (mode !== "table") {
+      window.requestAnimationFrame(() => {
+        try {
+          hGroupRef.current?.setLayout(preset.hLayout);
+          vGroupRef.current?.setLayout(preset.vLayout);
+        } catch {
+          /* ignore if panel group not mounted yet */
+        }
+      });
+    }
+  }, []);
+
+  const handleFunnelClick = (stage: FunnelStage) => {
+    setFunnelStage(stage);
+    if (stage === "all") {
+      updateFilters({ status: "all" });
+    } else if (stage === "validated") {
+      updateFilters({ status: "validated" });
+    } else if (stage === "passed") {
+      updateFilters({ status: "passed" });
+    } else {
+      updateFilters({ status: "validated" });
+    }
+  };
+
+  const handleResetAllFilters = () => {
+    resetFilters();
+    setFunnelStage("all");
+  };
+
+  const activeThresholdCount = [
+    activeFilters.minPlddt,
+    activeFilters.maxMrmsd,
+    activeFilters.maxRmsd,
+    activeFilters.minIptm,
+    activeFilters.minSwitch,
+    activeFilters.minBindProb,
+    activeFilters.maxMdLig,
+  ].filter((v) => v !== null).length;
+
+  const totalActiveFilterCount =
+    countActiveFilters(activeFilters) +
+    (funnelStage !== "all" && funnelStage !== "validated" && funnelStage !== "passed" ? 1 : 0);
+
   const runs = runsQuery.data ?? [];
 
   const handleRefresh = () => {
@@ -154,23 +358,74 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
     if (currentRunId) detailQuery.refetch();
   };
 
+  // Active scientific lens helpers
+  const isLensHighConf = activeFilters.minPlddt === 90 && activeFilters.maxMrmsd === 1.0;
+  const isLensSwitch = activeFilters.minSwitch === 20;
+  const isLensBoltz2 = activeFilters.minBindProb === 0.45;
+  const isLensMd = activeFilters.maxMdLig === 3.5;
+
+  const activeThresholdChips: Array<{ label: string; onClear: () => void }> = [];
+  if (activeFilters.minPlddt !== null) {
+    activeThresholdChips.push({
+      label: `pLDDT ≥ ${activeFilters.minPlddt}`,
+      onClear: () => updateFilters({ minPlddt: null }),
+    });
+  }
+  if (activeFilters.maxMrmsd !== null) {
+    activeThresholdChips.push({
+      label: `mRMSD ≤ ${activeFilters.maxMrmsd} Å`,
+      onClear: () => updateFilters({ maxMrmsd: null }),
+    });
+  }
+  if (activeFilters.maxRmsd !== null) {
+    activeThresholdChips.push({
+      label: `RMSD ≤ ${activeFilters.maxRmsd} Å`,
+      onClear: () => updateFilters({ maxRmsd: null }),
+    });
+  }
+  if (activeFilters.minIptm !== null) {
+    activeThresholdChips.push({
+      label: `ipTM ≥ ${activeFilters.minIptm}`,
+      onClear: () => updateFilters({ minIptm: null }),
+    });
+  }
+  if (activeFilters.minSwitch !== null) {
+    activeThresholdChips.push({
+      label: `Switch ≥ ${activeFilters.minSwitch}`,
+      onClear: () => updateFilters({ minSwitch: null }),
+    });
+  }
+  if (activeFilters.minBindProb !== null) {
+    activeThresholdChips.push({
+      label: `P(bind) ≥ ${activeFilters.minBindProb}`,
+      onClear: () => updateFilters({ minBindProb: null }),
+    });
+  }
+  if (activeFilters.maxMdLig !== null) {
+    activeThresholdChips.push({
+      label: `MD Lig ≤ ${activeFilters.maxMdLig} Å`,
+      onClear: () => updateFilters({ maxMdLig: null }),
+    });
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-[var(--bg-canvas)]">
-      {/* Top Bar */}
+      {/* Top Bar with Run Picker, Workspace Layout Switcher & Exports */}
       <PanelHeader
-        title="Explorateur & Analytics"
+        title="Explorateur"
         subtitle={
           detailQuery.data?.summary
             ? `${detailQuery.data.summary.n_total} designs · ${detailQuery.data.summary.n_validated} validés 3D · ${detailQuery.data.summary.n_passed} PASS`
-            : "Analyse Pareto, filtrage multi-critères et inspection 3D"
+            : "Analyse Pareto, superposition Holo↔Apo et inspection 3D"
         }
         actions={
-          <>
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Run selector */}
             <select
               value={currentRunId ?? ""}
               onChange={(e) => setCurrentRunId(e.target.value || null)}
               aria-label="Sélectionner un run"
-              className="font-mono-num h-[var(--control-height)] max-w-[260px] rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+              className="font-mono-num h-[var(--control-height)] max-w-[240px] truncate whitespace-nowrap rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[12px] leading-none text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
             >
               {runs.length === 0 && <option value="">Aucun run disponible</option>}
               {runs.map((r) => (
@@ -179,6 +434,42 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
                 </option>
               ))}
             </select>
+
+            {/* Workspace Layout Switcher */}
+            <div
+              role="group"
+              aria-label="Disposition de l’explorateur"
+              className="hidden items-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-0.5 md:flex"
+            >
+              {LAYOUT_OPTIONS.map((opt) => {
+                const Icon = opt.icon;
+                const active = layoutMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => applyLayoutMode(opt.id)}
+                    className={cn(
+                      "relative inline-flex h-6 cursor-pointer items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition-colors",
+                      active
+                        ? "text-[var(--text-primary)]"
+                        : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]",
+                    )}
+                    title={`Vue ${opt.label}`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="explorer-layout-pill"
+                        transition={{ type: "spring", stiffness: 420, damping: 34, mass: 0.9 }}
+                        className="absolute inset-0 rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-surface)]"
+                      />
+                    )}
+                    <Icon className={cn("relative z-10 h-3 w-3", active && "text-[var(--accent)]")} />
+                    <span className="relative z-10 hidden xl:inline">{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
 
             <Button
               size="icon"
@@ -196,98 +487,142 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
               />
             </Button>
 
-            <div className="hidden items-center gap-1 border-l border-[var(--border)] pl-2 sm:flex">
-              <Button
-                size="sm"
-                variant="subtle"
-                disabled={!currentRunId}
-                onClick={() => currentRunId && triggerRunDownload(currentRunId, "csv")}
-                title="Télécharger report.csv complet"
-              >
-                <Download className="h-3.5 w-3.5" />
-                CSV
-              </Button>
-              <Button
-                size="sm"
-                variant="subtle"
-                disabled={!currentRunId}
-                onClick={() => currentRunId && triggerRunDownload(currentRunId, "xlsx")}
-                title="Télécharger report.xlsx complet"
-              >
-                <FileSpreadsheet className="h-3.5 w-3.5" />
-                XLSX
-              </Button>
-              <Button
-                size="sm"
-                variant="subtle"
-                disabled={!currentRunId}
-                onClick={() => currentRunId && triggerRunDownload(currentRunId, "zip")}
-                title="Télécharger l'archive ZIP complète du run"
-              >
-                <FolderArchive className="h-3.5 w-3.5" />
-                ZIP
-              </Button>
-            </div>
-          </>
+            {/* Compact Export Popover */}
+            <Popover.Root>
+              <Popover.Trigger asChild>
+                <Button size="sm" variant="secondary" disabled={!currentRunId} className="h-[var(--control-height)]">
+                  <Download className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Export run</span>
+                  <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
+                </Button>
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Content
+                  align="end"
+                  sideOffset={6}
+                  className="z-50 w-[200px] rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 text-[12px] text-[var(--text-primary)]"
+                  style={{ boxShadow: "var(--shadow-popover)" }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => currentRunId && triggerRunDownload(currentRunId, "csv")}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    <span>Rapport CSV complet</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => currentRunId && triggerRunDownload(currentRunId, "xlsx")}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    <span>Classeur Excel (.xlsx)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => currentRunId && triggerRunDownload(currentRunId, "zip")}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                  >
+                    <FolderArchive className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    <span>Archive ZIP complète</span>
+                  </button>
+                </Popover.Content>
+              </Popover.Portal>
+            </Popover.Root>
+          </div>
         }
       />
 
-      {/* Dynamic Multi-Criteria Filter Bar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {/* Status segmented chips */}
-          <div className="flex items-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-0.5">
+      {/* Interactive Campaign Funnel & Top Candidate Ribbon */}
+      {allRows.length > 0 && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-rail)] px-3 py-1.5">
+          <div className="flex flex-wrap items-center gap-1">
             {(
               [
-                ["all", "Tous", statusCounts.all],
-                ["validated", "Validés 3D", statusCounts.validated],
-                ["passed", "PASS", statusCounts.passed],
+                { id: "all", label: "Total", count: funnelCounts.all, tone: "neutral" },
+                { id: "validated", label: "Validés 3D", count: funnelCounts.validated, tone: "neutral" },
+                { id: "allostery", label: "Allostérie", count: funnelCounts.allostery, tone: "neutral" },
+                { id: "boltz2", label: "Boltz-2", count: funnelCounts.boltz2, tone: "neutral" },
+                { id: "md", label: "MD 310 K", count: funnelCounts.md, tone: "neutral" },
+                { id: "passed", label: "PASS", count: funnelCounts.passed, tone: "pass" },
               ] as const
-            ).map(([status, label, count]) => {
-              const active = activeFilters.status === status;
+            ).map((step, idx) => {
+              const active =
+                funnelStage === step.id ||
+                (funnelStage === "all" && step.id === activeFilters.status);
+              const disabled = step.count === 0 && step.id !== "all";
               return (
-                <button
-                  key={status}
-                  type="button"
-                  onClick={() => updateFilters({ status })}
-                  className={cn(
-                    "relative inline-flex h-5 items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition-colors cursor-pointer",
-                    active
-                      ? "text-[var(--text-primary)]"
-                      : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]",
+                <React.Fragment key={step.id}>
+                  {idx > 0 && (
+                    <ArrowRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]/55" aria-hidden="true" />
                   )}
-                >
-                  {active && (
-                    <motion.span
-                      layoutId="analytics-status-pill"
-                      transition={{ type: "spring", stiffness: 420, damping: 34, mass: 0.9 }}
-                      className="absolute inset-0 rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-surface)]"
-                    />
-                  )}
-                  <span className="relative z-10">{label}</span>
-                  <span className="font-mono-num relative z-10 text-[10px] text-[var(--text-muted)]">
-                    {count}
-                  </span>
-                </button>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => handleFunnelClick(step.id)}
+                    className={cn(
+                      "inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border px-2 py-0.5 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+                      active
+                        ? step.tone === "pass"
+                          ? "border-[var(--status-pass)]/50 bg-[var(--status-pass-soft)] text-[var(--status-pass)]"
+                          : "border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]"
+                        : "border-transparent bg-transparent text-[var(--text-secondary)] hover:border-[var(--border)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]",
+                    )}
+                  >
+                    <span>{step.label}</span>
+                    <span className="font-mono-num text-[10.5px] font-semibold">{step.count}</span>
+                  </button>
+                </React.Fragment>
               );
             })}
           </div>
 
+          {topCandidate && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedVariantId(topCandidate.variant_name);
+                if (layoutMode === "table") applyLayoutMode("balanced");
+              }}
+              title="Inspecter le meilleur candidat du run"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--accent-soft)]/50"
+            >
+              <Trophy className="h-3 w-3 text-[var(--status-warn)]" />
+              <span className="text-[var(--text-muted)]">Top #1</span>
+              <span
+                className="font-mono-num max-w-[160px] truncate font-medium text-[var(--text-primary)]"
+                title={topCandidate.variant_name}
+              >
+                {shortVariantLabel(topCandidate.variant_name, currentRunId)}
+              </span>
+              <span className="font-mono-num text-[var(--accent)]">
+                {parseNum(topCandidate.composite_score)?.toFixed(1) ?? "—"}
+              </span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Ultra-Clean Single-Row Filter & Scientific Lenses Bar */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-surface)] px-3 py-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {/* Search input */}
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-[var(--text-muted)]" />
             <input
+              ref={searchInputRef}
               type="text"
               value={activeFilters.search}
               onChange={(e) => updateFilters({ search: e.target.value })}
-              placeholder="Rechercher variant / séquence..."
-              className="h-6 w-[180px] rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] pr-6 pl-6 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
+              placeholder="Filtrer variant / séquence…  (/)"
+              className="h-6 w-[205px] rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] pr-6 pl-6 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
             />
             {activeFilters.search && (
               <button
                 type="button"
                 onClick={() => updateFilters({ search: "" })}
-                className="absolute top-1/2 right-1.5 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                className="absolute top-1/2 right-1.5 -translate-y-1/2 cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 aria-label="Effacer la recherche"
               >
                 <X className="h-3 w-3" />
@@ -295,56 +630,192 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
             )}
           </div>
 
-          {/* Numeric Threshold Inputs */}
-          <ThresholdField
-            label="pLDDT >="
-            value={activeFilters.minPlddt}
-            placeholder="85"
-            step="1"
-            onChange={(v) => updateFilters({ minPlddt: v })}
-          />
-          <ThresholdField
-            label="mRMSD <="
-            value={activeFilters.maxMrmsd}
-            placeholder="1.5"
-            step="0.1"
-            onChange={(v) => updateFilters({ maxMrmsd: v })}
-          />
-          <ThresholdField
-            label="RMSD <="
-            value={activeFilters.maxRmsd}
-            placeholder="2.0"
-            step="0.1"
-            onChange={(v) => updateFilters({ maxRmsd: v })}
-          />
-          <ThresholdField
-            label="ipTM >="
-            value={activeFilters.minIptm}
-            placeholder="0.5"
-            step="0.05"
-            onChange={(v) => updateFilters({ minIptm: v })}
-          />
-          <ThresholdField
-            label="Switch >="
-            value={activeFilters.minSwitch}
-            placeholder="20"
-            step="1"
-            onChange={(v) => updateFilters({ minSwitch: v })}
-          />
-          <ThresholdField
-            label="P(bind) >="
-            value={activeFilters.minBindProb}
-            placeholder="0.5"
-            step="0.05"
-            onChange={(v) => updateFilters({ minBindProb: v })}
-          />
-          <ThresholdField
-            label="MD Lig <="
-            value={activeFilters.maxMdLig}
-            placeholder="3.5"
-            step="0.2"
-            onChange={(v) => updateFilters({ maxMdLig: v })}
-          />
+          {/* 1-Click Scientific Filter Lenses */}
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              onClick={() =>
+                updateFilters(
+                  isLensHighConf
+                    ? { minPlddt: null, maxMrmsd: null }
+                    : { minPlddt: 90, maxMrmsd: 1.0 },
+                )
+              }
+              className={cn(
+                "h-6 cursor-pointer rounded-full border px-2 text-[11px] font-medium transition-colors",
+                isLensHighConf
+                  ? "border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+              )}
+            >
+              Haute conf. (pLDDT≥90)
+            </button>
+            {funnelCounts.allostery > 0 && (
+              <button
+                type="button"
+                onClick={() => updateFilters({ minSwitch: isLensSwitch ? null : 20 })}
+                className={cn(
+                  "h-6 cursor-pointer rounded-full border px-2 text-[11px] font-medium transition-colors",
+                  isLensSwitch
+                    ? "border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                )}
+              >
+                Switch ≥ 20
+              </button>
+            )}
+            {funnelCounts.boltz2 > 0 && (
+              <button
+                type="button"
+                onClick={() => updateFilters({ minBindProb: isLensBoltz2 ? null : 0.45 })}
+                className={cn(
+                  "h-6 cursor-pointer rounded-full border px-2 text-[11px] font-medium transition-colors",
+                  isLensBoltz2
+                    ? "border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                )}
+              >
+                P(bind) ≥ 0.45
+              </button>
+            )}
+            {funnelCounts.md > 0 && (
+              <button
+                type="button"
+                onClick={() => updateFilters({ maxMdLig: isLensMd ? null : 3.5 })}
+                className={cn(
+                  "h-6 cursor-pointer rounded-full border px-2 text-[11px] font-medium transition-colors",
+                  isLensMd
+                    ? "border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                )}
+              >
+                MD Lig ≤ 3.5 Å
+              </button>
+            )}
+          </div>
+
+          {/* Precision Numeric Thresholds Popover */}
+          <Popover.Root>
+            <Popover.Trigger asChild>
+              <button
+                type="button"
+                className={cn(
+                  "inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] border px-2 text-[11px] font-medium transition-colors",
+                  activeThresholdCount > 0
+                    ? "border-[var(--accent)]/45 bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                )}
+              >
+                <SlidersHorizontal className="h-3 w-3" />
+                <span>Seuils fins</span>
+                {activeThresholdCount > 0 && (
+                  <span className="font-mono-num rounded-full bg-[var(--accent)] px-1 text-[9.5px] font-semibold text-white">
+                    {activeThresholdCount}
+                  </span>
+                )}
+              </button>
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content
+                align="start"
+                sideOffset={6}
+                className="z-50 w-[300px] space-y-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 text-[var(--text-primary)]"
+                style={{ boxShadow: "var(--shadow-popover)" }}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[12px] font-semibold">Seuils numériques précis</span>
+                  {activeThresholdCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateFilters({
+                          minPlddt: null,
+                          maxMrmsd: null,
+                          maxRmsd: null,
+                          minIptm: null,
+                          minSwitch: null,
+                          minBindProb: null,
+                          maxMdLig: null,
+                        })
+                      }
+                      className="cursor-pointer text-[11px] text-[var(--accent)] hover:underline"
+                    >
+                      Effacer tout
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 gap-1.5">
+                  <ThresholdField
+                    label="pLDDT moyen ≥"
+                    value={activeFilters.minPlddt}
+                    placeholder="85"
+                    step="1"
+                    onChange={(v) => updateFilters({ minPlddt: v })}
+                  />
+                  <ThresholdField
+                    label="mRMSD motif ≤"
+                    value={activeFilters.maxMrmsd}
+                    placeholder="1.5"
+                    step="0.1"
+                    unit="Å"
+                    onChange={(v) => updateFilters({ maxMrmsd: v })}
+                  />
+                  <ThresholdField
+                    label="RMSD global ≤"
+                    value={activeFilters.maxRmsd}
+                    placeholder="2.0"
+                    step="0.1"
+                    unit="Å"
+                    onChange={(v) => updateFilters({ maxRmsd: v })}
+                  />
+                  <ThresholdField
+                    label="ipTM interface ≥"
+                    value={activeFilters.minIptm}
+                    placeholder="0.50"
+                    step="0.05"
+                    onChange={(v) => updateFilters({ minIptm: v })}
+                  />
+                  <ThresholdField
+                    label="Switch ON/OFF ≥"
+                    value={activeFilters.minSwitch}
+                    placeholder="20"
+                    step="1"
+                    onChange={(v) => updateFilters({ minSwitch: v })}
+                  />
+                  <ThresholdField
+                    label="Boltz-2 P(bind) ≥"
+                    value={activeFilters.minBindProb}
+                    placeholder="0.45"
+                    step="0.05"
+                    onChange={(v) => updateFilters({ minBindProb: v })}
+                  />
+                  <ThresholdField
+                    label="MD Holo Lig ≤"
+                    value={activeFilters.maxMdLig}
+                    placeholder="3.5"
+                    step="0.2"
+                    unit="Å"
+                    onChange={(v) => updateFilters({ maxMdLig: v })}
+                  />
+                </div>
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
+
+          {/* Active threshold chips (dismissible in 1 click) */}
+          {activeThresholdChips.map((chip) => (
+            <Badge key={chip.label} tone="accent" mono>
+              {chip.label}
+              <button
+                type="button"
+                onClick={chip.onClear}
+                className="ml-0.5 cursor-pointer hover:text-[var(--text-primary)]"
+                aria-label={`Retirer ${chip.label}`}
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </Badge>
+          ))}
 
           {activeFilters.brushedVariantNames && activeFilters.brushedVariantNames.length > 0 && (
             <Badge tone="accent" mono>
@@ -352,7 +823,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
               <button
                 type="button"
                 onClick={() => updateFilters({ brushedVariantNames: null })}
-                className="ml-0.5 hover:text-[var(--text-primary)] cursor-pointer"
+                className="ml-0.5 cursor-pointer hover:text-[var(--text-primary)]"
                 aria-label="Effacer le filtre brush"
               >
                 <X className="h-3 w-3" />
@@ -360,21 +831,30 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
             </Badge>
           )}
 
-          {activeFilterCount > 0 && (
+          {totalActiveFilterCount > 0 && (
             <Button
               size="sm"
               variant="ghost"
               className="h-6 px-2 text-[11px] text-[var(--text-muted)]"
-              onClick={resetFilters}
+              onClick={handleResetAllFilters}
             >
               <RotateCcw className="h-3 w-3" />
-              Réinitialiser ({activeFilterCount})
+              Réinitialiser ({totalActiveFilterCount})
             </Button>
           )}
         </div>
 
-        {/* Live Animated X / N Counter */}
+        {/* Live Animated X / N Counter + Keyboard hint */}
         <div className="flex shrink-0 items-center gap-2 text-[12px]">
+          <span className="hidden text-[10.5px] text-[var(--text-muted)] xl:inline">
+            <kbd className="rounded border border-[var(--border)] bg-[var(--bg-subtle)] px-1 py-0.5 font-mono text-[9.5px]">
+              ↑
+            </kbd>{" "}
+            <kbd className="rounded border border-[var(--border)] bg-[var(--bg-subtle)] px-1 py-0.5 font-mono text-[9.5px]">
+              ↓
+            </kbd>{" "}
+            naviguer
+          </span>
           <div className="flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-0.5">
             <AnimatePresence mode="popLayout" initial={false}>
               <motion.span
@@ -390,7 +870,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
             </AnimatePresence>
             <span className="font-mono-num text-[var(--text-muted)]">/ {allRows.length}</span>
             <span className="hidden text-[11px] text-[var(--text-secondary)] lg:inline">
-              designs passent les seuils
+              designs
             </span>
           </div>
         </div>
@@ -432,12 +912,26 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
               520 designs réalistes.
             </p>
           </div>
+        ) : layoutMode === "table" ? (
+          <VirtualizedVariantTable
+            runId={currentRunId}
+            rows={filteredRows}
+            onRowDoubleClick={() => applyLayoutMode("balanced")}
+          />
         ) : (
-          <PanelGroup direction="horizontal" autoSaveId="optobind-explorer-h">
+          <PanelGroup
+            ref={hGroupRef}
+            direction="horizontal"
+            autoSaveId="optobind-explorer-h-v2"
+          >
             {/* Left Pane: Vertical split Charts / Virtualized Table */}
-            <Panel defaultSize={64} minSize={35}>
-              <PanelGroup direction="vertical" autoSaveId="optobind-explorer-v">
-                <Panel defaultSize={52} minSize={24}>
+            <Panel defaultSize={58} minSize={26}>
+              <PanelGroup
+                ref={vGroupRef}
+                direction="vertical"
+                autoSaveId="optobind-explorer-v-v2"
+              >
+                <Panel defaultSize={48} minSize={20}>
                   <div className="flex h-full min-h-0 flex-col bg-[var(--bg-surface)]">
                     <div className="min-h-0 flex-1">
                       <ScatterParetoChart allRows={allRows} filteredRows={filteredRows} />
@@ -445,12 +939,12 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
                     <div className="flex shrink-0 items-center justify-between border-t border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-1">
                       <span className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
                         <BarChart3 className="h-3 w-3 text-[var(--text-muted)]" />
-                        Distributions liées (pLDDT, mRMSD, Score / Switch)
+                        Distributions (pLDDT, mRMSD, Score / Switch)
                       </span>
                       <button
                         type="button"
                         onClick={() => setHistogramsOpen((o) => !o)}
-                        className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                        className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                       >
                         {histogramsOpen ? "Masquer" : "Afficher"}
                         {histogramsOpen ? (
@@ -468,7 +962,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
 
                 <PanelResizeHandle />
 
-                <Panel defaultSize={48} minSize={22}>
+                <Panel defaultSize={52} minSize={22}>
                   <VirtualizedVariantTable runId={currentRunId} rows={filteredRows} />
                 </Panel>
               </PanelGroup>
@@ -477,9 +971,19 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
             <PanelResizeHandle />
 
             {/* Right Pane: Synced Variant Inspector */}
-            <Panel defaultSize={36} minSize={24}>
-              <div className="h-full min-h-0 overflow-hidden bg-[var(--bg-surface)]">
-                {inspectorSlot({ runId: currentRunId, variant: selectedVariant })}
+            <Panel defaultSize={42} minSize={24}>
+              <div className="h-full min-h-0 overflow-hidden border-l border-[var(--border)] bg-[var(--bg-surface)]">
+                {inspectorSlot({
+                  runId: currentRunId,
+                  variant: selectedVariant,
+                  rankIndex: selectedRankIndex,
+                  totalCount: filteredRows.length,
+                  onPrevVariant: handleSelectPrev,
+                  onNextVariant: handleSelectNext,
+                  isFocus3D: layoutMode === "focus3d",
+                  onToggleFocus3D: () =>
+                    applyLayoutMode(layoutMode === "focus3d" ? "balanced" : "focus3d"),
+                })}
               </div>
             </Panel>
           </PanelGroup>

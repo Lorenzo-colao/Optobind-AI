@@ -242,6 +242,7 @@ export function DistributionHistograms({
   filteredRows,
   className,
 }: DistributionHistogramsProps) {
+  const activeFilters = useStudioStore((s) => s.activeFilters);
   const [thirdMode, setThirdMode] = React.useState<"composite_score" | "allosteric_switch_score">(
     "composite_score",
   );
@@ -261,7 +262,7 @@ export function DistributionHistograms({
       : {
           key: "allosteric_switch_score",
           title: "Switch ON/OFF",
-          threshold: 20,
+          threshold: activeFilters.minSwitch ?? 20,
           direction: "gte",
           min: 0,
           max: 70,
@@ -280,7 +281,7 @@ export function DistributionHistograms({
         config={{
           key: "plddt_mean",
           title: "pLDDT moyen",
-          threshold: 85,
+          threshold: activeFilters.minPlddt ?? 85,
           direction: "gte",
           min: 50,
           max: 100,
@@ -295,7 +296,7 @@ export function DistributionHistograms({
           key: "motif_rmsd_angstrom",
           title: "mRMSD",
           unit: "Å",
-          threshold: 1.5,
+          threshold: activeFilters.maxMrmsd ?? 1.5,
           direction: "lte",
           min: 0,
           max: 4,

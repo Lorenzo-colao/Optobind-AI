@@ -336,15 +336,25 @@ export const mockAdapter = {
     };
   },
 
-  async getStructure(runId: string, variantName: string, kind: StructureKind): Promise<StructurePayload> {
+  async getStructure(
+    runId: string,
+    variantName: string,
+    kind: StructureKind,
+    alignTo?: StructureKind,
+  ): Promise<StructurePayload> {
     const seed = Array.from(variantName + kind).reduce((acc, ch) => acc * 31 + ch.charCodeAt(0), 7);
+    const isApoLike = kind === "apo" || kind === "md_apo";
     return {
       variant_name: `${runId}:${variantName}`,
       kind,
       filename: `${variantName}_${kind}.pdb`,
       format: "pdb",
       pdb_text: genHelixPdb(seed, 137),
-      metal_coordination: { coordination_number: 6, ion: "Ca2+", bonds: ["ASP44:OD1 2.34Å", "ASP46:OD1 2.41Å", "ASP48:OD1 2.51Å", "THR50:O 2.12Å", "GLU55:OE1 2.36Å", "GLU55:OE2 2.55Å"] },
+      aligned_to: alignTo ?? null,
+      ca_rmsd_a: alignTo ? (isApoLike ? 1.42 : 0.68) : null,
+      metal_coordination: isApoLike
+        ? { coordination_number: 0, ion: "Apo", bonds: [] }
+        : { coordination_number: 6, ion: "Ca2+", bonds: ["ASP44:OD1 2.34Å", "ASP46:OD1 2.41Å", "ASP48:OD1 2.51Å", "THR50:O 2.12Å", "GLU55:OE1 2.36Å", "GLU55:OE2 2.55Å"] },
       cysteines: { n_unpaired: 0 },
     };
   },
