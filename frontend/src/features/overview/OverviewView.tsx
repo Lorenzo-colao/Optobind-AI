@@ -146,7 +146,7 @@ function KpiBentoCard({
       </div>
 
       <div className="flex items-end justify-between gap-2">
-        <div className={cn("font-mono-num text-[28px] font-semibold leading-none tracking-[-0.03em] text-[var(--text-primary)]", valueClassName)}>
+        <div className={cn("font-display-num text-[29px] font-bold leading-none tracking-[-0.03em] text-[var(--text-primary)]", valueClassName)}>
           {loading ? <Skeleton className="h-7 w-20" /> : value}
         </div>
         {!loading && sparkValues && sparkValues.length >= 2 && sparkColor && (
@@ -676,7 +676,7 @@ export function OverviewView() {
                     <>
                       <div className="rounded-[12px] bg-[var(--bg-subtle)] p-3.5">
                         <div className="flex items-baseline justify-between gap-2">
-                          <span className="font-mono-num text-[30px] font-semibold leading-none tracking-[-0.03em] text-[var(--accent)]">
+                          <span className="font-display-num text-[32px] font-bold leading-none tracking-[-0.03em] text-[var(--accent)]">
                             {stats.recordRun.best_score.toFixed(1)}
                           </span>
                           <span className="font-mono-num text-[12px] text-[var(--text-secondary)]">
@@ -839,7 +839,7 @@ export function OverviewView() {
                 <div className="overflow-x-auto">
                   <table className="w-full border-collapse text-left text-[12.5px]">
                     <thead>
-                      <tr className="border-b border-[var(--border)] bg-[var(--bg-subtle)]/70 text-[11px] font-semibold tracking-[0.02em] text-[var(--text-muted)] uppercase">
+                      <tr className="border-b border-[var(--border)] bg-[var(--bg-subtle)]/75 text-[12px] font-medium text-[var(--text-muted)]">
                         <th
                           onClick={() => toggleSort("run_id")}
                           className="cursor-pointer px-5 py-3 select-none hover:text-[var(--text-primary)]"
@@ -875,10 +875,10 @@ export function OverviewView() {
                         </th>
                         <th
                           onClick={() => toggleSort("best_plddt")}
-                          className="cursor-pointer px-3 py-3 text-right select-none hover:text-[var(--text-primary)]"
+                          className="cursor-pointer whitespace-nowrap px-3 py-3 text-right select-none hover:text-[var(--text-primary)]"
                         >
                           <span className="inline-flex items-center justify-end gap-1">
-                            pLDDT max {renderSortIcon("best_plddt")}
+                            pLDDT {renderSortIcon("best_plddt")}
                           </span>
                         </th>
                         <th

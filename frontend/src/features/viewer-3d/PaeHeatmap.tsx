@@ -95,23 +95,26 @@ export function PaeHeatmap({
     if (!chart || !hasMatrix) return;
 
     const isDark = theme === "dark";
-    const textPrimary = isDark ? "#f1f4f8" : "#11161e";
-    const textMuted = isDark ? "#7b8799" : "#606d80";
-    const borderCol = isDark ? "#232934" : "#e2e7ee";
-    const surfaceBg = isDark ? "#111419" : "#ffffff";
+    const chartFont = '"Inter Variable", "Inter", system-ui, -apple-system, sans-serif';
+    const textPrimary = isDark ? "#f8fafc" : "#0f172a";
+    const textMuted = isDark ? "#8b9bb4" : "#64748b";
+    const borderCol = isDark ? "rgba(148,163,184,0.16)" : "#e5e9f2";
+    const surfaceBg = isDark ? "#141925" : "#ffffff";
 
     const tickInterval = Math.max(0, Math.floor(flatInfo.size / 6) - 1);
 
     const option: echarts.EChartsOption = {
       animation: false,
       backgroundColor: "transparent",
-      grid: { left: 42, right: 56, top: 14, bottom: 34 },
+      grid: { left: 46, right: 60, top: 16, bottom: 36 },
       tooltip: {
         position: "top",
         backgroundColor: surfaceBg,
         borderColor: borderCol,
         borderWidth: 1,
-        textStyle: { color: textPrimary, fontSize: 11.5, fontFamily: "Geist Mono Variable, monospace" },
+        padding: [8, 12],
+        extraCssText: "border-radius: 10px; box-shadow: 0 10px 28px rgba(15,23,42,0.16);",
+        textStyle: { color: textPrimary, fontSize: 12, fontFamily: chartFont },
         formatter: (params: unknown) => {
           const item = params as { value?: [number, number, number] };
           if (!item?.value) return "";
@@ -125,11 +128,14 @@ export function PaeHeatmap({
         type: "category",
         data: flatInfo.labels,
         axisLine: { lineStyle: { color: borderCol } },
-        axisTick: { lineStyle: { color: borderCol } },
+        axisTick: { show: false },
         axisLabel: {
           color: textMuted,
-          fontSize: 10,
-          fontFamily: "Geist Mono Variable, monospace",
+          fontSize: 10.5,
+          fontWeight: 500,
+          margin: 8,
+          hideOverlap: true,
+          fontFamily: chartFont,
           interval: tickInterval,
         },
       },
@@ -138,11 +144,14 @@ export function PaeHeatmap({
         data: flatInfo.labels,
         inverse: true,
         axisLine: { lineStyle: { color: borderCol } },
-        axisTick: { lineStyle: { color: borderCol } },
+        axisTick: { show: false },
         axisLabel: {
           color: textMuted,
-          fontSize: 10,
-          fontFamily: "Geist Mono Variable, monospace",
+          fontSize: 10.5,
+          fontWeight: 500,
+          margin: 8,
+          hideOverlap: true,
+          fontFamily: chartFont,
           interval: tickInterval,
         },
       },
@@ -158,8 +167,9 @@ export function PaeHeatmap({
         text: [`${flatInfo.maxVal} Å`, "0 Å"],
         textStyle: {
           color: textMuted,
-          fontSize: 10,
-          fontFamily: "Geist Mono Variable, monospace",
+          fontSize: 10.5,
+          fontWeight: 500,
+          fontFamily: chartFont,
         },
         inRange: {
           color: PALETTE_STOPS[palette],

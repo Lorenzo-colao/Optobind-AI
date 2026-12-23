@@ -134,19 +134,21 @@ function MiniHistogram({
     if (!chart) return;
     const c = readThemeColors();
 
+    const chartFont = '"Inter Variable", "Inter", system-ui, -apple-system, sans-serif';
     const option: echarts.EChartsOption = {
       animation: false,
       backgroundColor: "transparent",
-      grid: { top: 8, right: 8, bottom: 20, left: 28 },
+      grid: { top: 10, right: 10, bottom: 22, left: 30 },
       tooltip: {
         trigger: "axis",
         axisPointer: { type: "shadow" },
         confine: true,
         backgroundColor: c.bgSurface,
-        borderColor: c.borderStrong,
+        borderColor: c.border,
         borderWidth: 1,
-        padding: [4, 8],
-        textStyle: { color: c.textPrimary, fontSize: 10, fontFamily: "var(--font-mono)" },
+        padding: [6, 10],
+        extraCssText: "border-radius: 10px; box-shadow: 0 8px 24px rgba(15,23,42,0.14);",
+        textStyle: { color: c.textPrimary, fontSize: 11, fontFamily: chartFont },
       },
       xAxis: {
         type: "category",
@@ -155,9 +157,11 @@ function MiniHistogram({
         axisTick: { show: false },
         axisLabel: {
           color: c.textMuted,
-          fontSize: 9,
+          fontSize: 10,
+          fontWeight: 500,
+          hideOverlap: true,
           interval: Math.max(0, Math.floor(hist.labels.length / 4) - 1),
-          fontFamily: '"Geist Mono Variable", "Geist Mono", ui-monospace, monospace',
+          fontFamily: chartFont,
         },
       },
       yAxis: {
@@ -165,11 +169,12 @@ function MiniHistogram({
         splitNumber: 2,
         axisLine: { show: false },
         axisTick: { show: false },
-        splitLine: { lineStyle: { color: c.border, opacity: 0.45, type: "dashed" } },
+        splitLine: { lineStyle: { color: c.border, opacity: 0.55, type: "dashed" } },
         axisLabel: {
           color: c.textMuted,
-          fontSize: 9,
-          fontFamily: '"Geist Mono Variable", "Geist Mono", ui-monospace, monospace',
+          fontSize: 10,
+          fontWeight: 500,
+          fontFamily: chartFont,
         },
       },
       series: [
@@ -177,17 +182,17 @@ function MiniHistogram({
           name: "Total",
           type: "bar",
           barGap: "-100%",
-          barCategoryGap: "12%",
+          barCategoryGap: "16%",
           data: hist.allCounts,
-          itemStyle: { color: c.borderStrong, opacity: 0.45, borderRadius: [2, 2, 0, 0] },
+          itemStyle: { color: c.borderStrong, opacity: 0.35, borderRadius: [3, 3, 0, 0] },
           z: 1,
         },
         {
           name: "Filtrés",
           type: "bar",
-          barCategoryGap: "12%",
+          barCategoryGap: "16%",
           data: hist.filteredCounts,
-          itemStyle: { color: c.accent, opacity: 0.88, borderRadius: [2, 2, 0, 0] },
+          itemStyle: { color: c.accent, opacity: 0.9, borderRadius: [3, 3, 0, 0] },
           z: 2,
           markLine:
             hist.thresholdIndex >= 0
@@ -200,8 +205,9 @@ function MiniHistogram({
                     position: "insideEndTop",
                     formatter: `${config.threshold}`,
                     color: c.warn,
-                    fontSize: 9,
-                    fontFamily: "var(--font-mono)",
+                    fontSize: 10,
+                    fontWeight: 600,
+                    fontFamily: chartFont,
                   },
                   data: [{ xAxis: hist.thresholdIndex }],
                 }

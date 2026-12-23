@@ -421,10 +421,13 @@ export function ScatterParetoChart({
       });
     }
 
+    const chartFont = '"Inter Variable", "Inter", system-ui, -apple-system, sans-serif';
     const axisLabelStyle = {
       color: c.textMuted,
-      fontFamily: '"Geist Mono Variable", "Geist Mono", ui-monospace, monospace',
-      fontSize: 10,
+      fontFamily: chartFont,
+      fontSize: 11,
+      fontWeight: 500 as const,
+      hideOverlap: true,
     };
 
     const option: echarts.EChartsOption = {
@@ -432,22 +435,23 @@ export function ScatterParetoChart({
       animationDuration: 180,
       backgroundColor: "transparent",
       grid: {
-        top: 16,
-        right: isBooleanColor ? 20 : 66,
-        bottom: 36,
-        left: 52,
+        top: 20,
+        right: isBooleanColor ? 22 : 72,
+        bottom: 42,
+        left: 58,
       },
       tooltip: {
         trigger: "item",
         confine: true,
         backgroundColor: c.bgSurface,
-        borderColor: c.borderStrong,
+        borderColor: c.border,
         borderWidth: 1,
-        padding: [8, 10],
+        padding: [10, 12],
+        extraCssText: "border-radius: 12px; box-shadow: 0 12px 32px rgba(15,23,42,0.16);",
         textStyle: {
           color: c.textPrimary,
-          fontSize: 11,
-          fontFamily: '"Geist Variable", "Geist", system-ui, sans-serif',
+          fontSize: 12,
+          fontFamily: chartFont,
         },
         formatter: (params: unknown) => {
           const p = params as {
@@ -500,25 +504,27 @@ export function ScatterParetoChart({
         type: "value",
         name: `${xDef.shortLabel ?? xDef.label}${xDef.unit ? ` (${xDef.unit})` : ""}`,
         nameLocation: "middle",
-        nameGap: 23,
-        nameTextStyle: { color: c.textSecondary, fontSize: 11, fontWeight: 500 },
+        nameGap: 26,
+        nameTextStyle: { color: c.textSecondary, fontSize: 11.5, fontWeight: 500, fontFamily: chartFont },
         scale: true,
-        axisLine: { lineStyle: { color: c.borderStrong } },
-        axisTick: { lineStyle: { color: c.borderStrong } },
-        splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.5 } },
-        axisLabel: axisLabelStyle,
+        splitNumber: 5,
+        axisLine: { lineStyle: { color: c.border, width: 1 } },
+        axisTick: { show: false },
+        splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.55 } },
+        axisLabel: { ...axisLabelStyle, margin: 10 },
       },
       yAxis: {
         type: "value",
         name: `${yDef.shortLabel ?? yDef.label}${yDef.unit ? ` (${yDef.unit})` : ""}`,
         nameLocation: "middle",
-        nameGap: 36,
-        nameTextStyle: { color: c.textSecondary, fontSize: 11, fontWeight: 500 },
+        nameGap: 42,
+        nameTextStyle: { color: c.textSecondary, fontSize: 11.5, fontWeight: 500, fontFamily: chartFont },
         scale: true,
-        axisLine: { lineStyle: { color: c.borderStrong } },
-        axisTick: { lineStyle: { color: c.borderStrong } },
-        splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.5 } },
-        axisLabel: axisLabelStyle,
+        splitNumber: 5,
+        axisLine: { show: false },
+        axisTick: { show: false },
+        splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.55 } },
+        axisLabel: { ...axisLabelStyle, margin: 10 },
       },
       visualMap: isBooleanColor
         ? undefined
@@ -529,12 +535,12 @@ export function ScatterParetoChart({
             min: colorBounds[0],
             max: colorBounds[1],
             orient: "vertical",
-            right: 6,
+            right: 8,
             top: "middle",
-            itemHeight: 104,
+            itemHeight: 108,
             itemWidth: 10,
             text: [colorDef.shortLabel ?? "", ""],
-            textStyle: { color: c.textMuted, fontSize: 10, fontFamily: "var(--font-mono)" },
+            textStyle: { color: c.textMuted, fontSize: 10.5, fontWeight: 500, fontFamily: chartFont },
             inRange: { color: VIRIDIS_STOPS },
             outOfRange: { color: c.textMuted },
             calculable: false,

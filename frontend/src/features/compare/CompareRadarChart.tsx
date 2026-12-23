@@ -170,6 +170,7 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
     if (!chart) return;
     const c = readThemeColors();
 
+    const chartFont = '"Inter Variable", "Inter", system-ui, -apple-system, sans-serif';
     const option: echarts.EChartsOption = {
       animation: true,
       animationDuration: 220,
@@ -178,13 +179,14 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
         trigger: "item",
         confine: true,
         backgroundColor: c.bgSurface,
-        borderColor: c.borderStrong,
+        borderColor: c.border,
         borderWidth: 1,
-        padding: [8, 10],
+        padding: [10, 12],
+        extraCssText: "border-radius: 12px; box-shadow: 0 12px 32px rgba(15,23,42,0.16);",
         textStyle: {
           color: c.textPrimary,
-          fontSize: 11,
-          fontFamily: '"Geist Variable", "Geist", system-ui, sans-serif',
+          fontSize: 12,
+          fontFamily: chartFont,
         },
         formatter: (params: unknown) => {
           const p = params as { dataIndex?: number };
@@ -211,19 +213,20 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
         },
       },
       radar: {
-        radius: "66%",
+        radius: "64%",
         center: ["50%", "52%"],
         splitNumber: 4,
+        axisNameGap: 12,
         indicator: RADAR_AXES.map((ax) => ({ name: ax.label, max: 100 })),
         axisName: {
           color: c.textSecondary,
-          fontSize: 11,
+          fontSize: 11.5,
           fontWeight: 500,
-          fontFamily: '"Geist Variable", "Geist", system-ui, sans-serif',
+          fontFamily: chartFont,
         },
         splitLine: { lineStyle: { color: c.border, opacity: 0.75 } },
         splitArea: { areaStyle: { color: ["transparent", "transparent"] } },
-        axisLine: { lineStyle: { color: c.borderStrong, opacity: 0.65 } },
+        axisLine: { lineStyle: { color: c.border, opacity: 0.8 } },
       },
       series: [
         {

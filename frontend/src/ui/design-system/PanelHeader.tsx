@@ -20,11 +20,13 @@ export function PanelHeader({
       )}
     >
       <div className="min-w-0">
-        <h1 className="truncate text-[20px] font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
+        <h1 className="truncate text-[21px] font-bold tracking-[-0.025em] text-[var(--text-primary)] leading-tight">
           {title}
         </h1>
         {subtitle && (
-          <p className="mt-0.5 truncate text-[12.5px] text-[var(--text-muted)]">{subtitle}</p>
+          <p className="mt-1 truncate text-[13px] font-normal text-[var(--text-muted)]">
+            {subtitle}
+          </p>
         )}
       </div>
       {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}

@@ -80,8 +80,9 @@ OptoBind Studio v3 pairs **modern Bento analytics ergonomics** with **clinical s
 
 ## 3. Typography & Density
 
-- **UI / Headings:** `Geist` (bundled locally via `@fontsource-variable/geist`, fallback `Inter`, system-ui).
-- **Data / Numbers / Sequences / Logs:** `Geist Mono` (bundled locally via `@fontsource-variable/geist-mono`, fallback `JetBrains Mono`, ui-monospace).
+- **Display / Headings & KPIs:** `Plus Jakarta Sans` (bundled locally via `@fontsource-variable/plus-jakarta-sans`, fallback `Inter`, system-ui).
+- **UI / Body / Table Numbers / Chart Axes:** `Inter` (bundled locally via `@fontsource-variable/inter`) with OpenType `tabular-nums` (`tnum`, `cv02`, `cv03`, `cv04`, `cv11`) so numbers align cleanly without typewriter monospace clutter.
+- **Code / Sequences / YAML / Logs:** `Geist Mono` (bundled locally via `@fontsource-variable/geist-mono`, fallback `JetBrains Mono`, ui-monospace).
 - **Tabular numerals:** `font-variant-numeric: tabular-nums` enforced on every numeric readout, score, coordinate, residue length, duration, table cell, and chart tick.
 - **Scale:**
   - View title: `1.125rem` (`18px`) / `600` / `-0.02em`
