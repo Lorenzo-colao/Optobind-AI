@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -10,6 +11,7 @@ import {
   Sparkles,
   Trash2,
   Unlock,
+  Wand2,
 } from "lucide-react";
 import {
   parseContigs,
@@ -24,6 +26,8 @@ export interface ContigEditorProps {
   onChange: (value: string) => void;
   minLength: number;
   maxLength: number;
+  onSyncLengthRange?: (range: [number, number]) => void;
+  onFocusResidue?: (resseq: number) => void;
   defaultChain?: string;
 }
 
@@ -36,6 +40,8 @@ export function ContigEditor({
   onChange,
   minLength,
   maxLength,
+  onSyncLengthRange,
+  onFocusResidue,
   defaultChain = "A",
 }: ContigEditorProps) {
   const [textDraft, setTextDraft] = useState(value || "auto");
@@ -53,6 +59,41 @@ export function ContigEditor({
   const parsed = useMemo(() => parseContigs(value || "auto"), [value]);
   const segments = parsed.ok ? parsed.segments : validation.segments;
 
+  const archStats = useMemo(() => {
+    let fixedAa = 0;
+    let varMin = 0;
+    let varMax = 0;
+    let midTotal = 0;
+    const widths: number[] = [];
+
+    for (const s of segments) {
+      if (s.kind === "fixed") {
+        const len = Math.max(1, s.end - s.start + 1);
+        fixedAa += len;
+        midTotal += len;
+        widths.push(len);
+      } else {
+        const mid = Math.max(1, (s.min + s.max) / 2);
+        varMin += s.min;
+        varMax += s.max;
+        midTotal += mid;
+        widths.push(mid);
+      }
+    }
+
+    const hints: string[] = [];
+    if (segments.length > 0) {
+      if (segments[0].kind === "fixed") {
+        hints.push("Motif verrouillé au N-ter sans segment variable (ajoutez ≥ 15 AA pour fermer la poche).");
+      }
+      if (segments[segments.length - 1].kind === "fixed") {
+        hints.push("Motif verrouillé au C-ter sans flanc variable.");
+      }
+    }
+    const fixedPct = midTotal > 0 ? Math.round((fixedAa / midTotal) * 100) : 0;
+    return { fixedAa, varMin, varMax, midTotal, widths, fixedPct, hints };
+  }, [segments]);
+
   const commitSegments = (next: ContigSegment[]) => {
     const serialized = serializeContigs(next);
     setTextDraft(serialized);
@@ -66,13 +107,7 @@ export function ContigEditor({
       onChange("auto");
       return;
     }
-    const res = parseContigs(trimmed);
-    if (res.ok) {
-      onChange(trimmed);
-    } else {
-      // Keep parent aware of current text for Zod validation if desired
-      onChange(trimmed);
-    }
+    onChange(trimmed);
   };
 
   const addVariableSegment = () => {
@@ -127,12 +162,20 @@ export function ContigEditor({
   const editingIndex = editingId ? segments.findIndex((s) => s.id === editingId) : -1;
   const editingSeg = editingIndex >= 0 ? segments[editingIndex] : null;
 
+  const canAutoSyncLength =
+    !validation.ok &&
+    !validation.isAuto &&
+    parsed.ok &&
+    parsed.totalMin >= 30 &&
+    parsed.totalMax <= 500 &&
+    Boolean(onSyncLengthRange);
+
   return (
     <div className="space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
           <span className="text-[12px] font-medium text-[var(--text-primary)]">
-            Éditeur de contigs
+            Architecture &amp; Contigs (N → C)
           </span>
           <InfoTooltip content="Définissez l'ordre des segments générés : segments variables '38-48' (boucles/hélices de novo) et segments verrouillés 'A1-12' (résidus catalytiques ou motif métal).">
             <span className="cursor-help text-[11px] text-[var(--text-muted)] underline decoration-dotted">
@@ -143,10 +186,7 @@ export function ContigEditor({
 
         <div className="flex items-center gap-1.5">
           {!validation.isAuto && (
-            <Badge
-              tone={validation.ok ? "pass" : "fail"}
-              mono
-            >
+            <Badge tone={validation.ok ? "pass" : "fail"} mono>
               [{validation.totalMin}–{validation.totalMax} AA]
             </Badge>
           )}
@@ -191,11 +231,74 @@ export function ContigEditor({
         </Button>
       </div>
 
+      {/* Proportional N -> C Scaffold Architecture Diagram */}
+      {segments.length > 0 && archStats.midTotal > 0 && (
+        <div className="space-y-1.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] p-2">
+          <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+            <span className="font-mono-num font-semibold">N-ter</span>
+            <span className="font-mono-num">
+              Verrouillé <strong className="text-[var(--accent)]">{archStats.fixedAa} AA</strong> ({archStats.fixedPct}%) · De novo{" "}
+              <strong className="text-[var(--text-primary)]">
+                {archStats.varMin === archStats.varMax
+                  ? `${archStats.varMin}`
+                  : `${archStats.varMin}–${archStats.varMax}`}{" "}
+                AA
+              </strong>
+            </span>
+            <span className="font-mono-num font-semibold">C-ter</span>
+          </div>
+
+          <div className="flex h-7 w-full items-stretch gap-0.5 overflow-hidden rounded-[4px] bg-[var(--bg-subtle)] p-0.5">
+            {segments.map((seg, idx) => {
+              const pct = Math.max(6, (archStats.widths[idx] / archStats.midTotal) * 100);
+              const active = seg.id === editingId;
+              const shortText =
+                seg.kind === "fixed"
+                  ? seg.start === seg.end
+                    ? `${seg.chain}${seg.start}`
+                    : `${seg.chain}${seg.start}-${seg.end}`
+                  : seg.min === seg.max
+                    ? `${seg.min}`
+                    : `${seg.min}-${seg.max}`;
+              return (
+                <button
+                  key={seg.id}
+                  type="button"
+                  style={{ flexGrow: pct, flexBasis: 0 }}
+                  onClick={() => {
+                    setEditingId(active ? null : seg.id);
+                    if (seg.kind === "fixed") onFocusResidue?.(seg.start);
+                  }}
+                  title={
+                    seg.kind === "fixed"
+                      ? `Motif verrouillé ${shortText} (${seg.end - seg.start + 1} AA) — cliquer pour éditer & centrer en 3D`
+                      : `Segment de novo ${shortText} AA — cliquer pour éditer`
+                  }
+                  className={cn(
+                    "font-mono-num flex min-w-[26px] cursor-pointer items-center justify-center gap-0.5 overflow-hidden rounded-[3px] px-1 text-[10px] font-semibold transition-all",
+                    seg.kind === "fixed"
+                      ? active
+                        ? "bg-[var(--accent)] text-white ring-1 ring-[var(--text-primary)]"
+                        : "bg-[var(--accent)]/85 text-white hover:bg-[var(--accent)]"
+                      : active
+                        ? "border border-[var(--accent)] bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                        : "border border-[var(--border)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]",
+                  )}
+                >
+                  {seg.kind === "fixed" && <Lock className="h-2.5 w-2.5 shrink-0" />}
+                  <span className="truncate">{shortText}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Visual chips rail */}
       <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-2">
         <div className="flex flex-wrap items-center gap-1.5">
           {segments.length === 0 ? (
-            <span className="px-1 py-0.5 text-[12px] text-[var(--text-muted)]">
+            <span className="px-1 py-0.5 text-[11.5px] text-[var(--text-muted)]">
               Mode automatique — les contigs seront générés depuis la cible et l'intervalle [{minLength}–{maxLength} AA].
             </span>
           ) : (
@@ -226,7 +329,7 @@ export function ContigEditor({
                     exit={{ opacity: 0, scale: 0.92 }}
                     transition={{ duration: 0.14 }}
                     className={cn(
-                      "group inline-flex items-center gap-1 rounded-[var(--radius-sm)] border px-2 py-1 text-[12px] transition-colors",
+                      "group inline-flex items-center gap-1 rounded-[var(--radius-sm)] border px-2 py-0.5 text-[11.5px] transition-colors",
                       seg.kind === "fixed"
                         ? active
                           ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
@@ -238,7 +341,10 @@ export function ContigEditor({
                   >
                     <button
                       type="button"
-                      onClick={() => setEditingId(active ? null : seg.id)}
+                      onClick={() => {
+                        setEditingId(active ? null : seg.id);
+                        if (seg.kind === "fixed") onFocusResidue?.(seg.start);
+                      }}
                       className="flex cursor-pointer items-center gap-1.5"
                     >
                       {seg.kind === "fixed" ? (
@@ -390,11 +496,36 @@ export function ContigEditor({
         </div>
       </div>
 
-      {/* Real-time validation error */}
+      {/* Real-time validation error + 1-click auto-sync length fix */}
       {!validation.ok && validation.error && (
-        <div className="flex items-start gap-1.5 text-[11.5px] text-[var(--status-fail)]">
-          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span>{validation.error}</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--status-fail)]/35 bg-[var(--status-fail-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--status-fail)]">
+          <div className="flex items-start gap-1.5">
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{validation.error}</span>
+          </div>
+          {canAutoSyncLength && (
+            <button
+              type="button"
+              onClick={() =>
+                onSyncLengthRange?.([
+                  Math.max(30, parsed.totalMin),
+                  Math.min(500, Math.max(parsed.totalMin + 1, parsed.totalMax)),
+                ])
+              }
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <Wand2 className="h-3 w-3 text-[var(--accent)]" />
+              Recaler [{parsed.totalMin}–{Math.max(parsed.totalMin + 1, parsed.totalMax)} AA]
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Structural architectural hints */}
+      {validation.ok && archStats.hints.length > 0 && (
+        <div className="flex items-start gap-1.5 rounded-[var(--radius-sm)] border border-[var(--status-warn)]/35 bg-[var(--status-warn-soft)] px-2.5 py-1.5 text-[11px] text-[var(--status-warn)]">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>{archStats.hints.join(" ")}</span>
         </div>
       )}
     </div>
