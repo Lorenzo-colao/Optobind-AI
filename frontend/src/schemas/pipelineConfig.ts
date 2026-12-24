@@ -350,6 +350,7 @@ export const allosteryConfigSchema = z.object({
 
 export const boltz2ConfigSchema = z.object({
   enabled: z.boolean(),
+  check_apo: z.boolean(),
   top_k: z.number().int().min(1).max(30),
   include_all_passed: z.boolean(),
   max_passed_eval: z.number().int().min(1).max(40),
@@ -373,6 +374,7 @@ export const mdConfigSchema = z.object({
   temperature_k: z.number().min(250.0).max(400.0),
   n_frames: z.number().int().min(4).max(200),
   check_apo: z.boolean(),
+  deprotonate_fluorophore_phenolate: z.boolean(),
 });
 
 export const compositeScoringWeightsSchema = z.object({
@@ -628,6 +630,7 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
   },
   boltz2: {
     enabled: true,
+    check_apo: true,
     top_k: 5,
     include_all_passed: true,
     max_passed_eval: 12,
@@ -650,6 +653,7 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
     temperature_k: 310.0,
     n_frames: 20,
     check_apo: true,
+    deprotonate_fluorophore_phenolate: true,
   },
   scoring_weights: null,
 };

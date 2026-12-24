@@ -3405,6 +3405,151 @@ class TestPdbBuilderAndOptimizations:
         assert v_buried.passed is True
         assert v_exposed.passed is False and "Burial=77.1%" in v_exposed.metadata["biosensor_gate_reasons"]
 
+    def test_boltz2_apo_ddg_anionic_phenolate_6czi_benchmark_and_lead_opt(self, tmp_path: Path):
+        """
+        Vérifie les 3 améliorations majeures :
+          1. Boltz-2 différentiel Holo vs Apo (YAML state='apo', ΔΔG, ΔP(bind), Kd_Apo/Holo + export CSV),
+          2. Chimie phénolate anionique (-O⁻, -1 à pH 7.4) en OpenMM MD + benchmark cristallin 6CZI réel,
+          3. Lead Optimization en 1 clic (--lead-opt-bundle -> saut direct Maturation + Boltz-2 + MD).
+        """
+        import asyncio
+        import csv
+        import json
+        import logging
+        import subprocess
+        import sys
+        import yaml
+        from optobind_ai.modules.boltz2 import (
+            build_boltz2_yaml,
+            run_boltz2_orthogonal_validation,
+        )
+        from optobind_ai.modules.reporting import build_report
+        from optobind_ai.utils.config import DEFAULT_CONFIG
+        from optobind_ai.utils.io_helpers import DesignedSequence, Scaffold, ValidationResult
+
+        logger = logging.getLogger("test_123_major")
+        tgt_zn = Path("inputs/targets/zn2+_1a1l_auto.pdb")
+        lig_dfhbi = Path("inputs/ligands/DFHBI-1T.sdf")
+
+        # 1. Boltz-2 YAML state='apo' retire l'ion métallique tout en gardant le fluorophore binder
+        y_holo, b_holo = build_boltz2_yaml("A" * 30, tgt_zn, lig_dfhbi, tmp_path / "h.yaml", state="holo", logger=logger)
+        y_apo, b_apo = build_boltz2_yaml("A" * 30, tgt_zn, lig_dfhbi, tmp_path / "a.yaml", state="apo", logger=logger)
+        d_holo = yaml.safe_load(y_holo.read_text(encoding="utf-8"))
+        d_apo = yaml.safe_load(y_apo.read_text(encoding="utf-8"))
+        assert b_holo is not None and b_apo is not None
+        assert any("ccd" in (e.get("ligand") or {}) for e in d_holo["sequences"])
+        assert not any("ccd" in (e.get("ligand") or {}) for e in d_apo["sequences"])
+        assert d_apo["properties"] == [{"affinity": {"binder": b_apo}}]
+
+        # Exécution Boltz-2 dry_run avec check_apo=True -> ΔΔG, ΔP(bind), Kd_Apo/Holo + CSV
+        sc = Scaffold(index=1, pdb_path=tgt_zn, run_id="b2apo", n_residues=30)
+        sq = DesignedSequence(index=1, scaffold=sc, sequence="A" * 30, fasta_path=tmp_path / "s.fa")
+        vr = ValidationResult(
+            sequence=sq, pdb_path=tgt_zn, plddt_mean=93.0, rmsd=0.5, motif_rmsd=0.3,
+            n_metal_coord=4, target_reporter_dist_a=8.0, photophysics_score=65.0,
+            composite_score=88.0, passed=True,
+        )
+        run_boltz2_orthogonal_validation([vr], lig_dfhbi, tgt_zn, tmp_path / "b2_out", True, DEFAULT_CONFIG, logger)
+        assert vr.boltz2_apo_bind_prob is not None
+        assert vr.boltz2_apo_kd_um is not None
+        assert vr.boltz2_delta_delta_g_kcal is not None and vr.boltz2_delta_delta_g_kcal < 0
+        assert vr.boltz2_kd_ratio_apo_holo is not None and vr.boltz2_kd_ratio_apo_holo > 1.0
+
+        rep_csv = build_report([sc], [sq], [vr], tmp_path / "report.csv", "b2apo", DEFAULT_CONFIG, logger)
+        with rep_csv.open("r", encoding="utf-8-sig") as fh:
+            rows = list(csv.DictReader(fh))
+        assert rows[0]["boltz2_delta_delta_g_kcal"] != "N/A"
+        assert rows[0]["boltz2_kd_ratio_apo_holo"] != "N/A"
+
+        # 2. Phénolate anionique (-O⁻) si RDKit disponible + Endpoint réel 6CZI
+        try:
+            from rdkit import Chem
+            from optobind_ai.modules.md_relax import (
+                build_rdkit_ligand_openmm_xml,
+                deprotonate_fluorogenic_phenolate,
+            )
+            dfhbi = Chem.AddHs(Chem.SDMolSupplier(str(lig_dfhbi), removeHs=False)[0], addCoords=True)
+            assert Chem.GetFormalCharge(dfhbi) == 0
+            ion_mol, changed = deprotonate_fluorogenic_phenolate(dfhbi, ph=7.4)
+            assert changed is True
+            assert Chem.GetFormalCharge(ion_mol) == -1
+            assert ion_mol.GetNumAtoms() == dfhbi.GetNumAtoms() - 1
+            xml_ion, _ = build_rdkit_ligand_openmm_xml(ion_mol, resname="LIG")
+            assert "charge=" in xml_ion
+            # À pH acide (4.5), pas de déprotonation
+            acid_mol, changed_acid = deprotonate_fluorogenic_phenolate(dfhbi, ph=4.5)
+            assert changed_acid is False and Chem.GetFormalCharge(acid_mol) == 0
+        except ImportError:
+            pass
+
+        from optobind_ai.web import server as web_server
+        web_server._BENCHMARK_6CZI_CACHE = None
+        resp_6czi = asyncio.run(web_server.api_benchmark_6czi(None))  # type: ignore[arg-type]
+        assert resp_6czi.status_code == 200
+        b6 = json.loads(resp_6czi.body.decode("utf-8"))
+        assert b6["pdb_id"] == "6CZI"
+        assert b6["measured"]["ligand_burial_pct"] >= 90.0
+        assert b6["measured"]["solid_angle_pct"] == 100.0
+        assert b6["experimental"]["kd_um"] == 0.56
+
+        # 3. Lead Optimization end-to-end (--lead-opt-bundle en --dry-run)
+        lo_bundle = tmp_path / "lead_opt.json"
+        lo_bundle.write_text(
+            json.dumps({
+                "candidate_name": "test_lead_scaffold_102_seq_06",
+                "sequence": "A" * 30,
+                "holo_pdb": str(tgt_zn.resolve()),
+                "parent_metrics": {
+                    "plddt_mean": 92.9,
+                    "photophysics_score": 68.7,
+                    "allosteric_switch_score": 64.0,
+                    "delta_photophysics_on_off": 64.0,
+                    "boltz2_consensus_score": 64.0,
+                    "boltz2_bind_prob": 0.493,
+                    "boltz2_ligand_shift_a": 3.85,
+                    "boltz2_chai_rmsd": 0.58,
+                    "n_metal_coord": 4,
+                    "target_reporter_dist_a": 8.0,
+                },
+            }),
+            encoding="utf-8",
+        )
+        lo_cfg = tmp_path / "lo_cfg.yaml"
+        lo_cfg.write_text(yaml.safe_dump(DEFAULT_CONFIG, sort_keys=False), encoding="utf-8")
+        lo_env = dict(**__import__("os").environ, OPTOBIND_NO_WSL_REDIRECT="1")
+        proc = subprocess.run(
+            [
+                sys.executable, "orchestrator.py",
+                "--run-id", "opt_unit_test",
+                "--config", str(lo_cfg),
+                "--target", str(tgt_zn),
+                "--ligand", str(lig_dfhbi),
+                "--lead-opt-bundle", str(lo_bundle),
+                "--output-dir", str(tmp_path / "lo_out"),
+                "--dry-run",
+            ],
+            capture_output=True,
+            text=True,
+            env=lo_env,
+            timeout=60,
+        )
+        assert proc.returncode == 0, proc.stdout + "\n" + proc.stderr
+        assert "MODE LEAD OPTIMIZATION" in proc.stdout
+        assert "MODULE 1 : Génération 3D" not in proc.stdout
+        assert (tmp_path / "lo_out" / "opt_unit_test" / "reports" / "report.csv").is_file()
+        assert (tmp_path / "lo_out" / "opt_unit_test" / "reports" / "md_validation.csv").is_file()
+        # Vérifier que les mutants maturés 3xx promus conservent aussi Boltz-2 ΔΔG & Kd_Apo/Holo dans report.csv
+        with (tmp_path / "lo_out" / "opt_unit_test" / "reports" / "report.csv").open("r", encoding="utf-8-sig") as fh:
+            lo_rows = list(csv.DictReader(fh))
+        mat_with_ddg = [
+            r for r in lo_rows
+            if "_scaffold_3" in r["variant_name"]
+            and r.get("boltz2_delta_delta_g_kcal") not in (None, "", "N/A")
+            and r.get("boltz2_kd_ratio_apo_holo") not in (None, "", "N/A")
+        ]
+        assert len(mat_with_ddg) >= 1
+
+
 
 
 

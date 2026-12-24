@@ -274,6 +274,7 @@ def build_boltz2_yaml(
     output_yaml: Path,
     *,
     use_msa_server: bool = False,
+    state: str = "holo",
     logger: logging.Logger | None = None,
 ) -> tuple[Path, str | None]:
     """
@@ -319,8 +320,20 @@ def build_boltz2_yaml(
         return {"protein": entry}
 
     binder_chain_id: str | None = None
+    is_apo_state = str(state or "holo").strip().lower() == "apo"
 
-    if mode == "protein_binder" and target_prot_seq:
+    if is_apo_state:
+        # État OFF (Apo) : protéine + fluorophore rapporteur SEUL (sans ion métallique ni cible)
+        sequences.append(_protein_entry(protein_seq, allow_msa=False))
+        rep_smi = (
+            default_smiles
+            or (_sdf_to_smiles(reporter_sdf, _log) if (reporter_sdf and reporter_sdf.is_file()) else "")
+        )
+        if rep_smi:
+            cid = _next_id()
+            sequences.append({"ligand": {"id": cid, "smiles": rep_smi}})
+            binder_chain_id = cid
+    elif mode == "protein_binder" and target_prot_seq:
         sequences.append(_protein_entry(target_prot_seq, allow_msa=True))
         sequences.append(_protein_entry(protein_seq, allow_msa=False))
         if is_biosensor is True:
@@ -359,7 +372,7 @@ def build_boltz2_yaml(
             sequences.append({"ligand": {"id": cid, "smiles": default_smiles}})
             binder_chain_id = cid
 
-    if target_pdb is not None:
+    if target_pdb is not None and not is_apo_state:
         metals = detect_target_metals(target_pdb)
         for m in metals:
             sequences.append({"ligand": {"id": _next_id(), "ccd": m["element"][:3]}})
@@ -583,7 +596,9 @@ def detect_optimal_boltz2_parallelism(
         free_gb, total_gb, _ = detect_gpu_vram_gb()
 
     avail_gb = free_gb if free_gb > 0.0 else total_gb
-    if avail_gb >= 65.0:
+    if avail_gb >= 72.0 and max_seq_len <= 220 and n_jobs >= 16:
+        workers = 8  # A100-80 Go / H100 sur gros batch Holo+Apo / Maturation (~48 Go / 80 Go)
+    elif avail_gb >= 65.0:
         workers = 6
     elif avail_gb >= 34.0:
         workers = 4
@@ -598,8 +613,11 @@ def detect_optimal_boltz2_parallelism(
     elif max_seq_len > 250:
         workers = max(1, workers // 2)
 
-    # Chaque worker doit traiter au moins 2 candidats pour amortir le chargement des poids
-    max_useful = max(1, n_jobs // 2) if n_jobs >= 2 else 1
+    # Sur A100-80 Go (<= 8 jobs), 1 job/worker en 1 seule vague bat 2 vagues séquentielles (~35 % plus rapide)
+    if avail_gb >= 72.0 and n_jobs <= 8 and max_seq_len <= 250:
+        max_useful = n_jobs
+    else:
+        max_useful = max(1, n_jobs // 2) if n_jobs >= 2 else 1
     return max(1, min(workers, max_useful))
 
 
@@ -687,11 +705,28 @@ def run_boltz2_orthogonal_validation(
         max_total=max_passed_eval,
     )
 
+    # Détection affinité différentielle Boltz-2 Holo vs Apo (uniquement si cible déclencheuse + rapporteur)
+    b2_meta = extract_biosensor_metadata(target_pdb) if (target_pdb and Path(target_pdb).is_file()) else {}
+    b2_mode = b2_meta.get("mode")
+    b2_is_bio = b2_meta.get("biosensor")
+    has_reporter_for_apo = bool(
+        (ligand_file and Path(ligand_file).is_file())
+        or (b2_meta.get("reporter_sdf") and Path(b2_meta["reporter_sdf"]).is_file())
+    )
+    has_target_trigger = bool(
+        (target_pdb and Path(target_pdb).is_file() and detect_target_metals(target_pdb))
+        or (b2_mode == "protein_binder" and b2_is_bio is True)
+        or (b2_mode == "ligand_pocket" and b2_is_bio is True)
+    )
+    run_apo_diff = bool(b2_cfg.get("check_apo", True)) and has_target_trigger and has_reporter_for_apo and (b2_is_bio is not False)
+
     extra_note = f" (dont +{len(top_candidates) - min(top_k, len(ranked))} PASS couplé(s))" if len(top_candidates) > top_k else ""
+    apo_note = " + Apo ΔΔG" if run_apo_diff else ""
     logger.info(
-        "  ▸ Validation Orthogonale & Affinité Boltz-2 (%d candidat(s)%s)",
+        "  ▸ Validation Orthogonale & Affinité Boltz-2 (%d candidat(s)%s%s)",
         len(top_candidates),
         extra_note,
+        apo_note,
     )
 
     # ── Mode dry_run : simulation thermodynamique & consensus instantanée ────
@@ -716,6 +751,16 @@ def run_boltz2_orthogonal_validation(
             cand.boltz2_affinity_log10_ic50 = conv["affinity_log10_ic50"]
             cand.boltz2_delta_g_kcal = conv["delta_g_kcal"]
             cand.boltz2_kd_um = conv["kd_um"]
+            if run_apo_diff:
+                apo_prob = round(max(0.05, b_prob - random.uniform(0.18, 0.42)), 4)
+                apo_y = round(y_val + random.uniform(0.7, 1.8), 4)
+                apo_conv = convert_boltz2_affinity(apo_y)
+                cand.boltz2_apo_bind_prob = apo_prob
+                cand.boltz2_apo_delta_g_kcal = apo_conv["delta_g_kcal"]
+                cand.boltz2_apo_kd_um = apo_conv["kd_um"]
+                cand.boltz2_delta_bind_prob = round(b_prob - apo_prob, 3)
+                cand.boltz2_delta_delta_g_kcal = round(conv["delta_g_kcal"] - apo_conv["delta_g_kcal"], 2)
+                cand.boltz2_kd_ratio_apo_holo = round(apo_conv["kd_um"] / max(conv["kd_um"], 1e-4), 2)
             cand.boltz2_consensus_score = compute_boltz2_consensus_score(
                 chai_rmsd=b_rmsd,
                 boltz2_plddt=b_plddt,
@@ -726,8 +771,13 @@ def run_boltz2_orthogonal_validation(
                 metal_shift_a=b_met_shift,
             )
             cand.refresh_composite_score()
+            apo_log = (
+                f" | ΔΔG={cand.boltz2_delta_delta_g_kcal:+.2f} kcal/mol (Kd_Apo/Holo={cand.boltz2_kd_ratio_apo_holo:.1f}×)"
+                if cand.boltz2_delta_delta_g_kcal is not None
+                else ""
+            )
             logger.info(
-                "    ✓ [DRY-RUN] %s | Consensus=%.1f/100 | RMSD(Chai↔B2)=%.2f Å | LigΔ=%.2f Å | ipTM=%.3f | P(bind)=%.2f | ΔG=%.2f kcal/mol (Kd=%.3f µM)",
+                "    ✓ [DRY-RUN] %s | Consensus=%.1f/100 | RMSD(Chai↔B2)=%.2f Å | LigΔ=%.2f Å | ipTM=%.3f | P(bind)=%.2f | ΔG=%.2f kcal/mol (Kd=%.3f µM)%s",
                 cand.sequence.name,
                 cand.boltz2_consensus_score,
                 b_rmsd,
@@ -736,6 +786,7 @@ def run_boltz2_orthogonal_validation(
                 b_prob,
                 conv["delta_g_kcal"],
                 conv["kd_um"],
+                apo_log,
             )
         return validation_results
 
@@ -765,6 +816,7 @@ def run_boltz2_orthogonal_validation(
     use_msa = bool(b2_cfg.get("use_msa_server", False))
     cand_by_job: dict[str, ValidationResult] = {}
     yaml_by_job: dict[str, Path] = {}
+    apo_job_by_holo: dict[str, str] = {}
 
     for cand in top_candidates:
         job_name = cand.sequence.name
@@ -775,10 +827,27 @@ def run_boltz2_orthogonal_validation(
             ligand_file=ligand_file,
             output_yaml=yaml_p,
             use_msa_server=use_msa,
+            state="holo",
             logger=logger,
         )
         cand_by_job[job_name] = cand
         yaml_by_job[job_name] = yaml_p
+
+        if run_apo_diff:
+            apo_job = f"{job_name}__apo"
+            apo_yaml = batch_in_dir / f"{apo_job}.yaml"
+            _, apo_binder = build_boltz2_yaml(
+                protein_seq=cand.sequence.sequence,
+                target_pdb=target_pdb,
+                ligand_file=ligand_file,
+                output_yaml=apo_yaml,
+                use_msa_server=use_msa,
+                state="apo",
+                logger=logger,
+            )
+            if apo_binder is not None:
+                yaml_by_job[apo_job] = apo_yaml
+                apo_job_by_holo[job_name] = apo_job
 
     recycles = max(1, int(b2_cfg.get("recycling_steps", 3)))
     sampling_steps = max(25, int(b2_cfg.get("sampling_steps", 100)))
@@ -797,7 +866,7 @@ def run_boltz2_orthogonal_validation(
 
     max_seq_len = max((len(c.sequence.sequence) for c in top_candidates), default=120)
     n_b2_workers = detect_optimal_boltz2_parallelism(
-        n_jobs=len(cand_by_job),
+        n_jobs=len(yaml_by_job),
         max_seq_len=max_seq_len,
         use_cuda=has_gpu,
         cfg=b2_cfg,
@@ -916,18 +985,20 @@ def run_boltz2_orthogonal_validation(
                 )
         return job_out_map, any_oom
 
-    # Répartir les jobs équilibrés sur n_b2_workers
-    all_job_names = list(cand_by_job.keys())
+    # Répartir tous les jobs (Holo + Apo ΔΔG) équilibrés sur n_b2_workers en un seul chargement VRAM
+    all_job_names = list(yaml_by_job.keys())
     shards: list[list[str]] = [[] for _ in range(n_b2_workers)]
     for idx_j, jn in enumerate(all_job_names):
         shards[idx_j % n_b2_workers].append(jn)
     shards = [sh for sh in shards if sh]
 
     gpu_tag = f"{gpu_name} ({free_vram:.1f}/{total_vram:.1f} Go)" if total_vram > 0 else accelerator.upper()
+    apo_batch_tag = f" + {len(apo_job_by_holo)} Apo ΔΔG" if apo_job_by_holo else ""
     logger.info(
-        "  ⚡ [BOLTZ-2 BATCH] %d worker(s) GPU (%d candidats | recycles=%d | steps=%d | msa=%s | %s)...",
+        "  ⚡ [BOLTZ-2 BATCH] %d worker(s) GPU (%d candidats%s | recycles=%d | steps=%d | msa=%s | %s)...",
         len(shards),
         len(cand_by_job),
+        apo_batch_tag,
         recycles,
         sampling_steps,
         "server" if use_msa else "empty (de novo)",
@@ -1014,6 +1085,34 @@ def run_boltz2_orthogonal_validation(
         cand.boltz2_delta_g_kcal = parsed["boltz2_delta_g_kcal"]
         cand.boltz2_kd_um = parsed["boltz2_kd_um"]
 
+        # Affinité différentielle Boltz-2 Apo (OFF) → ΔP(bind), ΔΔG, Kd(Apo)/Kd(Holo)
+        apo_jn = apo_job_by_holo.get(job_name)
+        if apo_jn:
+            parsed_apo = parse_boltz2_outputs(out_root_by_job.get(apo_jn, batch_out_dir), apo_jn)
+            cand.boltz2_apo_bind_prob = parsed_apo["boltz2_bind_prob"]
+            cand.boltz2_apo_delta_g_kcal = parsed_apo["boltz2_delta_g_kcal"]
+            cand.boltz2_apo_kd_um = parsed_apo["boltz2_kd_um"]
+            if cand.boltz2_bind_prob is not None and cand.boltz2_apo_bind_prob is not None:
+                cand.boltz2_delta_bind_prob = round(float(cand.boltz2_bind_prob) - float(cand.boltz2_apo_bind_prob), 3)
+            if cand.boltz2_delta_g_kcal is not None and cand.boltz2_apo_delta_g_kcal is not None:
+                cand.boltz2_delta_delta_g_kcal = round(float(cand.boltz2_delta_g_kcal) - float(cand.boltz2_apo_delta_g_kcal), 2)
+            if cand.boltz2_kd_um is not None and cand.boltz2_apo_kd_um is not None and float(cand.boltz2_kd_um) > 0:
+                cand.boltz2_kd_ratio_apo_holo = round(float(cand.boltz2_apo_kd_um) / max(float(cand.boltz2_kd_um), 1e-4), 2)
+            apo_struct = parsed_apo["structure_path"]
+            if apo_struct is not None and apo_struct.is_file():
+                cand_dir = output_dir / job_name
+                cand_dir.mkdir(parents=True, exist_ok=True)
+                apo_pdb_out = cand_dir / "boltz2_apo_pred.pdb"
+                try:
+                    if apo_struct.suffix.lower() in (".cif", ".mmcif"):
+                        import gemmi
+                        doc_a = gemmi.cif.read_file(str(apo_struct))
+                        gemmi.make_structure_from_block(doc_a.sole_block()).write_minimal_pdb(str(apo_pdb_out))
+                    else:
+                        shutil.copy2(apo_struct, apo_pdb_out)
+                except Exception:
+                    pass
+
         if any(
             v is not None
             for v in (chai_rmsd, cand.boltz2_plddt, cand.boltz2_iptm, cand.boltz2_bind_prob, cand.boltz2_delta_g_kcal)
@@ -1046,8 +1145,14 @@ def run_boltz2_orthogonal_validation(
         rmsd_str = f"{cand.boltz2_chai_rmsd:.2f} Å" if cand.boltz2_chai_rmsd is not None else "N/A"
         lig_s = f"{cand.boltz2_ligand_shift_a:.2f} Å" if cand.boltz2_ligand_shift_a is not None else "N/A"
         met_s = f"{cand.boltz2_metal_shift_a:.2f} Å" if cand.boltz2_metal_shift_a is not None else "N/A"
+        apo_s = ""
+        if cand.boltz2_delta_delta_g_kcal is not None or cand.boltz2_delta_bind_prob is not None:
+            ddg_s = f"{cand.boltz2_delta_delta_g_kcal:+.2f} kcal/mol" if cand.boltz2_delta_delta_g_kcal is not None else "N/A"
+            dpb_s = f"{cand.boltz2_delta_bind_prob:+.2f}" if cand.boltz2_delta_bind_prob is not None else "N/A"
+            kdr_s = f"{cand.boltz2_kd_ratio_apo_holo:.1f}×" if cand.boltz2_kd_ratio_apo_holo is not None else "N/A"
+            apo_s = f" | ΔP(bind)={dpb_s} | ΔΔG={ddg_s} | Kd_Apo/Holo={kdr_s}"
         logger.info(
-            "    ✓ %s | Consensus=%.1f/100 | RMSD(Chai↔B2)=%s | LigΔ=%s | MetΔ=%s | B2_ipTM=%s | P(bind)=%s | ΔG=%s (Kd=%s)",
+            "    ✓ %s | Consensus=%.1f/100 | RMSD(Chai↔B2)=%s | LigΔ=%s | MetΔ=%s | B2_ipTM=%s | P(bind)=%s | ΔG=%s (Kd=%s)%s",
             cand.sequence.name,
             cand.boltz2_consensus_score,
             rmsd_str,
@@ -1057,6 +1162,7 @@ def run_boltz2_orthogonal_validation(
             pb_str,
             dg_str,
             kd_str,
+            apo_s,
         )
 
     return validation_results

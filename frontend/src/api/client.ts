@@ -6,11 +6,13 @@ import type { PipelineConfig } from "@/schemas/pipelineConfig";
 import { mockAdapter } from "./mockAdapter";
 import {
   ApiError,
+  type Benchmark6cziResponse,
   type ColabHealth,
   type DnaOptimizeResult,
   type ExecMode,
   type ExportFormat,
   type JobStatus,
+  type OptimizeCandidateOptions,
   type PdbBuildResult,
   type PdbInspectResult,
   type PresetItem,
@@ -366,5 +368,53 @@ export const api = {
       throw new ApiError("Export impossible.", resp.status, await resp.text());
     }
     return resp.blob();
+  },
+
+  async getBenchmark6czi(): Promise<Benchmark6cziResponse> {
+    if (mockEnabled) {
+      return {
+        pdb_id: "6CZI",
+        name: "mFAP2b · DFHBI (Nature 2018)",
+        source_file: "6CZI.pdb",
+        citation: "Dou et al., Nature 561, 485–491 (2018)",
+        measured: {
+          ligand_burial_pct: 99.5,
+          solid_angle_pct: 100.0,
+          pocket_contacts: 18,
+          photophysics_score: 79.4,
+          planarity_rmsd: 0.06,
+          methine_twist_deg: 6.2,
+          n_phenolate_hbonds: 3,
+          n_safe_pi_stack: 1,
+          two_sided_clamp: true,
+          cage_density: 2.8,
+        },
+        experimental: {
+          kd_um: 0.56,
+          quantum_yield: 0.021,
+          fold_activation: 10.1,
+          ligand: "DFHBI",
+        },
+      };
+    }
+    return fetchJson<Benchmark6cziResponse>("/api/benchmarks/6czi");
+  },
+
+  async optimizeCandidate(
+    runId: string,
+    variantName: string,
+    opts: OptimizeCandidateOptions,
+  ): Promise<{ run_id: string; status: string; mode: string }> {
+    if (mockEnabled) {
+      const id = `opt_${Date.now().toString().slice(-6)}`;
+      return { run_id: id, status: "running", mode: "mock" };
+    }
+    return fetchJson(
+      `/api/runs/${encodeURIComponent(runId)}/variant/${encodeURIComponent(variantName)}/optimize`,
+      {
+        method: "POST",
+        body: JSON.stringify(opts),
+      },
+    );
   },
 };

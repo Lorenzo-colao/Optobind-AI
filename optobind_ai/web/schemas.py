@@ -688,6 +688,7 @@ class AllosteryConfig(_BaseCfg):
 
 class Boltz2Config(_BaseCfg):
     enabled: bool = Field(default=True, description="Active la validation orthogonale et l'affinité ΔG/Kd Boltz-2.", json_schema_extra={"stage": "boltz2", "group": "Boltz-2 3ter", "advanced": False})
+    check_apo: bool = Field(default=True, description="Évalue aussi l'état OFF (Apo) en Boltz-2 pour mesurer ΔΔG et Kd(Apo)/Kd(Holo).", json_schema_extra={"stage": "boltz2", "group": "Boltz-2 3ter", "advanced": False})
     top_k: int = Field(default=5, ge=1, le=30, description="Top-K minimal évalué par Boltz-2.", json_schema_extra={"stage": "boltz2", "group": "Boltz-2 3ter", "advanced": False})
     include_all_passed: bool = Field(default=True, description="Inclut automatiquement tous les candidats PASS couplés.", json_schema_extra={"stage": "boltz2", "group": "Boltz-2 3ter", "advanced": True})
     max_passed_eval: int = Field(default=12, ge=1, le=40, description="Plafond GPU maximal de candidats évalués par Boltz-2.", json_schema_extra={"stage": "boltz2", "group": "Boltz-2 3ter", "advanced": True})
@@ -711,6 +712,7 @@ class MDConfig(_BaseCfg):
     temperature_k: float = Field(default=310.0, ge=250.0, le=400.0, description="Température de simulation (310 K = 37 °C physiologique).", json_schema_extra={"stage": "md_reporting", "group": "OpenMM MD", "unit": "K", "advanced": True})
     n_frames: int = Field(default=20, ge=4, le=200, description="Nombre de snapshots analysés pour RMSD & photophysique dynamique.", json_schema_extra={"stage": "md_reporting", "group": "OpenMM MD", "advanced": True})
     check_apo: bool = Field(default=True, description="Simule aussi l'état OFF (Apo) pour ΔLig_RMSD et ΔPhoto.", json_schema_extra={"stage": "md_reporting", "group": "OpenMM MD", "advanced": False})
+    deprotonate_fluorophore_phenolate: bool = Field(default=True, description="Ionise les fluorophores phénoliques acides (DFHBI/DFHO) en phénolate -O⁻ (-1) à pH ≥ 6.8.", json_schema_extra={"stage": "md_reporting", "group": "OpenMM MD", "advanced": True})
 
 
 class CompositeScoringWeights(_BaseCfg):

@@ -22,9 +22,11 @@ import {
   Maximize2,
   Minimize2,
   SlidersHorizontal,
+  Sparkles,
+  Award,
 } from "lucide-react";
 import { api } from "@/api/client";
-import type { DnaOptimizeResult, StructureKind, VariantRow } from "@/api/types";
+import type { DnaOptimizeResult, ExecMode, StructureKind, VariantRow } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
 import { Button, Switch, cn } from "@/ui/design-system";
 import { MolstarViewport, type SuperposedStructure } from "./MolstarViewport";
@@ -250,8 +252,22 @@ export function VariantInspector({
   const setSelectedStructureKind = useStudioStore((s) => s.setSelectedStructureKind);
   const compareSelection = useStudioStore((s) => s.compareSelection);
   const toggleCompareVariant = useStudioStore((s) => s.toggleCompareVariant);
+  const setActiveJobId = useStudioStore((s) => s.setActiveJobId);
+  const setActiveJobMeta = useStudioStore((s) => s.setActiveJobMeta);
+  const setLiveJobStatus = useStudioStore((s) => s.setLiveJobStatus);
+  const setLiveJobError = useStudioStore((s) => s.setLiveJobError);
+  const setActiveView = useStudioStore((s) => s.setActiveView);
+  const draftConfig = useStudioStore((s) => s.draftConfig);
 
   const [tab, setTab] = React.useState<InspectorTab>("structure");
+  const [optPopoverOpen, setOptPopoverOpen] = React.useState(false);
+  const [optCycles, setOptCycles] = React.useState(2);
+  const [optNumSeq, setOptNumSeq] = React.useState(16);
+  const [optRunMd, setOptRunMd] = React.useState(true);
+  const [optCheckB2Apo, setOptCheckB2Apo] = React.useState(true);
+  const [optExecMode, setOptExecMode] = React.useState<ExecMode | null>(null);
+  const [optError, setOptError] = React.useState<string | null>(null);
+  const [show6cziBench, setShow6cziBench] = React.useState(true);
   const [colorMode, setColorMode] = React.useState<"plddt" | "chain" | "spectrum" | "illustrative">("plddt");
   const [reprMode, setReprMode] = React.useState<"cartoon" | "sticks">("cartoon");
   const [showBonds, setShowBonds] = React.useState(false);
@@ -284,6 +300,53 @@ export function VariantInspector({
     queryFn: () => api.getDiagnostics(runId, variantName),
     enabled: Boolean(runId && variantName),
     staleTime: 60_000,
+  });
+
+  const colabQuery = useQuery({
+    queryKey: ["colab-status"],
+    queryFn: () => api.getColabStatus(),
+    staleTime: 15_000,
+  });
+
+  const bench6cziQuery = useQuery({
+    queryKey: ["benchmark-6czi"],
+    queryFn: () => api.getBenchmark6czi(),
+    enabled: tab === "biophysics",
+    staleTime: 600_000,
+  });
+
+  const resolvedOptMode: ExecMode =
+    optExecMode ?? (colabQuery.data?.connected ? "colab" : "dry_run");
+
+  const optimizeMutation = useMutation({
+    mutationFn: () =>
+      api.optimizeCandidate(runId, variantName, {
+        cycles: optCycles,
+        num_seq_per_parent: optNumSeq,
+        sampling_temp: 0.25,
+        run_md: optRunMd,
+        check_boltz2_apo: optCheckB2Apo,
+        exec_mode: resolvedOptMode,
+      }),
+    onSuccess: (res) => {
+      setOptError(null);
+      setOptPopoverOpen(false);
+      setLiveJobStatus(null);
+      setLiveJobError(null);
+      setActiveJobId(res.run_id);
+      setActiveJobMeta({
+        runId: res.run_id,
+        execMode: (res.mode as ExecMode) || resolvedOptMode,
+        target: `LeadOpt:${shortVariantLabel(variantName, runId)}`,
+        ligand: "DFHBI-1T",
+        config: draftConfig,
+        startedAt: Date.now(),
+      });
+      setActiveView("live-run");
+    },
+    onError: (err: unknown) => {
+      setOptError(err instanceof Error ? err.message : "Échec du lancement de l'optimisation.");
+    },
   });
 
   const availableKinds: StructureKind[] = React.useMemo(() => {
@@ -510,6 +573,11 @@ export function VariantInspector({
   const holoBurial = parseMetricNum(variant.ligand_burial_pct);
   const holoPhoto = parseMetricNum(variant.photophysics_score);
   const pocketRmsd = parseMetricNum(variant.holo_apo_pocket_rmsd);
+  const b2ApoProb = parseMetricNum(variant.boltz2_apo_bind_prob);
+  const b2HoloKd = parseMetricNum(variant.boltz2_kd_um);
+  const b2ApoKd = parseMetricNum(variant.boltz2_apo_kd_um);
+  const b2DeltaDeltaG = parseMetricNum(variant.boltz2_delta_delta_g_kcal);
+  const b2KdRatio = parseMetricNum(variant.boltz2_kd_ratio_apo_holo);
 
   const hasApoMetrics =
     apoPlddt !== null ||
@@ -517,7 +585,9 @@ export function VariantInspector({
     apoBurial !== null ||
     apoPhoto !== null ||
     pocketRmsd !== null ||
-    mdApoLigVal !== null;
+    mdApoLigVal !== null ||
+    b2ApoProb !== null ||
+    b2ApoKd !== null;
 
   const apoComparisonRows = [
     {
@@ -544,6 +614,32 @@ export function VariantInspector({
       apo: apoPhoto !== null ? apoPhoto.toFixed(1) : "—",
       delta: formatSignedDelta(holoPhoto, apoPhoto, 1),
     },
+    ...(b2ApoProb !== null
+      ? [
+          {
+            label: "Boltz-2 P(bind)",
+            holo: bindProbVal !== null ? bindProbVal.toFixed(2) : "—",
+            apo: b2ApoProb.toFixed(2),
+            delta: formatSignedDelta(bindProbVal, b2ApoProb, 2),
+          },
+        ]
+      : []),
+    ...(b2ApoKd !== null || b2DeltaDeltaG !== null
+      ? [
+          {
+            label: "Boltz-2 Kd (ΔΔG)",
+            holo: b2HoloKd !== null ? `${b2HoloKd.toFixed(2)} µM` : "—",
+            apo: b2ApoKd !== null ? `${b2ApoKd.toFixed(1)} µM` : "—",
+            delta:
+              b2DeltaDeltaG !== null
+                ? {
+                    text: `${b2DeltaDeltaG > 0 ? "+" : ""}${b2DeltaDeltaG.toFixed(2)} kcal${b2KdRatio !== null ? ` (${b2KdRatio.toFixed(1)}×)` : ""}`,
+                    tone: (b2DeltaDeltaG < -0.3 ? "pass" : b2DeltaDeltaG > 0.3 ? "fail" : "neutral") as "pass" | "fail" | "neutral",
+                  }
+                : { text: "—", tone: "neutral" as const },
+          },
+        ]
+      : []),
     {
       label: "MD Lig RMSD (310 K)",
       holo: mdLigVal !== null ? `${mdLigVal.toFixed(2)} Å` : "—",
@@ -577,6 +673,8 @@ export function VariantInspector({
     { label: "BUNS", value: fmtMetric(variant.n_buns, 0) },
     { label: "Boltz-2 ΔG", value: fmtMetric(variant.boltz2_delta_g_kcal, 2, " kcal") },
     { label: "Boltz-2 Kd", value: fmtMetric(variant.boltz2_kd_um, 2, " µM") },
+    { label: "Boltz-2 ΔΔG", value: fmtMetric(variant.boltz2_delta_delta_g_kcal, 2, " kcal") },
+    { label: "Kd Apo/Holo", value: fmtMetric(variant.boltz2_kd_ratio_apo_holo, 1, "×") },
     { label: "Shift ligand", value: fmtMetric(variant.boltz2_ligand_shift_a, 2, " Å") },
   ];
 
@@ -737,6 +835,131 @@ export function VariantInspector({
                 </button>
               </div>
             )}
+
+            <Popover.Root open={optPopoverOpen} onOpenChange={setOptPopoverOpen}>
+              <Popover.Trigger asChild>
+                <button
+                  type="button"
+                  disabled={!variant.has_predicted_pdb}
+                  title="Lancer une Lead Optimization ciblée (Maturation photoLock + Boltz-2 ΔΔG + OpenMM MD) depuis ce candidat"
+                  className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] bg-[var(--accent)] px-2.5 text-[11.5px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>Optimiser</span>
+                </button>
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Content
+                  align="end"
+                  sideOffset={8}
+                  className="z-50 w-[300px] space-y-3 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] p-3.5 shadow-[var(--shadow-lg)]"
+                >
+                  <div className="space-y-0.5">
+                    <div className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                      Optimiser ce candidat
+                    </div>
+                    <p className="text-[11px] leading-snug text-[var(--text-muted)]">
+                      Saute BoltzGen &amp; Express : lance directement Maturation poche (photoLock +
+                      negApo), Boltz-2 Holo/Apo et OpenMM MD.
+                    </p>
+                  </div>
+
+                  <div className="space-y-2 text-[11.5px]">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[var(--text-secondary)]">Cycles maturation</span>
+                      <div className="inline-flex rounded-[6px] bg-[var(--bg-subtle)] p-0.5">
+                        {[1, 2, 3].map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            onClick={() => setOptCycles(c)}
+                            className={cn(
+                              "font-mono-num h-6 w-7 cursor-pointer rounded-[5px] text-[11px] font-medium transition-colors",
+                              optCycles === c
+                                ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm"
+                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
+                            )}
+                          >
+                            {c}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between">
+                      <span className="text-[var(--text-secondary)]">Mutants / cycle</span>
+                      <div className="inline-flex rounded-[6px] bg-[var(--bg-subtle)] p-0.5">
+                        {[12, 16, 24].map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() => setOptNumSeq(n)}
+                            className={cn(
+                              "font-mono-num h-6 px-2 cursor-pointer rounded-[5px] text-[11px] font-medium transition-colors",
+                              optNumSeq === n
+                                ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm"
+                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
+                            )}
+                          >
+                            {n}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between">
+                      <span className="text-[var(--text-secondary)]">Boltz-2 Apo (ΔΔG)</span>
+                      <Switch checked={optCheckB2Apo} onCheckedChange={setOptCheckB2Apo} />
+                    </div>
+
+                    <div className="flex items-center justify-between">
+                      <span className="text-[var(--text-secondary)]">OpenMM MD 310 K (-O⁻)</span>
+                      <Switch checked={optRunMd} onCheckedChange={setOptRunMd} />
+                    </div>
+
+                    <div className="flex items-center justify-between">
+                      <span className="text-[var(--text-secondary)]">Exécution</span>
+                      <select
+                        value={resolvedOptMode}
+                        onChange={(e) => setOptExecMode(e.target.value as ExecMode)}
+                        className="ui-select h-7 px-2 text-[11px]"
+                      >
+                        <option value="colab" disabled={!colabQuery.data?.connected}>
+                          Colab GPU {colabQuery.data?.connected ? "✓" : "(déconnecté)"}
+                        </option>
+                        <option value="local_wsl">Local GPU / WSL</option>
+                        <option value="dry_run">Simulation rapide (Dry-Run)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {optError && (
+                    <div className="rounded-[6px] border border-[var(--status-fail)]/30 bg-[var(--status-fail-soft)] px-2.5 py-1.5 text-[11px] text-[var(--status-fail)]">
+                      {optError}
+                    </div>
+                  )}
+
+                  <Button
+                    variant="primary"
+                    className="h-8 w-full justify-center text-[12px]"
+                    disabled={optimizeMutation.isPending}
+                    onClick={() => optimizeMutation.mutate()}
+                  >
+                    {optimizeMutation.isPending ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <span>Lancement…</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="h-3.5 w-3.5" />
+                        <span>Lancer l’optimisation</span>
+                      </>
+                    )}
+                  </Button>
+                </Popover.Content>
+              </Popover.Portal>
+            </Popover.Root>
 
             <button
               type="button"
@@ -1336,6 +1559,114 @@ export function VariantInspector({
                 </div>
               )}
 
+              {/* Real-world Nature 2018 crystal benchmark (6CZI mFAP2b + DFHBI) */}
+              {bench6cziQuery.data && (
+                <div className="overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)]">
+                  <button
+                    type="button"
+                    onClick={() => setShow6cziBench((v) => !v)}
+                    className="flex w-full cursor-pointer items-center justify-between bg-[var(--bg-subtle)] px-2.5 py-1.5 text-left"
+                  >
+                    <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--text-primary)]">
+                      <Award className="h-3.5 w-3.5 text-[var(--accent)]" />
+                      Étalon cristallin 6CZI (Nature 2018)
+                    </span>
+                    <span className="font-mono-num inline-flex items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
+                      <span>Kd exp. {bench6cziQuery.data.experimental.kd_um} µM</span>
+                      {show6cziBench ? (
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      )}
+                    </span>
+                  </button>
+                  {show6cziBench && (
+                    <div className="divide-y divide-[var(--border)] text-[11.5px]">
+                      <div className="grid grid-cols-3 bg-[var(--bg-subtle)]/40 px-2.5 py-1 text-[10px] font-medium text-[var(--text-muted)]">
+                        <span>Critère fluo</span>
+                        <span className="text-right">Ce candidat</span>
+                        <span className="text-right">6CZI (mFAP2b)</span>
+                      </div>
+                      {[
+                        {
+                          label: "Enfouissement SASA",
+                          cand: holoBurial !== null ? `${holoBurial.toFixed(1)}%` : "—",
+                          ref: `${bench6cziQuery.data.measured.ligand_burial_pct.toFixed(1)}%`,
+                          ok: holoBurial !== null ? holoBurial >= 85 : null,
+                        },
+                        {
+                          label: "Photophysique",
+                          cand: holoPhoto !== null ? holoPhoto.toFixed(1) : "—",
+                          ref:
+                            bench6cziQuery.data.measured.photophysics_score !== null
+                              ? bench6cziQuery.data.measured.photophysics_score.toFixed(1)
+                              : "—",
+                          ok: holoPhoto !== null ? holoPhoto >= 50 : null,
+                        },
+                        {
+                          label: "Planarité SVD",
+                          cand: fmtMetric(variant.fluorophore_planarity_rmsd, 3, " Å"),
+                          ref:
+                            bench6cziQuery.data.measured.planarity_rmsd !== null
+                              ? `${bench6cziQuery.data.measured.planarity_rmsd.toFixed(3)} Å`
+                              : "—",
+                          ok:
+                            parseMetricNum(variant.fluorophore_planarity_rmsd) !== null
+                              ? (parseMetricNum(variant.fluorophore_planarity_rmsd) ?? 9) <= 0.15
+                              : null,
+                        },
+                        {
+                          label: "Twist méthine",
+                          cand: fmtMetric(variant.fluorophore_twist_deg, 1, "°"),
+                          ref:
+                            bench6cziQuery.data.measured.methine_twist_deg !== null
+                              ? `${bench6cziQuery.data.measured.methine_twist_deg.toFixed(1)}°`
+                              : "—",
+                          ok:
+                            parseMetricNum(variant.fluorophore_twist_deg) !== null
+                              ? (parseMetricNum(variant.fluorophore_twist_deg) ?? 90) <= 18
+                              : null,
+                        },
+                        {
+                          label: "Ponts H phénolate",
+                          cand: fmtMetric(variant.fluorophore_phenolate_hbonds, 0),
+                          ref: String(bench6cziQuery.data.measured.n_phenolate_hbonds),
+                          ok:
+                            parseMetricNum(variant.fluorophore_phenolate_hbonds) !== null
+                              ? (parseMetricNum(variant.fluorophore_phenolate_hbonds) ?? 0) >= 1
+                              : null,
+                        },
+                        {
+                          label: "Affinité Kd",
+                          cand: b2HoloKd !== null ? `${b2HoloKd.toFixed(2)} µM` : "—",
+                          ref: `${bench6cziQuery.data.experimental.kd_um.toFixed(2)} µM`,
+                          ok: b2HoloKd !== null ? b2HoloKd <= 10.0 : null,
+                        },
+                      ].map((row) => (
+                        <div key={row.label} className="grid grid-cols-3 items-center px-2.5 py-1.5">
+                          <span className="truncate text-[var(--text-secondary)]">{row.label}</span>
+                          <span
+                            className={cn(
+                              "font-mono-num text-right font-medium",
+                              row.ok === true
+                                ? "text-[var(--status-pass)]"
+                                : row.ok === false
+                                  ? "text-[var(--status-warn)]"
+                                  : "text-[var(--text-primary)]",
+                            )}
+                          >
+                            {row.cand}
+                          </span>
+                          <span className="font-mono-num text-right text-[var(--text-muted)]">
+                            {row.ref}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Threshold gauge bars */}
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <ThresholdGauge
@@ -1372,7 +1703,7 @@ export function VariantInspector({
                   unit="%"
                   min={0}
                   max={100}
-                  threshold={45}
+                  threshold={85}
                   mode="gte"
                 />
                 <ThresholdGauge

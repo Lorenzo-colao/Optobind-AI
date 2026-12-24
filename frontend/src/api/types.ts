@@ -126,6 +126,12 @@ export interface VariantRow {
   boltz2_delta_g_kcal: string;
   boltz2_kd_um: string;
   boltz2_consensus_score: string;
+  boltz2_apo_bind_prob?: string;
+  boltz2_apo_delta_g_kcal?: string;
+  boltz2_apo_kd_um?: string;
+  boltz2_delta_bind_prob?: string;
+  boltz2_delta_delta_g_kcal?: string;
+  boltz2_kd_ratio_apo_holo?: string;
   composite_score: string;
   passed: string;
   sequence: string;
@@ -312,3 +318,37 @@ export class ApiError extends Error {
 }
 
 export type ExportFormat = "fasta" | "csv" | "json" | "pdb_zip";
+
+export interface Benchmark6cziResponse {
+  pdb_id: string;
+  name: string;
+  source_file: string;
+  citation: string;
+  measured: {
+    ligand_burial_pct: number;
+    solid_angle_pct: number;
+    pocket_contacts: number;
+    photophysics_score: number | null;
+    planarity_rmsd: number | null;
+    methine_twist_deg: number | null;
+    n_phenolate_hbonds: number;
+    n_safe_pi_stack: number;
+    two_sided_clamp: boolean;
+    cage_density: number | null;
+  };
+  experimental: {
+    kd_um: number;
+    quantum_yield: number;
+    fold_activation: number;
+    ligand: string;
+  };
+}
+
+export interface OptimizeCandidateOptions {
+  cycles: number;
+  num_seq_per_parent: number;
+  sampling_temp: number;
+  run_md: boolean;
+  check_boltz2_apo: boolean;
+  exec_mode?: ExecMode;
+}

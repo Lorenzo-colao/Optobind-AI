@@ -769,9 +769,29 @@ function StageStructuredTable({ stage }: { stage: LiveStageSummary }) {
                   {c.kdUm !== null ? `${c.kdUm.toFixed(2)} µM` : "—"}
                 </td>
                 <td className="font-mono-num px-3 py-2.5 text-[var(--text-secondary)]">
-                  {stage.id === "maturation"
-                    ? c.switchScore !== null ? c.switchScore.toFixed(1) : "—"
-                    : c.deltaG !== null ? c.deltaG.toFixed(2) : "—"}
+                  {stage.id === "maturation" ? (
+                    c.switchScore !== null ? c.switchScore.toFixed(1) : "—"
+                  ) : (
+                    <span className="inline-flex flex-col">
+                      <span>{c.deltaG !== null ? c.deltaG.toFixed(2) : "—"}</span>
+                      {c.deltaDeltaG !== null && (
+                        <span
+                          className={cn(
+                            "text-[10px]",
+                            c.deltaDeltaG < -0.3
+                              ? "text-[var(--status-pass)]"
+                              : c.deltaDeltaG > 0.3
+                                ? "text-[var(--status-fail)]"
+                                : "text-[var(--text-muted)]",
+                          )}
+                        >
+                          ΔΔG {c.deltaDeltaG > 0 ? "+" : ""}
+                          {c.deltaDeltaG.toFixed(2)}
+                          {c.kdRatioApoHolo !== null ? ` (${c.kdRatioApoHolo.toFixed(1)}×)` : ""}
+                        </span>
+                      )}
+                    </span>
+                  )}
                 </td>
                 <td className="font-mono-num px-3 py-2.5 text-[var(--text-primary)]">
                   {c.ligShift !== null ? `${c.ligShift.toFixed(2)} Å` : "—"}

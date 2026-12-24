@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import csv
 import io
 import json
@@ -1118,6 +1119,7 @@ def _launch_job(
     target_path: Path,
     ligand_path: Path | None,
     skip_val: bool = False,
+    lead_opt_bundle: dict[str, Any] | None = None,
 ) -> JSONResponse:
     run_id = re.sub(r"[^A-Za-z0-9_-]+", "_", str(run_id))
     cfg_yaml_str = yaml.safe_dump(cfg_dict, sort_keys=False, allow_unicode=True)
@@ -1142,6 +1144,8 @@ def _launch_job(
         if ligand_path is not None:
             payload["ligand_filename"] = ligand_path.name
             payload["ligand_b64"] = base64.b64encode(ligand_path.read_bytes()).decode("ascii")
+        if lead_opt_bundle is not None:
+            payload["lead_opt_bundle"] = lead_opt_bundle
         try:
             r = requests.post(
                 f"{RUNTIME.colab_url.rstrip('/')}/api/worker/jobs",
@@ -1207,6 +1211,28 @@ def _launch_job(
     cfg_file = run_cfg_dir / f"{run_id}.yaml"
     cfg_file.write_text(cfg_yaml_str, encoding="utf-8")
 
+    lead_opt_arg: str | None = None
+    if lead_opt_bundle is not None:
+        lo_dir = run_cfg_dir / f"{run_id}_lead_opt"
+        lo_dir.mkdir(parents=True, exist_ok=True)
+        lo_json: dict[str, Any] = {
+            "candidate_name": str(lead_opt_bundle.get("candidate_name") or "parent"),
+            "sequence": str(lead_opt_bundle.get("sequence") or ""),
+            "parent_metrics": lead_opt_bundle.get("parent_metrics") or {},
+        }
+        if lead_opt_bundle.get("holo_pdb_b64"):
+            (lo_dir / "parent_holo.pdb").write_bytes(base64.b64decode(lead_opt_bundle["holo_pdb_b64"]))
+            lo_json["holo_pdb"] = "parent_holo.pdb"
+        if lead_opt_bundle.get("apo_pdb_b64"):
+            (lo_dir / "parent_apo.pdb").write_bytes(base64.b64decode(lead_opt_bundle["apo_pdb_b64"]))
+            lo_json["apo_pdb"] = "parent_apo.pdb"
+        if lead_opt_bundle.get("boltz2_pdb_b64"):
+            (lo_dir / "parent_boltz2.pdb").write_bytes(base64.b64decode(lead_opt_bundle["boltz2_pdb_b64"]))
+            lo_json["boltz2_pdb"] = "parent_boltz2.pdb"
+        lo_bundle_file = lo_dir / "lead_opt_bundle.json"
+        lo_bundle_file.write_text(json.dumps(lo_json, indent=2), encoding="utf-8")
+        lead_opt_arg = f"outputs/_job_configs/{run_id}_lead_opt/lead_opt_bundle.json"
+
     target_arg = _to_project_rel_or_abs(target_path)
     ligand_arg = _to_project_rel_or_abs(ligand_path) if ligand_path is not None else None
 
@@ -1243,6 +1269,7 @@ def _launch_job(
                 f"--run-id {run_id} --config '{rel_cfg_posix}' "
                 f"--target '{target_arg}'"
                 + (f" --ligand '{ligand_arg}'" if ligand_arg else "")
+                + (f" --lead-opt-bundle '{lead_opt_arg}'" if lead_opt_arg else "")
                 + " --output-dir outputs"
             )
             if skip_val:
@@ -1257,6 +1284,7 @@ def _launch_job(
                 "--config", rel_cfg_posix,
                 "--target", target_arg,
                 *(["--ligand", ligand_arg] if ligand_arg else []),
+                *(["--lead-opt-bundle", lead_opt_arg] if lead_opt_arg else []),
                 "--output-dir", "outputs",
             ]
             if is_dry:
@@ -1944,6 +1972,188 @@ async def api_dna_optimize(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
+_BENCHMARK_6CZI_CACHE: dict[str, Any] | None = None
+
+
+async def api_benchmark_6czi(request: Request) -> JSONResponse:
+    """
+    Évalue en direct la structure cristalline publiée **6CZI** (mFAP2b + DFHBI,
+    Dou et al., *Nature* 2018) avec exactement les mêmes évaluateurs 3D que le pipeline
+    (photophysique SVD, SASA Burial, angle solide 3D) pour servir d'étalon de comparaison.
+    """
+    global _BENCHMARK_6CZI_CACHE
+    if _BENCHMARK_6CZI_CACHE is not None:
+        return JSONResponse(_BENCHMARK_6CZI_CACHE)
+
+    candidates = [
+        PROJECT_ROOT / "inputs" / "targets" / "_cache" / "6CZI.pdb",
+        PROJECT_ROOT / "inputs" / "targets" / "6czi_mfap1_ca_dfhbi_biosensor.pdb",
+    ]
+    pdb_p = next((p for p in candidates if p.is_file()), None)
+    if pdb_p is None:
+        return JSONResponse({"error": "Structure de référence 6CZI introuvable dans inputs/targets/."}, status_code=404)
+
+    try:
+        from optobind_ai.modules.biophysics import analyze_fluorophore_photophysics
+        from optobind_ai.modules.generators import score_scaffold_pocket_burial
+        from optobind_ai.modules.validation import _compute_sasa_and_burial
+
+        photo = analyze_fluorophore_photophysics(pdb_p)
+        _, _, _, sasa_burial = _compute_sasa_and_burial(pdb_p)
+        burial_3d = score_scaffold_pocket_burial(pdb_p)
+        payload = {
+            "pdb_id": "6CZI",
+            "name": "mFAP2b · DFHBI (Nature 2018)",
+            "source_file": pdb_p.name,
+            "citation": "Dou et al., Nature 561, 485–491 (2018)",
+            "measured": {
+                "ligand_burial_pct": round(float(sasa_burial), 1),
+                "solid_angle_pct": round(float(burial_3d.get("solid_angle_pct", 0.0)), 1),
+                "pocket_contacts": int(burial_3d.get("contacts", 0)),
+                "photophysics_score": photo.get("photophysics_score"),
+                "planarity_rmsd": photo.get("planarity_rmsd"),
+                "methine_twist_deg": photo.get("methine_twist_deg"),
+                "n_phenolate_hbonds": int(photo.get("n_phenolate_hbonds", 0)),
+                "n_safe_pi_stack": int(photo.get("n_safe_pi_stack", 0)),
+                "two_sided_clamp": bool(photo.get("two_sided_clamp", False)),
+                "cage_density": photo.get("cage_density"),
+            },
+            "experimental": {
+                "kd_um": 0.56,
+                "quantum_yield": 0.021,
+                "fold_activation": 10.1,
+                "ligand": "DFHBI",
+            },
+        }
+        _BENCHMARK_6CZI_CACHE = payload
+        return JSONResponse(payload)
+    except Exception as exc:
+        return JSONResponse({"error": f"Échec évaluation étalon 6CZI : {exc}"}, status_code=500)
+
+
+async def api_optimize_candidate(request: Request) -> JSONResponse:
+    """
+    Lance une **Lead Optimization en 1 clic** directement depuis un candidat existant :
+    saute BoltzGen / LigandMPNN global / Chai-1 Express et enchaîne immédiatement
+    Maturation de poche (`photoLock` + `negApo`) → Chai-1 HQ + Allostérie →
+    Boltz-2 (Holo + Apo ΔΔG) → OpenMM MD 310 K (phénolate -O⁻).
+    """
+    run_id_src = request.path_params["run_id"]
+    variant_name = request.path_params["variant_name"]
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+
+    runs_map = _discover_run_directories()
+    if run_id_src not in runs_map:
+        return JSONResponse({"error": f"Run source '{run_id_src}' introuvable."}, status_code=404)
+    run_dir, _ = runs_map[run_id_src]
+
+    csv_path = run_dir / "reports" / "report.csv"
+    if not csv_path.is_file():
+        return JSONResponse({"error": f"Rapport introuvable pour '{run_id_src}'."}, status_code=404)
+
+    parent_row: dict[str, Any] | None = None
+    with csv_path.open("r", encoding="utf-8-sig", errors="ignore") as fh:
+        for r in csv.DictReader(fh):
+            if r.get("variant_name") == variant_name:
+                parent_row = dict(r)
+                break
+    if parent_row is None:
+        return JSONResponse({"error": f"Candidat '{variant_name}' introuvable dans {run_id_src}."}, status_code=404)
+
+    holo_pdb = _resolve_variant_pdb(run_dir, variant_name, kind="predicted")
+    if holo_pdb is None or not holo_pdb.is_file():
+        return JSONResponse({"error": f"Structure 3D Holo introuvable pour '{variant_name}'."}, status_code=404)
+    apo_pdb = _resolve_variant_pdb(run_dir, variant_name, kind="apo")
+    b2_pdb = _resolve_variant_pdb(run_dir, variant_name, kind="boltz2")
+
+    seq_str = str(parent_row.get("sequence", "") or "").strip()
+    if not seq_str:
+        fa_file = run_dir / "fasta" / f"{variant_name}.fasta"
+        if fa_file.is_file():
+            entries = list(read_fasta(fa_file))
+            if entries:
+                seq_str = entries[0][1]
+    if not seq_str:
+        return JSONResponse({"error": f"Séquence protéique introuvable pour '{variant_name}'."}, status_code=400)
+
+    # Retrouver target.pdb, ligand.sdf et config YAML du run source
+    snap_dir = run_dir / "inputs"
+    target_path = next(iter(sorted(snap_dir.glob("*.pdb"))), None) if snap_dir.is_dir() else None
+    ligand_path = next(iter(sorted(snap_dir.glob("*.sdf"))), None) if snap_dir.is_dir() else None
+    if target_path is None:
+        return JSONResponse({"error": "Fichier PDB cible introuvable dans inputs/ du run source."}, status_code=400)
+    if ligand_path is None:
+        ligand_path = _resolve_embedded_reporter_sdf(target_path) or (PROJECT_ROOT / "inputs" / "ligands" / "DFHBI-1T.sdf")
+
+    base_cfg: dict[str, Any] = copy.deepcopy(DEFAULT_CONFIG)
+    for cfg_cand in (snap_dir / "config.yaml", snap_dir / "default.yaml"):
+        if cfg_cand.is_file():
+            try:
+                loaded = yaml.safe_load(cfg_cand.read_text(encoding="utf-8")) or {}
+                if isinstance(loaded, dict):
+                    for sec, val in loaded.items():
+                        if isinstance(val, dict) and isinstance(base_cfg.get(sec), dict):
+                            base_cfg[sec].update(val)
+                        else:
+                            base_cfg[sec] = val
+                break
+            except Exception:
+                pass
+
+    cycles = max(1, min(3, int(body.get("cycles", 2))))
+    num_seq = max(6, min(32, int(body.get("num_seq_per_parent", 16))))
+    samp_temp = max(0.10, min(0.60, float(body.get("sampling_temp", 0.25))))
+    run_md = bool(body.get("run_md", True))
+    check_b2_apo = bool(body.get("check_boltz2_apo", True))
+
+    base_cfg.setdefault("refinement", {}).update({
+        "enabled": True,
+        "boltz2_maturation": True,
+        "always_run_maturation": True,
+        "maturation_cycles": cycles,
+        "maturation_top_k": 1,
+        "maturation_num_seq_per_parent": num_seq,
+        "maturation_batch_per_parent": min(8, max(4, num_seq // 2)),
+        "maturation_promote_top_k": 3,
+        "maturation_sampling_temp": samp_temp,
+        "differential_negative_design": True,
+    })
+    base_cfg.setdefault("boltz2", {}).update({
+        "enabled": True,
+        "check_apo": check_b2_apo,
+    })
+    base_cfg.setdefault("md", {}).update({
+        "enabled": run_md,
+        "deprotonate_fluorophore_phenolate": True,
+    })
+
+    exec_mode = str(body.get("exec_mode") or ("colab" if RUNTIME.colab_url else "dry_run")).strip()
+    opt_run_id = f"opt_{time.strftime('%H%M%S')}"
+    lo_bundle: dict[str, Any] = {
+        "candidate_name": variant_name,
+        "sequence": seq_str,
+        "parent_metrics": parent_row,
+        "holo_pdb_b64": base64.b64encode(holo_pdb.read_bytes()).decode("ascii"),
+    }
+    if apo_pdb is not None and apo_pdb.is_file():
+        lo_bundle["apo_pdb_b64"] = base64.b64encode(apo_pdb.read_bytes()).decode("ascii")
+    if b2_pdb is not None and b2_pdb.is_file():
+        lo_bundle["boltz2_pdb_b64"] = base64.b64encode(b2_pdb.read_bytes()).decode("ascii")
+
+    return _launch_job(
+        run_id=opt_run_id,
+        exec_mode=exec_mode,
+        cfg_dict=base_cfg,
+        target_path=target_path,
+        ligand_path=ligand_path if (ligand_path and ligand_path.is_file()) else None,
+        skip_val=False,
+        lead_opt_bundle=lo_bundle,
+    )
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Application ASGI Starlette
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1977,6 +2187,8 @@ routes = [
     Route("/api/runs/{run_id}", api_run_detail, methods=["GET"]),
     Route("/api/runs/{run_id}/structure/{variant_name}", api_run_structure, methods=["GET"]),
     Route("/api/runs/{run_id}/variant/{variant_name}/diagnostics", api_run_variant_diagnostics, methods=["GET"]),
+    Route("/api/runs/{run_id}/variant/{variant_name}/optimize", api_optimize_candidate, methods=["POST"]),
+    Route("/api/benchmarks/6czi", api_benchmark_6czi, methods=["GET"]),
     Route("/api/runs/{run_id}/export", api_run_export, methods=["POST"]),
     Route("/api/runs/{run_id}/download/{file_kind}", api_run_download, methods=["GET"]),
     Route("/api/dna/optimize", api_dna_optimize, methods=["POST"]),

@@ -22,6 +22,8 @@ export interface LiveCandidateRecord {
   bindProb: number | null;
   kdUm: number | null;
   deltaG: number | null;
+  deltaDeltaG: number | null;
+  kdRatioApoHolo: number | null;
   ligShift: number | null;
   consensus: number | null;
   mdHoloLig: number | null;
@@ -566,7 +568,9 @@ export function parseLiveRunTelemetry(
       const pocketDeltaRmsd = extractFloat(line, /PocketΔRMSD\s*[=:]\s*(\d+(?:\.\d+)?)/i);
       const bindProb = extractFloat(line, /P\(bind\)\s*[=:]\s*(\d+(?:\.\d+)?)/i);
       const kdUm = extractFloat(line, /\bKd\s*[=:]\s*(\d+(?:\.\d+)?)/i);
-      const deltaG = extractFloat(line, /ΔG\s*[=:]\s*([+-]?\d+(?:\.\d+)?)/i);
+      const deltaG = extractFloat(line, /(?<!Δ)ΔG\s*[=:]\s*([+-]?\d+(?:\.\d+)?)/i);
+      const deltaDeltaG = extractFloat(line, /ΔΔG\s*[=:]\s*([+-]?\d+(?:\.\d+)?)/i);
+      const kdRatioApoHolo = extractFloat(line, /Kd_Apo\/Holo\s*[=:]\s*(\d+(?:\.\d+)?)/i);
       const ligShift = extractFloat(line, /LigΔ\s*[=:]\s*(\d+(?:\.\d+)?)/i);
       const consensus = extractFloat(line, /Consensus\s*[=:]\s*(\d+(?:\.\d+)?)/i);
       const mdHoloLig =
@@ -611,6 +615,8 @@ export function parseLiveRunTelemetry(
             bindProb: null,
             kdUm: null,
             deltaG: null,
+            deltaDeltaG: null,
+            kdRatioApoHolo: null,
             ligShift: null,
             consensus: null,
             mdHoloLig: null,
@@ -654,6 +660,8 @@ export function parseLiveRunTelemetry(
         if (bindProb !== null) rec.bindProb = bindProb;
         if (kdUm !== null) rec.kdUm = kdUm;
         if (deltaG !== null) rec.deltaG = deltaG;
+        if (deltaDeltaG !== null) rec.deltaDeltaG = deltaDeltaG;
+        if (kdRatioApoHolo !== null) rec.kdRatioApoHolo = kdRatioApoHolo;
         if (ligShift !== null) rec.ligShift = ligShift;
         if (consensus !== null) rec.consensus = consensus;
         if (mdHoloLig !== null) rec.mdHoloLig = mdHoloLig;

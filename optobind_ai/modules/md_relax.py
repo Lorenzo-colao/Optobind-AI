@@ -143,7 +143,9 @@ def detect_optimal_md_parallelism(
         return 1
 
     if max_seq_len <= 200:
-        if avail_gb >= 65.0:
+        if avail_gb >= 72.0 and n_tasks >= 8:
+            workers = 8  # A100-80 Go / H100 : 1 vague CUDA unique pour 8 sims Holo+Apo (~8 Go / 80 Go)
+        elif avail_gb >= 65.0:
             workers = 6
         elif avail_gb >= 34.0:
             workers = 4  # A100-40 Go : 4 sims GBn2 sans contention CUDA (~300s vs 622s à 8w)
@@ -443,6 +445,69 @@ def select_md_candidates(
 # ──────────────────────────────────────────────────────────────────────────────
 # 2. Générateur Universel de Template OpenMM XML depuis RDKit (tout fluorophore)
 # ──────────────────────────────────────────────────────────────────────────────
+
+def deprotonate_fluorogenic_phenolate(
+    mol: Any,
+    *,
+    ph: float = 7.4,
+) -> tuple[Any, bool]:
+    """
+    Ionise chimiquement le phénol acide des fluorophores fluorogéniques de type
+    **DFHBI / DFHBI-1T / DFHO / HBI / coumarine** (pKa ≈ 5.4–6.5) en **anion phénolate
+    (``-O⁻``, charge formelle ``-1``)** à pH physiologique (``pH >= 6.8``).
+
+    Préserve exactement le conformère 3D de tous les atomes conservés (l'atome H
+    phénolique est retiré proprement) afin que le champ de force OpenMM GBn2 modélise
+    l'attraction électrostatique réelle avec les donneurs polaires/basiques (Lys/Arg/His)
+    et l'ion métallique voisin (Ca²⁺/Zn²⁺).
+    """
+    from rdkit import Chem
+
+    if mol is None or float(ph) < 6.8:
+        return mol, False
+    try:
+        if Chem.GetFormalCharge(mol) != 0:
+            return mol, False
+    except Exception:
+        return mol, False
+
+    # Motifs SMARTS ciblant strictement les phénols acides fluorogéniques (pKa <= 6.8) :
+    #   1. Phénol ortho-halogéné (DFHBI / DFHBI-1T / DFHO : 2,6-difluoro-4-hydroxybenzylidène, pKa ~5.4)
+    #   2. Phénol conjugué push-pull para-méthine-carbonyle / imidazolinone (HBI / HBC / GFP-like)
+    acidic_phenol_smarts = (
+        "[OX2H1]c1c([F,Cl,Br])cccc1",
+        "[OX2H1]c1c([F,Cl,Br])cc(*)cc1[F,Cl,Br]",
+        "[OX2H1]c1ccc(C=C2C(=O)N=CN2)cc1",
+        "[OX2H1]c1ccc(C=CC(=O))cc1",
+    )
+    target_o_idx: int | None = None
+    for sma in acidic_phenol_smarts:
+        pat = Chem.MolFromSmarts(sma)
+        if pat is None:
+            continue
+        match = mol.GetSubstructMatch(pat)
+        if match:
+            target_o_idx = int(match[0])
+            break
+    if target_o_idx is None:
+        return mol, False
+
+    try:
+        rw = Chem.RWMol(mol)
+        o_atom = rw.GetAtomWithIdx(target_o_idx)
+        # Identifier l'hydrogène explicite éventuellement lié à cet oxygène phénolique
+        h_indices = [nb.GetIdx() for nb in o_atom.GetNeighbors() if nb.GetAtomicNum() == 1]
+        o_atom.SetFormalCharge(-1)
+        o_atom.SetNumExplicitHs(0)
+        o_atom.SetNoImplicit(True)
+        for h_idx in sorted(h_indices, reverse=True):
+            rw.RemoveAtom(h_idx)
+        out_mol = rw.GetMol()
+        Chem.SanitizeMol(out_mol)
+        return out_mol, True
+    except Exception:
+        return mol, False
+
 
 def build_rdkit_ligand_openmm_xml(
     mol          : Any,
@@ -929,6 +994,8 @@ def run_openmm_state_md(
     n_frames          : int = 20,
     strip_metals      : bool = False,
     expected_heavy    : int | None = None,
+    ph                : float = 7.4,
+    deprotonate_phenolate: bool = True,
     logger            : logging.Logger | None = None,
 ) -> dict[str, Any]:
     """
@@ -948,8 +1015,17 @@ def run_openmm_state_md(
     _log = logger or logging.getLogger("optobind")
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Préparer le ligand RDKit + XML dynamique + PDB propre
+    # 1. Préparer le ligand RDKit + ionisation phénolate (-O⁻ à pH 7.4) + XML dynamique + PDB propre
     lig_mol, lig_resname = _build_aligned_rdkit_ligand_from_pdb(src_pdb, ligand_sdf)
+    phenolate_ionized = False
+    if lig_mol is not None and deprotonate_phenolate:
+        lig_mol, phenolate_ionized = deprotonate_fluorogenic_phenolate(lig_mol, ph=ph)
+        if phenolate_ionized:
+            _log.info(
+                "     ↳ [OpenMM Chimie] Fluorophore %s ionisé en phénolate anionique (-O⁻, charge=-1 à pH %.1f)",
+                lig_resname,
+                ph,
+            )
     lig_xml_str = ""
     lig_atom_names: list[str] = []
     if lig_mol is not None:
@@ -1194,6 +1270,8 @@ def run_openmm_md_validation(
     temp_k = float(md_cfg.get("temperature_k", 310.0))
     run_apo = bool(md_cfg.get("check_apo", True))
     n_frames = max(4, int(md_cfg.get("n_frames", 20)))
+    design_ph = float((cfg.get("design") or {}).get("pH", 7.4))
+    deprot_phenolate = bool(md_cfg.get("deprotonate_fluorophore_phenolate", True))
 
     meta = extract_biosensor_metadata(target_pdb) if (target_pdb and Path(target_pdb).is_file()) else {}
     is_biosensor = (meta.get("biosensor") is True) or (
@@ -1311,6 +1389,8 @@ def run_openmm_md_validation(
                 n_frames=n_frames,
                 strip_metals=strip_m,
                 expected_heavy=expected_heavy,
+                ph=design_ph,
+                deprotonate_phenolate=deprot_phenolate,
                 logger=logger,
             )
             return (cand.sequence.name, state_name), res, None

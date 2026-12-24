@@ -145,6 +145,12 @@ def parse_args() -> argparse.Namespace:
         help="Simuler l'exécution sans appeler les outils externes.",
     )
     parser.add_argument(
+        "--lead-opt-bundle",
+        type=Path,
+        default=None,
+        help="Chemin vers un bundle JSON de Lead Optimization (reprise directe d'un candidat en Maturation + Boltz-2 + MD).",
+    )
+    parser.add_argument(
         "--verbose", "-v",
         action="store_true",
         help="Mode verbeux (niveau DEBUG).",
@@ -206,53 +212,191 @@ def main() -> int:
     logger.info("[SETUP] Répertoires de sortie initialisés sous %s/", args.output_dir / run_id)
 
     # ══════════════════════════════════════════════════════════════════════════
-    # MODULE 1 — Génération du squelette (RFdiffusion All-Atom)
+    # MODE LEAD OPTIMIZATION (reprise directe depuis un candidat existant)
     # ══════════════════════════════════════════════════════════════════════════
-    logger.info("")
-    logger.info("┌─ MODULE 1 : Génération 3D (BoltzGen / RFdiffusion / BindCraft) ─")
-    t0 = time.time()
-    scaffolds = run_rfdiffusion(
-        target_pdb   = target_path,
-        ligand_file  = ligand_path,
-        output_dir   = out_dirs["pdbs"],
-        n_variants   = n_variants,
-        backbone_len = backbone_len,
-        ph           = ph_target,
-        dry_run      = args.dry_run,
-        cfg          = cfg.get("rfdiffusion", {}),
-        logger       = logger,
-    )
-    logger.info("└─ Scaffolding terminé en %.1fs — %d squelettes générés.", time.time() - t0, len(scaffolds))
-
-    if not scaffolds:
-        logger.error("[ERROR] Aucun squelette généré. Arrêt du pipeline.")
-        return 1
-
+    lead_opt_mode = False
+    scaffolds = []
+    sequences = []
+    validation_results = []
     resolved_contigs = _build_contigs(cfg.get("rfdiffusion", {}), backbone_len, target_pdb=target_path)
 
-    # ══════════════════════════════════════════════════════════════════════════
-    # MODULE 2 — Design des séquences (ProteinMPNN / LigandMPNN)
-    # ══════════════════════════════════════════════════════════════════════════
-    logger.info("")
-    logger.info("┌─ MODULE 2 : Séquençage (ProteinMPNN / LigandMPNN) ──────────")
-    t0 = time.time()
-    sequences = run_proteinmpnn(
-        scaffolds   = scaffolds,
-        output_dir  = out_dirs["fasta"],
-        ph          = ph_target,
-        dry_run     = args.dry_run,
-        cfg         = {**cfg.get("proteinmpnn", {}),
-                       "contigs": resolved_contigs,
-                       "target_pdb": target_path,
-                       "ligand_file": ligand_path},
-        logger      = logger,
-    )
-    logger.info("└─ Séquençage terminé en %.1fs — %d séquences optimisées.", time.time() - t0, len(sequences))
+    if args.lead_opt_bundle is not None:
+        import json as _json
+        from optobind_ai.utils.io_helpers import (
+            DesignedSequence,
+            Scaffold,
+            ValidationResult,
+            count_pdb_residues,
+        )
+
+        bundle_path = Path(args.lead_opt_bundle)
+        if not bundle_path.is_file():
+            logger.error("[LEAD-OPT] Bundle JSON introuvable : %s", bundle_path)
+            return 1
+        bundle = _json.loads(bundle_path.read_text(encoding="utf-8"))
+        cand_name = str(bundle.get("candidate_name") or f"{run_id}_lead_000_seq_01")
+        seq_str = str(bundle.get("sequence") or "").strip().upper()
+        holo_src = Path(str(bundle.get("holo_pdb") or ""))
+        if not holo_src.is_absolute():
+            holo_src = (bundle_path.parent / holo_src).resolve()
+        if not holo_src.is_file() or not seq_str:
+            logger.error("[LEAD-OPT] PDB Holo ou séquence manquante dans le bundle (%s).", holo_src)
+            return 1
+
+        lead_opt_mode = True
+        logger.info("")
+        logger.info("┌─ MODE LEAD OPTIMIZATION : Reprise directe depuis %s ─", cand_name)
+
+        cand_dir = out_dirs["pdbs"] / cand_name
+        cand_dir.mkdir(parents=True, exist_ok=True)
+        parent_holo_pdb = cand_dir / "pred.pdb"
+        shutil.copy2(holo_src, parent_holo_pdb)
+
+        apo_raw = str(bundle.get("apo_pdb") or "").strip()
+        if apo_raw:
+            apo_src = Path(apo_raw)
+            if not apo_src.is_absolute():
+                apo_src = (bundle_path.parent / apo_src).resolve()
+            if apo_src.is_file():
+                apo_dir = out_dirs["pdbs"] / f"{cand_name}__apo"
+                apo_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(apo_src, apo_dir / "pred.pdb")
+
+        b2_raw = str(bundle.get("boltz2_pdb") or "").strip()
+        if b2_raw:
+            b2_src = Path(b2_raw)
+            if not b2_src.is_absolute():
+                b2_src = (bundle_path.parent / b2_src).resolve()
+            if b2_src.is_file():
+                shutil.copy2(b2_src, cand_dir / "boltz2_pred.pdb")
+
+        parent_fa = out_dirs["fasta"] / f"{cand_name}.fasta"
+        parent_fa.write_text(f">{cand_name}\n{seq_str}\n", encoding="utf-8")
+
+        m = bundle.get("parent_metrics") or {}
+
+        def _opt_f(k: str) -> float | None:
+            v = m.get(k)
+            if v is None or v == "" or str(v).upper() == "N/A":
+                return None
+            try:
+                return float(str(v).replace("%", "").strip())
+            except ValueError:
+                return None
+
+        n_res_p = count_pdb_residues(parent_holo_pdb) or len(seq_str)
+        parent_scaf = Scaffold(
+            index=0,
+            pdb_path=parent_holo_pdb,
+            run_id=run_id,
+            n_residues=n_res_p,
+            metadata={"lead_opt_parent": cand_name, "root_scaffold_id": 0},
+        )
+        parent_seq = DesignedSequence(
+            index=1,
+            scaffold=parent_scaf,
+            sequence=seq_str,
+            fasta_path=parent_fa,
+            mpnn_score=_opt_f("mpnn_score") or 0.5,
+            metadata={"lead_opt_parent": cand_name},
+        )
+        parent_val = ValidationResult(
+            sequence=parent_seq,
+            pdb_path=parent_holo_pdb,
+            plddt_mean=_opt_f("plddt_mean") or 90.0,
+            plddt_pocket=_opt_f("plddt_pocket") or (_opt_f("plddt_mean") or 90.0),
+            ptm=_opt_f("ptm") or 0.85,
+            iptm=_opt_f("iptm") or 0.70,
+            rmsd=_opt_f("rmsd_angstrom") or 0.6,
+            motif_rmsd=_opt_f("motif_rmsd_angstrom") or 0.4,
+            ligand_burial_pct=_opt_f("ligand_burial_pct") or 75.0,
+            n_metal_coord=int(_opt_f("n_metal_coord") or 0),
+            target_reporter_dist_a=_opt_f("target_reporter_dist_a"),
+            photophysics_score=_opt_f("photophysics_score"),
+            allosteric_switch_score=_opt_f("allosteric_switch_score"),
+            delta_photophysics_on_off=_opt_f("delta_photophysics_on_off"),
+            delta_burial_pct=_opt_f("delta_burial_pct"),
+            boltz2_plddt=_opt_f("boltz2_plddt"),
+            boltz2_iptm=_opt_f("boltz2_iptm"),
+            boltz2_chai_rmsd=_opt_f("boltz2_chai_rmsd"),
+            boltz2_ligand_shift_a=_opt_f("boltz2_ligand_shift_a"),
+            boltz2_metal_shift_a=_opt_f("boltz2_metal_shift_a"),
+            boltz2_bind_prob=_opt_f("boltz2_bind_prob"),
+            boltz2_delta_g_kcal=_opt_f("boltz2_delta_g_kcal"),
+            boltz2_kd_um=_opt_f("boltz2_kd_um"),
+            boltz2_consensus_score=_opt_f("boltz2_consensus_score"),
+            boltz2_apo_bind_prob=_opt_f("boltz2_apo_bind_prob"),
+            boltz2_apo_delta_g_kcal=_opt_f("boltz2_apo_delta_g_kcal"),
+            boltz2_apo_kd_um=_opt_f("boltz2_apo_kd_um"),
+            boltz2_delta_bind_prob=_opt_f("boltz2_delta_bind_prob"),
+            boltz2_delta_delta_g_kcal=_opt_f("boltz2_delta_delta_g_kcal"),
+            boltz2_kd_ratio_apo_holo=_opt_f("boltz2_kd_ratio_apo_holo"),
+            composite_score=_opt_f("composite_score") or 80.0,
+            passed=str(m.get("passed", "")).lower() == "true",
+        )
+        scaffolds = [parent_scaf]
+        sequences = [parent_seq]
+        validation_results = [parent_val]
+        cfg.setdefault("refinement", {})["enabled"] = True
+        cfg["refinement"]["boltz2_maturation"] = True
+        cfg["refinement"]["always_run_maturation"] = True
+        logger.info(
+            "  ✓ Parent %s chargé (%d AA | pLDDT=%.1f | Photo=%s | Switch=%s | B2=%s) → saut direct vers Boltz-2 / Maturation / MD.",
+            cand_name,
+            len(seq_str),
+            parent_val.plddt_mean,
+            f"{parent_val.photophysics_score:.1f}" if parent_val.photophysics_score is not None else "N/A",
+            f"{parent_val.allosteric_switch_score:.1f}" if parent_val.allosteric_switch_score is not None else "N/A",
+            f"{parent_val.boltz2_consensus_score:.1f}" if parent_val.boltz2_consensus_score is not None else "N/A",
+        )
+    else:
+        # ══════════════════════════════════════════════════════════════════════════
+        # MODULE 1 — Génération du squelette (RFdiffusion All-Atom)
+        # ══════════════════════════════════════════════════════════════════════════
+        logger.info("")
+        logger.info("┌─ MODULE 1 : Génération 3D (BoltzGen / RFdiffusion / BindCraft) ─")
+        t0 = time.time()
+        scaffolds = run_rfdiffusion(
+            target_pdb   = target_path,
+            ligand_file  = ligand_path,
+            output_dir   = out_dirs["pdbs"],
+            n_variants   = n_variants,
+            backbone_len = backbone_len,
+            ph           = ph_target,
+            dry_run      = args.dry_run,
+            cfg          = cfg.get("rfdiffusion", {}),
+            logger       = logger,
+        )
+        logger.info("└─ Scaffolding terminé en %.1fs — %d squelettes générés.", time.time() - t0, len(scaffolds))
+
+        if not scaffolds:
+            logger.error("[ERROR] Aucun squelette généré. Arrêt du pipeline.")
+            return 1
+
+        resolved_contigs = _build_contigs(cfg.get("rfdiffusion", {}), backbone_len, target_pdb=target_path)
+
+        # ══════════════════════════════════════════════════════════════════════════
+        # MODULE 2 — Design des séquences (ProteinMPNN / LigandMPNN)
+        # ══════════════════════════════════════════════════════════════════════════
+        logger.info("")
+        logger.info("┌─ MODULE 2 : Séquençage (ProteinMPNN / LigandMPNN) ──────────")
+        t0 = time.time()
+        sequences = run_proteinmpnn(
+            scaffolds   = scaffolds,
+            output_dir  = out_dirs["fasta"],
+            ph          = ph_target,
+            dry_run     = args.dry_run,
+            cfg         = {**cfg.get("proteinmpnn", {}),
+                           "contigs": resolved_contigs,
+                           "target_pdb": target_path,
+                           "ligand_file": ligand_path},
+            logger      = logger,
+        )
+        logger.info("└─ Séquençage terminé en %.1fs — %d séquences optimisées.", time.time() - t0, len(sequences))
 
     # ══════════════════════════════════════════════════════════════════════════
     # MODULE 3 — Validation structurale (AlphaFold 3 / Chai-1)
     # ══════════════════════════════════════════════════════════════════════════
-    validation_results = []
     if not args.skip_validation:
         val_cfg = {
             **cfg.get("validation", {}),
@@ -260,57 +404,39 @@ def main() -> int:
             "contigs": resolved_contigs,
         }
 
-        # ── Smart Pre-Filter Universel CPU (0 ms) avant envoi sur GPU ────────
-        logger.info("")
-        seqs_to_validate, rejected_seqs = smart_pre_filter_sequences(
-            sequences  = sequences,
-            target_pdb = target_path,
-            cfg        = cfg,
-            logger     = logger,
-        )
-        for rej_seq, reason in rejected_seqs:
-            rej_seq.metadata["rejection_reason"] = reason
-
-        logger.info("")
-        logger.info("┌─ MODULE 3 : Validation (AlphaFold 3 / Chai-1) ──────────────")
-        t0 = time.time()
-        validation_results = run_alphafold(
-            sequences   = seqs_to_validate,
-            ligand_file = ligand_path,
-            target_pdb  = target_path,
-            output_dir  = out_dirs["pdbs"],
-            dry_run     = args.dry_run,
-            cfg         = val_cfg,
-            logger      = logger,
-        )
-        logger.info("└─ Validation terminée en %.1fs.", time.time() - t0)
-
-        # ── MODULE 3-Refine : Boucle Itérative d'Affinement Ciblé (Auto-Refine) ──
-        if validation_results and cfg.get("refinement", {}).get("enabled", True):
-            from optobind_ai.modules.refinement import run_iterative_refinement
+        if not lead_opt_mode:
+            # ── Smart Pre-Filter Universel CPU (0 ms) avant envoi sur GPU ────────
             logger.info("")
-            logger.info("┌─ MODULE 3-Refine : Affinement Itératif (Auto-Refine) ───────")
-            t_ref = time.time()
-            scaffolds, sequences, validation_results = run_iterative_refinement(
-                validation_results = validation_results,
-                scaffolds          = scaffolds,
-                sequences          = sequences,
-                target_pdb         = target_path,
-                ligand_file        = ligand_path,
-                pdbs_dir           = out_dirs["pdbs"],
-                fasta_dir          = out_dirs["fasta"],
-                resolved_contigs   = resolved_contigs,
-                run_id             = run_id,
-                dry_run            = args.dry_run,
-                cfg                = cfg,
-                logger             = logger,
+            seqs_to_validate, rejected_seqs = smart_pre_filter_sequences(
+                sequences  = sequences,
+                target_pdb = target_path,
+                cfg        = cfg,
+                logger     = logger,
             )
-            logger.info("└─ Affinement itératif terminé en %.1fs.", time.time() - t_ref)
+            for rej_seq, reason in rejected_seqs:
+                rej_seq.metadata["rejection_reason"] = reason
 
-            # Polissage ciblé SolubleMPNN uniquement si un champion présente un patch hydrophobe SAP >= 0.45
-            if cfg.get("refinement", {}).get("surface_soluble_polish", True):
-                from optobind_ai.modules.refinement import run_surface_soluble_polish
-                scaffolds, sequences, validation_results = run_surface_soluble_polish(
+            logger.info("")
+            logger.info("┌─ MODULE 3 : Validation (AlphaFold 3 / Chai-1) ──────────────")
+            t0 = time.time()
+            validation_results = run_alphafold(
+                sequences   = seqs_to_validate,
+                ligand_file = ligand_path,
+                target_pdb  = target_path,
+                output_dir  = out_dirs["pdbs"],
+                dry_run     = args.dry_run,
+                cfg         = val_cfg,
+                logger      = logger,
+            )
+            logger.info("└─ Validation terminée en %.1fs.", time.time() - t0)
+
+            # ── MODULE 3-Refine : Boucle Itérative d'Affinement Ciblé (Auto-Refine) ──
+            if validation_results and cfg.get("refinement", {}).get("enabled", True):
+                from optobind_ai.modules.refinement import run_iterative_refinement
+                logger.info("")
+                logger.info("┌─ MODULE 3-Refine : Affinement Itératif (Auto-Refine) ───────")
+                t_ref = time.time()
+                scaffolds, sequences, validation_results = run_iterative_refinement(
                     validation_results = validation_results,
                     scaffolds          = scaffolds,
                     sequences          = sequences,
@@ -324,9 +450,32 @@ def main() -> int:
                     cfg                = cfg,
                     logger             = logger,
                 )
+                logger.info("└─ Affinement itératif terminé en %.1fs.", time.time() - t_ref)
+
+                # Polissage ciblé SolubleMPNN uniquement si un champion présente un patch hydrophobe SAP >= 0.45
+                if cfg.get("refinement", {}).get("surface_soluble_polish", True):
+                    from optobind_ai.modules.refinement import run_surface_soluble_polish
+                    scaffolds, sequences, validation_results = run_surface_soluble_polish(
+                        validation_results = validation_results,
+                        scaffolds          = scaffolds,
+                        sequences          = sequences,
+                        target_pdb         = target_path,
+                        ligand_file        = ligand_path,
+                        pdbs_dir           = out_dirs["pdbs"],
+                        fasta_dir          = out_dirs["fasta"],
+                        resolved_contigs   = resolved_contigs,
+                        run_id             = run_id,
+                        dry_run            = args.dry_run,
+                        cfg                = cfg,
+                        logger             = logger,
+                    )
 
         # ── MODULE 3bis : Validation Différentielle Apo/Holo (ON/OFF) & Sélectivité ──
-        if validation_results and cfg.get("allostery", {}).get("enabled", True):
+        if (
+            validation_results
+            and cfg.get("allostery", {}).get("enabled", True)
+            and not (lead_opt_mode and all(v.allosteric_switch_score is not None for v in validation_results))
+        ):
             logger.info("")
             logger.info("┌─ MODULE 3bis : Allostérie ON/OFF (Apo/Holo) & Sélectivité ──")
             t_allo = time.time()

@@ -27,7 +27,7 @@ describe("parseLiveRunTelemetry", () => {
         "[INFO] ═══ MODULE 3 : Allostérie différentielle ═══",
         "[INFO] ✓ scaffold_004_seq_01 | Switch=41.8/100 | ΔBurial=+24.2% | ΔipTM(ON/OFF)=+0.21 | ΔPhoto=+28.4 | PocketΔRMSD=1.65 Å",
         "[INFO] ═══ MODULE 3ter : Boltz-2 ═══",
-        "[INFO] [Boltz-2] scaffold_004_seq_01 | P(bind)=0.64 | Kd=0.38 µM | ΔG=-8.74 kcal/mol | LigΔ=0.82 Å | Consensus=86.4 → ✓ PASS",
+        "[INFO] [Boltz-2] scaffold_004_seq_01 | P(bind)=0.64 | Kd=0.38 µM | ΔG=-8.74 kcal/mol | LigΔ=0.82 Å | Consensus=86.4 | ΔΔG=-1.85 kcal/mol | Kd_Apo/Holo=22.4× → ✓ PASS",
       ],
       next_offset: 14,
     };
@@ -66,6 +66,8 @@ describe("parseLiveRunTelemetry", () => {
     expect(alloStage?.stageCandidates[0].deltaBurial).toBe(24.2);
     expect(b2Stage?.stageCandidates).toHaveLength(1);
     expect(b2Stage?.stageCandidates[0].deltaG).toBe(-8.74);
+    expect(b2Stage?.stageCandidates[0].deltaDeltaG).toBe(-1.85);
+    expect(b2Stage?.stageCandidates[0].kdRatioApoHolo).toBe(22.4);
     expect(b2Stage?.state).toBe("running");
     expect(mdStage?.state).toBe("pending");
     expect(mdStage?.stageCandidates).toHaveLength(0);

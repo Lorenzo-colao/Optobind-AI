@@ -2226,6 +2226,12 @@ def _run_boltz2_pocket_maturation_round(
             rv.boltz2_ligand_shift_a = cached.boltz2_ligand_shift_a
             rv.boltz2_metal_shift_a = cached.boltz2_metal_shift_a
             rv.boltz2_consensus_score = cached.boltz2_consensus_score
+            rv.boltz2_apo_bind_prob = cached.boltz2_apo_bind_prob
+            rv.boltz2_apo_delta_g_kcal = cached.boltz2_apo_delta_g_kcal
+            rv.boltz2_apo_kd_um = cached.boltz2_apo_kd_um
+            rv.boltz2_delta_bind_prob = cached.boltz2_delta_bind_prob
+            rv.boltz2_delta_delta_g_kcal = cached.boltz2_delta_delta_g_kcal
+            rv.boltz2_kd_ratio_apo_holo = cached.boltz2_kd_ratio_apo_holo
             if cached.photophysics_score is not None:
                 rv.metadata["boltz2_photophysics_score"] = round(float(cached.photophysics_score), 1)
 

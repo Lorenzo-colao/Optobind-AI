@@ -205,6 +205,32 @@ class WorkerState:
         dry_run = bool(payload.get("dry_run", False))
         skip_val = bool(payload.get("skip_validation", False))
 
+        # Support Lead Optimization : décompacter le bundle parent (Holo/Apo/Boltz2 PDB + métriques)
+        lead_opt_bundle_path: Path | None = None
+        if isinstance(payload.get("lead_opt_bundle"), dict):
+            lo = payload["lead_opt_bundle"]
+            lo_dir = staging_dir / "lead_opt"
+            lo_dir.mkdir(parents=True, exist_ok=True)
+            bundle_out: dict[str, Any] = {
+                "candidate_name": str(lo.get("candidate_name") or "parent"),
+                "sequence": str(lo.get("sequence") or ""),
+                "parent_metrics": lo.get("parent_metrics") or {},
+            }
+            if lo.get("holo_pdb_b64"):
+                hp = lo_dir / "parent_holo.pdb"
+                hp.write_bytes(base64.b64decode(lo["holo_pdb_b64"]))
+                bundle_out["holo_pdb"] = hp.name
+            if lo.get("apo_pdb_b64"):
+                ap = lo_dir / "parent_apo.pdb"
+                ap.write_bytes(base64.b64decode(lo["apo_pdb_b64"]))
+                bundle_out["apo_pdb"] = ap.name
+            if lo.get("boltz2_pdb_b64"):
+                bp = lo_dir / "parent_boltz2.pdb"
+                bp.write_bytes(base64.b64decode(lo["boltz2_pdb_b64"]))
+                bundle_out["boltz2_pdb"] = bp.name
+            lead_opt_bundle_path = lo_dir / "lead_opt_bundle.json"
+            lead_opt_bundle_path.write_text(json.dumps(bundle_out, indent=2), encoding="utf-8")
+
         def _runner() -> None:
             cmd = [
                 self.python_bin,
@@ -214,6 +240,7 @@ class WorkerState:
                 "--config", str(cfg_path),
                 "--target", str(tgt_path),
                 *(["--ligand", str(lig_path)] if lig_path is not None else []),
+                *(["--lead-opt-bundle", str(lead_opt_bundle_path)] if lead_opt_bundle_path is not None else []),
                 "--output-dir", str(PROJECT_ROOT / "outputs"),
             ]
             if dry_run:

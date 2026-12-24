@@ -155,6 +155,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "boltz2": {
         "enabled"          : True,   # Validation orthogonale & affinité quantitative ΔG / Kd (Boltz-2 MIT)
+        "check_apo"        : True,   # Affinité différentielle Boltz-2 Apo (OFF) -> ΔP(bind), ΔΔG, Kd(Apo)/Kd(Holo)
         "top_k"            : 5,      # Top-K minimal candidats Chai-1 évalués en une session batch GPU unique
         "include_all_passed": True,  # Inclut automatiquement tous les PASS géométriquement couplés (jusqu'à max_passed_eval)
         "max_passed_eval"  : 12,     # Plafond GPU max si un run génère de nombreux PASS couplés
@@ -176,6 +177,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "temperature_k"    : 310.0,  # Température physiologique (37 °C)
         "n_frames"         : 20,     # Nombre de snapshots analysés sur la trajectoire
         "check_apo"        : True,   # Simule aussi l'état OFF (Apo) en mode biosenseur (ΔLig_RMSD & ΔPhoto)
+        "deprotonate_fluorophore_phenolate": True,  # Ionise DFHBI/DFHBI-1T/DFHO en phénolate (-O⁻, -1) à pH >= 6.8
     },
 }
 
