@@ -129,6 +129,9 @@ function candidateStageDestination(
     return { label: "PASS", tone: "pass" };
   }
 
+  if (stage.state === "done") {
+    return { label: "Évalué", tone: "muted" };
+  }
   return { label: "En cours", tone: "accent" };
 }
 
@@ -734,7 +737,9 @@ function StageStructuredTable({ stage }: { stage: LiveStageSummary }) {
           <tr>
             <th className="py-2.5 pr-3 pl-5">Candidat ({candidates.length})</th>
             <th className="px-3 py-2.5">P(bind)</th>
-            <th className="px-3 py-2.5">Kd (µM)</th>
+            <th className="px-3 py-2.5">
+              Kd (<span className="normal-case">µM</span>)
+            </th>
             <th className="px-3 py-2.5">{stage.id === "maturation" ? "Switch" : "ΔG (kcal/mol)"}</th>
             <th className="px-3 py-2.5">LigΔ</th>
             <th className="px-3 py-2.5">{stage.id === "maturation" ? "Photo" : "Consensus"}</th>

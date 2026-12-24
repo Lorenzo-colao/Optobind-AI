@@ -553,7 +553,7 @@ export function parseLiveRunTelemetry(
     }
 
     const vName = extractVariantName(line);
-    if (vName) {
+    if (vName && !line.includes("[UNCONSTRAINED]")) {
       const plddt = extractFloat(line, /pLDDT\s*[=:]\s*(\d+(?:\.\d+)?)/i);
       const iptm = extractFloat(line, /ipTM\s*[=:]\s*(\d+(?:\.\d+)?)/i);
       const mrmsd = extractFloat(line, /mRMSD\s*[=:]\s*(\d+(?:\.\d+)?)/i);
@@ -924,7 +924,7 @@ export function parseLiveRunTelemetry(
         const v = c.stageVerdicts[st.id];
         return v === "FAIL" || (v === undefined && c.status === "FAIL");
       }).length;
-      const stageRunning = Math.max(0, stageCands.length - stagePass - stageFail);
+      const stageOther = Math.max(0, stageCands.length - stagePass - stageFail);
       passedCount = stagePass;
       eliminatedCount = stageFail;
 
@@ -937,8 +937,12 @@ export function parseLiveRunTelemetry(
           tone: "pass",
         },
       ];
-      if (stageRunning > 0) {
-        items.push({ label: "En cours d'évaluation", count: stageRunning, tone: "accent" });
+      if (stageOther > 0) {
+        items.push({
+          label: state === "done" ? "Parents / Évalués" : "En cours d'évaluation",
+          count: stageOther,
+          tone: "accent",
+        });
       }
       if (stageFail > 0) {
         items.push({
