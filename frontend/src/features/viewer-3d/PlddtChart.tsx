@@ -1,6 +1,8 @@
 import * as React from "react";
 import * as echarts from "echarts";
+import { RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import { useStudioStore } from "@/store/useStudioStore";
+import { attachCtrlWheelZoom, isRangeZoomed, stepChartZoom } from "@/ui/charts/ctrlWheelZoom";
 import { cn } from "@/ui/design-system";
 import { plddtColor, plddtTierLabel } from "./molstarLoader";
 
@@ -20,8 +22,10 @@ export function PlddtChart({
   height = 210,
 }: PlddtChartProps) {
   const theme = useStudioStore((s) => s.theme);
+  const [isZoomed, setIsZoomed] = React.useState(false);
   const chartDivRef = React.useRef<HTMLDivElement | null>(null);
   const chartRef = React.useRef<echarts.ECharts | null>(null);
+  const zoomRangeRef = React.useRef<[number, number]>([0, 100]);
   const onSelectRef = React.useRef(onSelectResidue);
   onSelectRef.current = onSelectResidue;
 
@@ -59,6 +63,28 @@ export function PlddtChart({
       }
     });
 
+    const handleDataZoom = () => {
+      const opt = chart.getOption() as {
+        dataZoom?: Array<{ start?: number; end?: number }>;
+      };
+      const dz = opt?.dataZoom?.[0];
+      const next: [number, number] = [dz?.start ?? 0, dz?.end ?? 100];
+      zoomRangeRef.current = next;
+      setIsZoomed(isRangeZoomed(next));
+    };
+    chart.on("datazoom", handleDataZoom);
+
+    const detachWheelZoom = attachCtrlWheelZoom({
+      el,
+      chart,
+      axes: "x",
+      getRanges: () => ({ x: zoomRangeRef.current, y: [0, 100] }),
+      setRanges: (next) => {
+        zoomRangeRef.current = next.x;
+        setIsZoomed(isRangeZoomed(next.x));
+      },
+    });
+
     const ro =
       typeof ResizeObserver !== "undefined"
         ? new ResizeObserver(() => {
@@ -69,10 +95,17 @@ export function PlddtChart({
 
     return () => {
       ro?.disconnect();
+      detachWheelZoom();
+      chart.off("datazoom", handleDataZoom);
       chart.dispose();
       chartRef.current = null;
     };
   }, []);
+
+  React.useEffect(() => {
+    zoomRangeRef.current = [0, 100];
+    setIsZoomed(false);
+  }, [values]);
 
   // Update chart option when data, theme, or highlightedResidue changes
   React.useEffect(() => {
@@ -135,6 +168,21 @@ export function PlddtChart({
       animationDuration: 180,
       backgroundColor: "transparent",
       grid: { left: 44, right: 16, top: 20, bottom: 32 },
+      dataZoom: [
+        {
+          id: "zoom-x",
+          type: "inside",
+          xAxisIndex: 0,
+          filterMode: "none",
+          start: zoomRangeRef.current[0],
+          end: zoomRangeRef.current[1],
+          zoomLock: true,
+          zoomOnMouseWheel: false,
+          moveOnMouseMove: true,
+          moveOnMouseWheel: false,
+          preventDefaultMouseMove: false,
+        },
+      ],
       tooltip: {
         trigger: "axis",
         backgroundColor: surfaceBg,
@@ -237,6 +285,30 @@ export function PlddtChart({
     chart.setOption(option, true);
   }, [values, theme, highlightedResidue]);
 
+  const handleStepZoom = (scale: number) => {
+    stepChartZoom(
+      chartRef.current,
+      "x",
+      scale,
+      () => ({ x: zoomRangeRef.current, y: [0, 100] }),
+      (next) => {
+        zoomRangeRef.current = next.x;
+        setIsZoomed(isRangeZoomed(next.x));
+      },
+    );
+  };
+
+  const handleResetZoom = () => {
+    zoomRangeRef.current = [0, 100];
+    setIsZoomed(false);
+    chartRef.current?.dispatchAction({
+      type: "dataZoom",
+      dataZoomIndex: 0,
+      start: 0,
+      end: 100,
+    });
+  };
+
   return (
     <div
       className={cn(
@@ -245,9 +317,46 @@ export function PlddtChart({
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-1.5">
-        <span className="text-[12px] font-medium text-[var(--text-primary)]">
-          Profil pLDDT par résidu
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="text-[12px] font-medium text-[var(--text-primary)]">
+            Profil pLDDT par résidu
+          </span>
+          <div
+            className="inline-flex items-center rounded-[6px] bg-[var(--bg-surface)] p-0.5 border border-[var(--border)]/70"
+            title="Ctrl + molette pour zoomer · Glisser pour déplacer"
+          >
+            <button
+              type="button"
+              onClick={() => handleStepZoom(0.75)}
+              title="Zoomer (Ctrl + molette)"
+              aria-label="Zoomer le profil pLDDT"
+              className="flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded-[4px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <ZoomIn className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleStepZoom(1.333)}
+              disabled={!isZoomed}
+              title="Dézoomer (Ctrl + molette)"
+              aria-label="Dézoomer le profil pLDDT"
+              className="flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded-[4px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
+            >
+              <ZoomOut className="h-3 w-3" />
+            </button>
+            {isZoomed && (
+              <button
+                type="button"
+                onClick={handleResetZoom}
+                title="Réinitialiser le zoom"
+                className="flex h-4.5 cursor-pointer items-center gap-0.5 rounded-[4px] bg-[var(--accent-soft)] px-1 text-[10px] font-medium text-[var(--accent)]"
+              >
+                <RotateCcw className="h-2.5 w-2.5" />
+                Reset
+              </button>
+            )}
+          </div>
+        </div>
         {stats && (
           <div className="flex items-center gap-3 text-[11px] font-mono-num text-[var(--text-secondary)]">
             <span>

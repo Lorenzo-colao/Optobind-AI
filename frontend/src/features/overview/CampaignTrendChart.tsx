@@ -1,8 +1,9 @@
 import * as React from "react";
 import * as echarts from "echarts";
-import { TrendingUp } from "lucide-react";
+import { RotateCcw, TrendingUp } from "lucide-react";
 import type { RunSummary } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
+import { attachCtrlWheelZoom, isRangeZoomed } from "@/ui/charts/ctrlWheelZoom";
 import { cn } from "@/ui/design-system";
 import { readThemeColors } from "../analytics/metrics";
 
@@ -40,8 +41,10 @@ function formatAxisRunLabel(run: RunSummary, index: number): string {
 export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTrendChartProps) {
   const theme = useStudioStore((s) => s.theme);
   const [metric, setMetric] = React.useState<TrendMetric>("best_score");
+  const [isZoomed, setIsZoomed] = React.useState(false);
   const elRef = React.useRef<HTMLDivElement | null>(null);
   const chartRef = React.useRef<echarts.ECharts | null>(null);
+  const zoomRangeRef = React.useRef<[number, number]>([0, 100]);
   const orderedRef = React.useRef<RunSummary[]>([]);
   const onSelectRunRef = React.useRef(onSelectRun);
 
@@ -79,11 +82,35 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
     };
     chart.on("click", handleClick);
 
+    const handleDataZoom = () => {
+      const opt = chart.getOption() as {
+        dataZoom?: Array<{ start?: number; end?: number }>;
+      };
+      const dz = opt?.dataZoom?.[0];
+      const next: [number, number] = [dz?.start ?? 0, dz?.end ?? 100];
+      zoomRangeRef.current = next;
+      setIsZoomed(isRangeZoomed(next));
+    };
+    chart.on("datazoom", handleDataZoom);
+
+    const detachWheelZoom = attachCtrlWheelZoom({
+      el,
+      chart,
+      axes: "x",
+      getRanges: () => ({ x: zoomRangeRef.current, y: [0, 100] }),
+      setRanges: (next) => {
+        zoomRangeRef.current = next.x;
+        setIsZoomed(isRangeZoomed(next.x));
+      },
+    });
+
     const ro = new ResizeObserver(() => chart.resize());
     ro.observe(el);
     return () => {
       ro.disconnect();
+      detachWheelZoom();
       chart.off("click", handleClick);
+      chart.off("datazoom", handleDataZoom);
       chart.dispose();
       chartRef.current = null;
     };
@@ -135,6 +162,21 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
       animationDuration: 280,
       backgroundColor: "transparent",
       grid: { top: 28, right: 44, bottom: 32, left: 46 },
+      dataZoom: [
+        {
+          id: "zoom-x",
+          type: "inside",
+          xAxisIndex: 0,
+          filterMode: "none",
+          start: zoomRangeRef.current[0],
+          end: zoomRangeRef.current[1],
+          zoomLock: true,
+          zoomOnMouseWheel: false,
+          moveOnMouseMove: true,
+          moveOnMouseWheel: false,
+          preventDefaultMouseMove: false,
+        },
+      ],
       tooltip: {
         trigger: "axis",
         confine: true,
@@ -322,6 +364,17 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
     chart.setOption(option, { notMerge: true });
   }, [ordered, metric, theme, chartInstanceKey]);
 
+  const handleResetZoom = () => {
+    zoomRangeRef.current = [0, 100];
+    setIsZoomed(false);
+    chartRef.current?.dispatchAction({
+      type: "dataZoom",
+      dataZoomIndex: 0,
+      start: 0,
+      end: 100,
+    });
+  };
+
   return (
     <section className={cn("bento-card flex flex-col overflow-hidden", className)}>
       <div className="flex flex-wrap items-center justify-between gap-3 px-5 pt-4 pb-1">
@@ -334,33 +387,46 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
               Progression inter-campagnes
             </h2>
             <p className="text-[12px] text-[var(--text-muted)]">
-              {ordered.length} derniers runs validés
+              {ordered.length} derniers runs validés · Ctrl + molette pour zoomer
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-0.5 rounded-[10px] bg-[var(--bg-subtle)] p-1">
-          {(
-            [
-              ["best_score", "Score"],
-              ["best_plddt", "pLDDT"],
-              ["n_passed", "PASS"],
-            ] as const
-          ).map(([id, label]) => (
+        <div className="flex items-center gap-2">
+          {isZoomed && (
             <button
-              key={id}
               type="button"
-              onClick={() => setMetric(id)}
-              className={cn(
-                "h-7 cursor-pointer rounded-[7px] px-3 text-[12px] font-medium transition-all",
-                metric === id
-                  ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
-              )}
+              onClick={handleResetZoom}
+              title="Réinitialiser le zoom"
+              className="pill-toggle h-7 px-2.5 text-[11.5px]"
             >
-              {label}
+              <RotateCcw className="h-3 w-3" />
+              Reset
             </button>
-          ))}
+          )}
+          <div className="flex items-center gap-0.5 rounded-[10px] bg-[var(--bg-subtle)] p-1">
+            {(
+              [
+                ["best_score", "Score"],
+                ["best_plddt", "pLDDT"],
+                ["n_passed", "PASS"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setMetric(id)}
+                className={cn(
+                  "h-7 cursor-pointer rounded-[7px] px-3 text-[12px] font-medium transition-all",
+                  metric === id
+                    ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 

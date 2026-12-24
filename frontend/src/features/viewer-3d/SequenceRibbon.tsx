@@ -53,6 +53,23 @@ export function SequenceRibbon({
     }
   }, [highlightedResidue]);
 
+  // Translate vertical mouse-wheel scrolling into horizontal scrolling on the sequence strip
+  React.useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey) return;
+      if (el.scrollWidth <= el.clientWidth) return;
+      const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (delta === 0) return;
+      const px = e.deltaMode === 1 ? delta * 28 : delta;
+      el.scrollLeft += px;
+      e.preventDefault();
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [sequence]);
+
   const handleCopy = async () => {
     if (!sequence) return;
     try {

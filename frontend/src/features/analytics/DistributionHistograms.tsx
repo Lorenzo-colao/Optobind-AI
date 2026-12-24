@@ -1,7 +1,9 @@
 import * as React from "react";
 import * as echarts from "echarts";
+import { RotateCcw } from "lucide-react";
 import type { VariantRow } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
+import { attachCtrlWheelZoom, isRangeZoomed } from "@/ui/charts/ctrlWheelZoom";
 import { cn } from "@/ui/design-system";
 import { parseNum, readThemeColors } from "./metrics";
 
@@ -106,8 +108,10 @@ function MiniHistogram({
   headerExtra?: React.ReactNode;
 }) {
   const theme = useStudioStore((s) => s.theme);
+  const [isZoomed, setIsZoomed] = React.useState(false);
   const elRef = React.useRef<HTMLDivElement | null>(null);
   const chartRef = React.useRef<echarts.ECharts | null>(null);
+  const zoomRangeRef = React.useRef<[number, number]>([0, 100]);
 
   const hist = React.useMemo(() => {
     const allVals = extractValues(allRows, config.key);
@@ -120,6 +124,29 @@ function MiniHistogram({
     if (!el) return;
     const chart = echarts.init(el, undefined, { renderer: "canvas" });
     chartRef.current = chart;
+
+    const handleDataZoom = () => {
+      const opt = chart.getOption() as {
+        dataZoom?: Array<{ start?: number; end?: number }>;
+      };
+      const dz = opt?.dataZoom?.[0];
+      const next: [number, number] = [dz?.start ?? 0, dz?.end ?? 100];
+      zoomRangeRef.current = next;
+      setIsZoomed(isRangeZoomed(next));
+    };
+    chart.on("datazoom", handleDataZoom);
+
+    const detachWheelZoom = attachCtrlWheelZoom({
+      el,
+      chart,
+      axes: "x",
+      getRanges: () => ({ x: zoomRangeRef.current, y: [0, 100] }),
+      setRanges: (next) => {
+        zoomRangeRef.current = next.x;
+        setIsZoomed(isRangeZoomed(next.x));
+      },
+    });
+
     let rafId = 0;
     const ro = new ResizeObserver(() => {
       cancelAnimationFrame(rafId);
@@ -131,10 +158,17 @@ function MiniHistogram({
     return () => {
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      detachWheelZoom();
+      chart.off("datazoom", handleDataZoom);
       chart.dispose();
       chartRef.current = null;
     };
   }, []);
+
+  React.useEffect(() => {
+    zoomRangeRef.current = [0, 100];
+    setIsZoomed(false);
+  }, [config.key]);
 
   React.useEffect(() => {
     const chart = chartRef.current;
@@ -146,6 +180,21 @@ function MiniHistogram({
       animation: false,
       backgroundColor: "transparent",
       grid: { top: 18, right: 12, bottom: 24, left: 36 },
+      dataZoom: [
+        {
+          id: "zoom-x",
+          type: "inside",
+          xAxisIndex: 0,
+          filterMode: "none",
+          start: zoomRangeRef.current[0],
+          end: zoomRangeRef.current[1],
+          zoomLock: true,
+          zoomOnMouseWheel: false,
+          moveOnMouseMove: true,
+          moveOnMouseWheel: false,
+          preventDefaultMouseMove: false,
+        },
+      ],
       tooltip: {
         trigger: "axis",
         axisPointer: { type: "shadow" },
@@ -226,12 +275,36 @@ function MiniHistogram({
     chart.setOption(option, { notMerge: true });
   }, [hist, config.threshold, theme]);
 
+  const handleResetZoom = () => {
+    zoomRangeRef.current = [0, 100];
+    setIsZoomed(false);
+    chartRef.current?.dispatchAction({
+      type: "dataZoom",
+      dataZoomIndex: 0,
+      start: 0,
+      end: 100,
+    });
+  };
+
   return (
     <div className="flex min-h-[140px] min-w-0 flex-1 flex-col rounded-[10px] border border-[var(--border)]/70 bg-[var(--bg-subtle)]/35 p-2.5">
       <div className="mb-1 flex items-center justify-between gap-1.5">
-        <span className="truncate text-[11.5px] font-semibold text-[var(--text-primary)]">
-          {config.title}
-        </span>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="truncate text-[11.5px] font-semibold text-[var(--text-primary)]">
+            {config.title}
+          </span>
+          {isZoomed && (
+            <button
+              type="button"
+              onClick={handleResetZoom}
+              title="Réinitialiser le zoom (Ctrl + molette)"
+              aria-label="Réinitialiser le zoom"
+              className="inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded bg-[var(--accent-soft)] text-[var(--accent)] hover:opacity-85"
+            >
+              <RotateCcw className="h-2.5 w-2.5" />
+            </button>
+          )}
+        </div>
         <div className="font-mono-num flex shrink-0 items-center gap-1.5">
           {hist.median !== null && (
             <span className="text-[10.5px] text-[var(--text-muted)]" title="Médiane">

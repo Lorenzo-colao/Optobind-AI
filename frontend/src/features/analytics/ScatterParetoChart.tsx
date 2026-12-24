@@ -1,9 +1,10 @@
 import * as React from "react";
 import * as Popover from "@radix-ui/react-popover";
 import * as echarts from "echarts";
-import { ArrowLeftRight, BoxSelect, SlidersHorizontal, TrendingUp, X } from "lucide-react";
+import { ArrowLeftRight, BoxSelect, RotateCcw, SlidersHorizontal, TrendingUp, X, ZoomIn, ZoomOut } from "lucide-react";
 import type { VariantRow } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
+import { attachCtrlWheelZoom, isRangeZoomed, stepChartZoom, type ZoomState2D } from "@/ui/charts/ctrlWheelZoom";
 import { cn } from "@/ui/design-system";
 import {
   AXIS_CANDIDATES,
@@ -118,10 +119,15 @@ export function ScatterParetoChart({
   const [colorKey, setColorKey] = React.useState<string>("composite_score");
   const [showPareto, setShowPareto] = React.useState<boolean>(true);
   const [brushMode, setBrushMode] = React.useState<boolean>(false);
+  const [isZoomed, setIsZoomed] = React.useState<boolean>(false);
 
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const chartRef = React.useRef<echarts.ECharts | null>(null);
   const mainPointsRef = React.useRef<PointDatum[]>([]);
+  const zoomRangeRef = React.useRef<{ x: [number, number]; y: [number, number] }>({
+    x: [0, 100],
+    y: [0, 100],
+  });
 
   const xDef = React.useMemo(() => getMetricDef(xKey), [xKey]);
   const yDef = React.useMemo(() => getMetricDef(yKey), [yKey]);
@@ -322,9 +328,34 @@ export function ScatterParetoChart({
       }
     };
 
+    const handleDataZoom = () => {
+      const opt = chart.getOption() as {
+        dataZoom?: Array<{ id?: string; start?: number; end?: number }>;
+      };
+      const dzList = opt?.dataZoom ?? [];
+      const zx = dzList.find((d) => d.id === "zoom-x") ?? dzList[0];
+      const zy = dzList.find((d) => d.id === "zoom-y") ?? dzList[1];
+      const xRange: [number, number] = [zx?.start ?? 0, zx?.end ?? 100];
+      const yRange: [number, number] = [zy?.start ?? 0, zy?.end ?? 100];
+      zoomRangeRef.current = { x: xRange, y: yRange };
+      setIsZoomed(isRangeZoomed(xRange) || isRangeZoomed(yRange));
+    };
+
+    const detachWheelZoom = attachCtrlWheelZoom({
+      el,
+      chart,
+      axes: "xy",
+      getRanges: () => zoomRangeRef.current,
+      setRanges: (next: ZoomState2D) => {
+        zoomRangeRef.current = next;
+        setIsZoomed(isRangeZoomed(next.x) || isRangeZoomed(next.y));
+      },
+    });
+
     chart.on("click", handleClick);
     chart.on("dblclick", handleDblClick);
     chart.on("brushEnd", handleBrushEnd);
+    chart.on("datazoom", handleDataZoom);
 
     let rafId = 0;
     const ro = new ResizeObserver(() => {
@@ -338,13 +369,21 @@ export function ScatterParetoChart({
     return () => {
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      detachWheelZoom();
       chart.off("click", handleClick);
       chart.off("dblclick", handleDblClick);
       chart.off("brushEnd", handleBrushEnd);
+      chart.off("datazoom", handleDataZoom);
       chart.dispose();
       chartRef.current = null;
     };
   }, [setSelectedVariantId, toggleCompareVariant, updateFilters]);
+
+  // Reset zoom range whenever X or Y axis metric changes
+  React.useEffect(() => {
+    zoomRangeRef.current = { x: [0, 100], y: [0, 100] };
+    setIsZoomed(false);
+  }, [xKey, yKey]);
 
   React.useEffect(() => {
     const chart = chartRef.current;
@@ -496,6 +535,34 @@ export function ScatterParetoChart({
         },
       },
       toolbox: { show: false },
+      dataZoom: [
+        {
+          id: "zoom-x",
+          type: "inside",
+          xAxisIndex: 0,
+          filterMode: "none",
+          start: zoomRangeRef.current.x[0],
+          end: zoomRangeRef.current.x[1],
+          zoomLock: true,
+          zoomOnMouseWheel: false,
+          moveOnMouseMove: !brushMode,
+          moveOnMouseWheel: false,
+          preventDefaultMouseMove: false,
+        },
+        {
+          id: "zoom-y",
+          type: "inside",
+          yAxisIndex: 0,
+          filterMode: "none",
+          start: zoomRangeRef.current.y[0],
+          end: zoomRangeRef.current.y[1],
+          zoomLock: true,
+          zoomOnMouseWheel: false,
+          moveOnMouseMove: !brushMode,
+          moveOnMouseWheel: false,
+          preventDefaultMouseMove: false,
+        },
+      ],
       brush: {
         toolbox: [],
         xAxisIndex: 0,
@@ -639,8 +706,34 @@ export function ScatterParetoChart({
     brushedVariantNames,
     xThreshold,
     yThreshold,
+    brushMode,
     theme,
   ]);
+
+  const handleStepZoom = (scale: number) => {
+    stepChartZoom(
+      chartRef.current,
+      "xy",
+      scale,
+      () => zoomRangeRef.current,
+      (next) => {
+        zoomRangeRef.current = next;
+        setIsZoomed(isRangeZoomed(next.x) || isRangeZoomed(next.y));
+      },
+    );
+  };
+
+  const handleResetZoom = () => {
+    zoomRangeRef.current = { x: [0, 100], y: [0, 100] };
+    setIsZoomed(false);
+    chartRef.current?.dispatchAction({
+      type: "dataZoom",
+      batch: [
+        { dataZoomIndex: 0, start: 0, end: 100 },
+        { dataZoomIndex: 1, start: 0, end: 100 },
+      ],
+    });
+  };
 
   const handleClearBrush = () => {
     updateFilters({ brushedVariantNames: null });
@@ -795,7 +888,49 @@ export function ScatterParetoChart({
       </div>
 
       <div className="relative min-h-0 flex-1 overflow-hidden">
-        <div ref={containerRef} className="h-full w-full" />
+        <div
+          ref={containerRef}
+          className="h-full w-full"
+          title="Ctrl + molette : zoomer · Glisser : déplacer"
+        />
+        {mainPoints.length > 0 && (
+          <div
+            className="absolute top-1.5 right-2 z-10 inline-flex items-center gap-0.5 rounded-[8px] border border-[var(--border)]/80 bg-[var(--bg-surface)]/88 p-0.5 backdrop-blur-xs"
+            title="Ctrl + molette : zoomer · Glisser : déplacer"
+          >
+            <button
+              type="button"
+              onClick={() => handleStepZoom(0.75)}
+              title="Zoomer (Ctrl + molette haut)"
+              aria-label="Zoomer dans le graphique"
+              className="flex h-5.5 w-5.5 cursor-pointer items-center justify-center rounded-[5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <ZoomIn className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleStepZoom(1.333)}
+              disabled={!isZoomed}
+              title="Dézoomer (Ctrl + molette bas)"
+              aria-label="Dézoomer le graphique"
+              className="flex h-5.5 w-5.5 cursor-pointer items-center justify-center rounded-[5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-30"
+            >
+              <ZoomOut className="h-3 w-3" />
+            </button>
+            {isZoomed && (
+              <button
+                type="button"
+                onClick={handleResetZoom}
+                title="Réinitialiser le zoom"
+                aria-label="Réinitialiser le zoom"
+                className="flex h-5.5 cursor-pointer items-center gap-1 rounded-[5px] bg-[var(--accent-soft)] px-1.5 text-[10px] font-medium text-[var(--accent)] transition-colors hover:opacity-90"
+              >
+                <RotateCcw className="h-2.5 w-2.5" />
+                <span>Reset</span>
+              </button>
+            )}
+          </div>
+        )}
         {mainPoints.length === 0 && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-[12px] text-[var(--text-muted)]">
             Aucun point valide pour les axes sélectionnés.

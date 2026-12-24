@@ -1,6 +1,8 @@
 import * as React from "react";
 import * as echarts from "echarts";
+import { RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import { useStudioStore } from "@/store/useStudioStore";
+import { attachCtrlWheelZoom, isRangeZoomed, stepChartZoom } from "@/ui/charts/ctrlWheelZoom";
 import { cn } from "@/ui/design-system";
 
 export type PaePalette = "viridis" | "cividis";
@@ -27,8 +29,13 @@ export function PaeHeatmap({
 }: PaeHeatmapProps) {
   const theme = useStudioStore((s) => s.theme);
   const [palette, setPalette] = React.useState<PaePalette>("viridis");
+  const [isZoomed, setIsZoomed] = React.useState(false);
   const chartDivRef = React.useRef<HTMLDivElement | null>(null);
   const chartRef = React.useRef<echarts.ECharts | null>(null);
+  const zoomRangeRef = React.useRef<{ x: [number, number]; y: [number, number] }>({
+    x: [0, 100],
+    y: [0, 100],
+  });
   const onSelectRef = React.useRef(onSelectResidue);
   onSelectRef.current = onSelectResidue;
 
@@ -75,6 +82,32 @@ export function PaeHeatmap({
       }
     });
 
+    const handleDataZoom = () => {
+      const opt = chart.getOption() as {
+        dataZoom?: Array<{ id?: string; start?: number; end?: number }>;
+      };
+      const dzList = opt?.dataZoom ?? [];
+      const zx = dzList.find((d) => d.id === "zoom-x") ?? dzList[0];
+      const zy = dzList.find((d) => d.id === "zoom-y") ?? dzList[1];
+      const xRange: [number, number] = [zx?.start ?? 0, zx?.end ?? 100];
+      const yRange: [number, number] = [zy?.start ?? 0, zy?.end ?? 100];
+      zoomRangeRef.current = { x: xRange, y: yRange };
+      setIsZoomed(isRangeZoomed(xRange) || isRangeZoomed(yRange));
+    };
+    chart.on("datazoom", handleDataZoom);
+
+    const detachWheelZoom = attachCtrlWheelZoom({
+      el,
+      chart,
+      axes: "xy",
+      invertY: true,
+      getRanges: () => zoomRangeRef.current,
+      setRanges: (next) => {
+        zoomRangeRef.current = next;
+        setIsZoomed(isRangeZoomed(next.x) || isRangeZoomed(next.y));
+      },
+    });
+
     const ro =
       typeof ResizeObserver !== "undefined"
         ? new ResizeObserver(() => {
@@ -85,10 +118,17 @@ export function PaeHeatmap({
 
     return () => {
       ro?.disconnect();
+      detachWheelZoom();
+      chart.off("datazoom", handleDataZoom);
       chart.dispose();
       chartRef.current = null;
     };
   }, [hasMatrix, safeStride]);
+
+  React.useEffect(() => {
+    zoomRangeRef.current = { x: [0, 100], y: [0, 100] };
+    setIsZoomed(false);
+  }, [matrix]);
 
   React.useEffect(() => {
     const chart = chartRef.current;
@@ -107,6 +147,34 @@ export function PaeHeatmap({
       animation: false,
       backgroundColor: "transparent",
       grid: { left: 46, right: 60, top: 16, bottom: 36 },
+      dataZoom: [
+        {
+          id: "zoom-x",
+          type: "inside",
+          xAxisIndex: 0,
+          filterMode: "none",
+          start: zoomRangeRef.current.x[0],
+          end: zoomRangeRef.current.x[1],
+          zoomLock: true,
+          zoomOnMouseWheel: false,
+          moveOnMouseMove: true,
+          moveOnMouseWheel: false,
+          preventDefaultMouseMove: false,
+        },
+        {
+          id: "zoom-y",
+          type: "inside",
+          yAxisIndex: 0,
+          filterMode: "none",
+          start: zoomRangeRef.current.y[0],
+          end: zoomRangeRef.current.y[1],
+          zoomLock: true,
+          zoomOnMouseWheel: false,
+          moveOnMouseMove: true,
+          moveOnMouseWheel: false,
+          preventDefaultMouseMove: false,
+        },
+      ],
       tooltip: {
         position: "top",
         backgroundColor: surfaceBg,
@@ -194,6 +262,31 @@ export function PaeHeatmap({
     chart.setOption(option, true);
   }, [hasMatrix, flatInfo, palette, theme, safeStride, height]);
 
+  const handleStepZoom = (scale: number) => {
+    stepChartZoom(
+      chartRef.current,
+      "xy",
+      scale,
+      () => zoomRangeRef.current,
+      (next) => {
+        zoomRangeRef.current = next;
+        setIsZoomed(isRangeZoomed(next.x) || isRangeZoomed(next.y));
+      },
+    );
+  };
+
+  const handleResetZoom = () => {
+    zoomRangeRef.current = { x: [0, 100], y: [0, 100] };
+    setIsZoomed(false);
+    chartRef.current?.dispatchAction({
+      type: "dataZoom",
+      batch: [
+        { dataZoomIndex: 0, start: 0, end: 100 },
+        { dataZoomIndex: 1, start: 0, end: 100 },
+      ],
+    });
+  };
+
   return (
     <div
       className={cn(
@@ -210,6 +303,43 @@ export function PaeHeatmap({
             <span className="text-[10.5px] font-mono-num text-[var(--text-muted)]">
               pas ×{safeStride}
             </span>
+          )}
+          {hasMatrix && (
+            <div
+              className="inline-flex items-center rounded-[6px] bg-[var(--bg-surface)] p-0.5 border border-[var(--border)]/70"
+              title="Ctrl + molette pour zoomer · Glisser pour déplacer"
+            >
+              <button
+                type="button"
+                onClick={() => handleStepZoom(0.75)}
+                title="Zoomer (Ctrl + molette)"
+                aria-label="Zoomer la carte PAE"
+                className="flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded-[4px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <ZoomIn className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleStepZoom(1.333)}
+                disabled={!isZoomed}
+                title="Dézoomer (Ctrl + molette)"
+                aria-label="Dézoomer la carte PAE"
+                className="flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded-[4px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
+              >
+                <ZoomOut className="h-3 w-3" />
+              </button>
+              {isZoomed && (
+                <button
+                  type="button"
+                  onClick={handleResetZoom}
+                  title="Réinitialiser le zoom"
+                  className="flex h-4.5 cursor-pointer items-center gap-0.5 rounded-[4px] bg-[var(--accent-soft)] px-1 text-[10px] font-medium text-[var(--accent)]"
+                >
+                  <RotateCcw className="h-2.5 w-2.5" />
+                  Reset
+                </button>
+              )}
+            </div>
           )}
         </div>
 
