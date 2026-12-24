@@ -7,11 +7,101 @@ export interface ZoomState2D {
   y: ZoomRange;
 }
 
-const MIN_SPAN = 2; // Minimum 2% window (up to 50x zoom)
+export interface GridRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+const MIN_SPAN = 1.5; // Up to ~66x zoom
+
+/**
+ * Compute normalized pointer anchor (relX, relY) inside the actual Cartesian plot grid
+ * (excluding axis labels, margins, and colorbars).
+ */
+export function computeGridAnchor(
+  mouseX: number,
+  mouseY: number,
+  grid: GridRect,
+  invertY = false,
+): { relX: number; relY: number } {
+  const width = Math.max(1, grid.width);
+  const height = Math.max(1, grid.height);
+  const relX = Math.max(0, Math.min(1, (mouseX - grid.x) / width));
+  const rawRelY = Math.max(0, Math.min(1, (mouseY - grid.y) / height));
+  // Standard Cartesian Y axis has 0% at bottom and 100% at top; inverted Y (PAE) has 0% at top
+  const relY = invertY ? rawRelY : 1 - rawRelY;
+  return { relX, relY };
+}
+
+/**
+ * Read ECharts' exact rendered Cartesian2D plot rectangle `{ x, y, width, height }`
+ * relative to the chart container element.
+ */
+export function getChartGridRect(
+  chart: echarts.ECharts,
+  fallbackWidth: number,
+  fallbackHeight: number,
+): GridRect {
+  const internal = chart as unknown as {
+    getModel?: () => {
+      getComponent?: (
+        mainType: string,
+        idx?: number,
+      ) => { coordinateSystem?: { getRect?: () => GridRect } } | undefined;
+    };
+  };
+  const rect = internal.getModel?.()?.getComponent?.("grid", 0)?.coordinateSystem?.getRect?.();
+  if (rect && rect.width > 0 && rect.height > 0) {
+    return rect;
+  }
+
+  const opt = chart.getOption() as {
+    grid?: Array<{ left?: number; right?: number; top?: number; bottom?: number }>;
+  };
+  const g = opt?.grid?.[0];
+  const left = typeof g?.left === "number" ? g.left : 0;
+  const right = typeof g?.right === "number" ? g.right : 0;
+  const top = typeof g?.top === "number" ? g.top : 0;
+  const bottom = typeof g?.bottom === "number" ? g.bottom : 0;
+  return {
+    x: left,
+    y: top,
+    width: Math.max(1, fallbackWidth - left - right),
+    height: Math.max(1, fallbackHeight - top - bottom),
+  };
+}
+
+/**
+ * Read live `[start, end]` percentages directly from the ECharts instance so zoom
+ * always starts from the exact current state (including after a click-and-drag pan).
+ */
+function readLiveRanges(chart: echarts.ECharts, fallback: ZoomState2D): ZoomState2D {
+  const opt = chart.getOption() as {
+    dataZoom?: Array<{ id?: string; start?: number; end?: number }>;
+  };
+  const dzList = opt?.dataZoom ?? [];
+  if (dzList.length === 0) return fallback;
+  const zx = dzList.find((d) => d.id === "zoom-x") ?? dzList[0];
+  const zy = dzList.find((d) => d.id === "zoom-y") ?? dzList[1];
+  return {
+    x:
+      typeof zx?.start === "number" && typeof zx?.end === "number"
+        ? [zx.start, zx.end]
+        : fallback.x,
+    y:
+      typeof zy?.start === "number" && typeof zy?.end === "number"
+        ? [zy.start, zy.end]
+        : fallback.y,
+  };
+}
 
 /**
  * Compute a new [start, end] percentage range after zooming by `scale` (< 1 zooms in, > 1 zooms out)
  * around a normalized anchor `anchor` in [0, 1] (0 = left/bottom edge, 1 = right/top edge).
+ *
+ * The data value at `anchor` remains pinned at the exact same pixel position!
  */
 export function computeZoomRange(
   current: ZoomRange,
@@ -40,13 +130,13 @@ export function computeZoomRange(
   }
 
   return [
-    Math.round(nextStart * 100) / 100,
-    Math.round(nextEnd * 100) / 100,
+    Math.round(nextStart * 10000) / 10000,
+    Math.round(nextEnd * 10000) / 10000,
   ];
 }
 
 export function isRangeZoomed(range: ZoomRange): boolean {
-  return range[0] > 0.5 || range[1] < 99.5;
+  return range[0] > 0.25 || range[1] < 99.75;
 }
 
 export interface AttachCtrlWheelZoomOptions {
@@ -63,8 +153,8 @@ export interface AttachCtrlWheelZoomOptions {
 
 /**
  * Attach a non-passive `wheel` listener that zooms the ECharts `dataZoom` axes ONLY when
- * `Ctrl` (or `Cmd` on macOS / trackpad pinch) is held. Normal mouse-wheel scrolling is
- * never hijacked, so page scrolling remains 100% smooth everywhere.
+ * `Ctrl` (or `Cmd` on macOS / trackpad pinch) is held, pinned accurately to the exact
+ * mouse position inside the Cartesian plot grid. Normal mouse-wheel scrolling is never hijacked.
  */
 export function attachCtrlWheelZoom({
   el,
@@ -81,17 +171,15 @@ export function attachCtrlWheelZoom({
     // Prevent browser page zoom while cursor is over the chart
     e.preventDefault();
 
-    const rect = el.getBoundingClientRect();
-    const width = Math.max(1, rect.width);
-    const height = Math.max(1, rect.height);
-    const relX = Math.max(0, Math.min(1, (e.clientX - rect.left) / width));
-    const rawRelY = Math.max(0, Math.min(1, (e.clientY - rect.top) / height));
-    // Standard Cartesian Y axis has 0% at bottom and 100% at top; inverted Y (PAE) has 0% at top
-    const relY = invertY ? rawRelY : 1 - rawRelY;
+    const containerRect = el.getBoundingClientRect();
+    const mouseX = e.clientX - containerRect.left;
+    const mouseY = e.clientY - containerRect.top;
+    const grid = getChartGridRect(chart, containerRect.width, containerRect.height);
+    const { relX, relY } = computeGridAnchor(mouseX, mouseY, grid, invertY);
 
     // Wheel up (deltaY < 0) => zoom in (smaller span); wheel down (deltaY > 0) => zoom out
     const scale = e.deltaY < 0 ? 0.8 : 1.25;
-    const cur = getRanges();
+    const cur = readLiveRanges(chart, getRanges());
 
     const nextX = computeZoomRange(cur.x, scale, relX);
     const nextY: ZoomRange =
@@ -132,7 +220,7 @@ export function stepChartZoom(
   setRanges: (next: ZoomState2D) => void,
 ): void {
   if (!chart) return;
-  const cur = getRanges();
+  const cur = readLiveRanges(chart, getRanges());
   const nextX = computeZoomRange(cur.x, scale, 0.5);
   const nextY: ZoomRange =
     axes === "xy" ? computeZoomRange(cur.y, scale, 0.5) : cur.y;
