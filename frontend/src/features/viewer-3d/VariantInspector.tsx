@@ -26,7 +26,7 @@ import {
 import { api } from "@/api/client";
 import type { DnaOptimizeResult, StructureKind, VariantRow } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
-import { Badge, Button, Switch, cn } from "@/ui/design-system";
+import { Button, Switch, cn } from "@/ui/design-system";
 import { MolstarViewport, type SuperposedStructure } from "./MolstarViewport";
 import { kabschAlignStructureText } from "./kabschAlign";
 import { SequenceRibbon } from "./SequenceRibbon";
@@ -580,61 +580,168 @@ export function VariantInspector({
     { label: "Shift ligand", value: fmtMetric(variant.boltz2_ligand_shift_a, 2, " Å") },
   ];
 
+  const scoreVal = parseMetricNum(variant.composite_score);
+  const scorePct = scoreVal !== null ? Math.max(0, Math.min(100, scoreVal)) : 0;
+  const seqLen = parseMetricNum(variant.sequence_length) ?? sequence.length;
   const isPairLoading = Boolean(activePair && (pairRefQuery.isFetching || pairMobQuery.isFetching));
   const alignedCaRmsd = activePair ? superposedResult.caRmsd : null;
 
+  const supportingKpis: Array<{
+    key: string;
+    label: string;
+    value: string;
+    unit?: string;
+    dotColor?: string;
+    tooltip: string;
+  }> = [
+    {
+      key: "plddt",
+      label: "pLDDT",
+      value: plddtVal !== null ? plddtVal.toFixed(1) : "—",
+      dotColor: plddtVal !== null ? plddtColor(plddtVal) : undefined,
+      tooltip:
+        plddtVal !== null
+          ? `Confiance structurale AlphaFold / Chai-1 : ${plddtVal.toFixed(1)} (seuil cible ≥ 85)`
+          : "pLDDT indisponible",
+    },
+    {
+      key: "mrmsd",
+      label: "mRMSD",
+      value: mrmsdVal !== null && mrmsdVal < 90 ? mrmsdVal.toFixed(2) : "—",
+      unit: mrmsdVal !== null && mrmsdVal < 90 ? "Å" : undefined,
+      dotColor:
+        mrmsdVal !== null && mrmsdVal < 90
+          ? mrmsdVal <= 1.5
+            ? "var(--status-pass)"
+            : "var(--status-fail)"
+          : undefined,
+      tooltip:
+        mrmsdVal !== null && mrmsdVal < 90
+          ? `RMSD du motif fonctionnel : ${mrmsdVal.toFixed(2)} Å (seuil PASS ≤ 1.50 Å)`
+          : "mRMSD indisponible",
+    },
+    {
+      key: "switch",
+      label: "Switch",
+      value: switchVal !== null ? switchVal.toFixed(1) : "—",
+      dotColor:
+        switchVal !== null
+          ? switchVal >= 20
+            ? "var(--status-pass)"
+            : "var(--text-muted)"
+          : undefined,
+      tooltip:
+        switchVal !== null
+          ? `Score de switch allostérique Holo ↔ Apo : ${switchVal.toFixed(1)} (cible ≥ 20)`
+          : "Switch allostérique non calculé",
+    },
+    mdLigVal !== null
+      ? {
+          key: "md-lig",
+          label: "MD Lig",
+          value: mdLigVal.toFixed(2),
+          unit: "Å",
+          dotColor: mdLigVal <= 3.5 ? "var(--status-pass)" : "var(--status-fail)",
+          tooltip: `RMSD moyen du ligand en MD 310 K : ${mdLigVal.toFixed(2)} Å (seuil PASS ≤ 3.50 Å)`,
+        }
+      : {
+          key: "pbind",
+          label: "P(bind)",
+          value: bindProbVal !== null ? bindProbVal.toFixed(2) : "—",
+          dotColor:
+            bindProbVal !== null
+              ? bindProbVal >= 0.45
+                ? "var(--status-pass)"
+                : "var(--text-muted)"
+              : undefined,
+          tooltip:
+            bindProbVal !== null
+              ? `Probabilité de liaison Boltz-2 : ${bindProbVal.toFixed(2)} (cible ≥ 0.45)`
+              : "Affinité Boltz-2 non calculée",
+        },
+  ];
+
   return (
     <div className={cn("flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)]", className)}>
-      {/* Inspector Header */}
-      <div className="shrink-0 space-y-2.5 border-b border-[var(--border)] px-4 pt-3 pb-0">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-1.5">
+      {/* Editorial Inspector Header */}
+      <div className="shrink-0 space-y-3 border-b border-[var(--border)] px-4 pt-3.5 pb-0">
+        {/* Identity & Actions Row */}
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-2">
+              <h3
+                className="font-[var(--font-display)] truncate text-[15.5px] font-semibold leading-snug tracking-[-0.02em] text-[var(--text-primary)]"
+                title={variant.variant_name}
+              >
+                {shortVariantLabel(variant.variant_name, runId)}
+              </h3>
+              <span
+                className={cn(
+                  "inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[10.5px] font-semibold tracking-[0.03em]",
+                  isPass
+                    ? "bg-[var(--status-pass-soft)] text-[var(--status-pass)]"
+                    : "bg-[var(--status-fail-soft)] text-[var(--status-fail)]",
+                )}
+              >
+                <span
+                  className={cn(
+                    "h-1.5 w-1.5 rounded-full",
+                    isPass ? "bg-[var(--status-pass)]" : "bg-[var(--status-fail)]",
+                  )}
+                />
+                {isPass ? "PASS" : "FAIL"}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--text-muted)]">
+              {rankIndex !== null && totalCount > 0 && (
+                <span className="font-mono-num">
+                  #{rankIndex + 1} sur {totalCount}
+                </span>
+              )}
+              {rankIndex !== null && totalCount > 0 && seqLen > 0 && (
+                <span className="opacity-45">·</span>
+              )}
+              {seqLen > 0 && <span className="font-mono-num">{seqLen} AA</span>}
+              {variant.mw_kda !== null && variant.mw_kda !== undefined && (
+                <>
+                  <span className="opacity-45">·</span>
+                  <span className="font-mono-num">{fmtMetric(variant.mw_kda, 1, " kDa")}</span>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5 pt-0.5">
             {rankIndex !== null && totalCount > 0 && (
-              <div className="inline-flex shrink-0 items-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-0.5">
+              <div className="inline-flex items-center rounded-[8px] bg-[var(--bg-subtle)]/70 p-0.5">
                 <button
                   type="button"
                   onClick={onPrevVariant}
                   disabled={!onPrevVariant || rankIndex <= 0}
                   title="Candidat précédent (↑)"
                   aria-label="Candidat précédent"
-                  className="flex h-5 w-5 items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
+                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-[6px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-30"
                 >
                   <ChevronLeft className="h-3.5 w-3.5" />
                 </button>
-                <span className="font-mono-num px-1.5 text-[10.5px] text-[var(--text-muted)]">
-                  #{rankIndex + 1}/{totalCount}
-                </span>
                 <button
                   type="button"
                   onClick={onNextVariant}
                   disabled={!onNextVariant || rankIndex >= totalCount - 1}
                   title="Candidat suivant (↓)"
                   aria-label="Candidat suivant"
-                  className="flex h-5 w-5 items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
+                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-[6px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-30"
                 >
                   <ChevronRight className="h-3.5 w-3.5" />
                 </button>
               </div>
             )}
 
-            <h3
-              className="font-mono-num truncate text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]"
-              title={variant.variant_name}
-            >
-              {shortVariantLabel(variant.variant_name, runId)}
-            </h3>
-            <Badge tone={isPass ? "pass" : "fail"} mono>
-              {isPass ? "PASS" : "FAIL"}
-            </Badge>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1.5">
-            <Button
-              size="sm"
-              variant={inCompare ? "primary" : "secondary"}
+            <button
+              type="button"
               disabled={compareFull}
               onClick={() => toggleCompareVariant(variant.variant_name)}
-              className="h-7 px-2 text-[11.5px]"
               title={
                 compareFull
                   ? "Maximum 4 variantes en comparaison"
@@ -642,105 +749,107 @@ export function VariantInspector({
                     ? "Retirer de la comparaison"
                     : "Ajouter à la comparaison"
               }
+              className={cn(
+                "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 text-[11.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+                inCompare
+                  ? "bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-inset ring-[var(--accent)]/35"
+                  : "bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+              )}
             >
               <GitCompareArrows className="h-3.5 w-3.5" />
               <span>{inCompare ? "Comparée" : "Comparer"}</span>
-            </Button>
+            </button>
 
             {onToggleFocus3D && (
-              <Button
-                size="icon"
-                variant={isFocus3D ? "primary" : "secondary"}
+              <button
+                type="button"
                 onClick={onToggleFocus3D}
-                className="h-7 w-7"
                 title={isFocus3D ? "Revenir à la vue équilibrée" : "Agrandir l’inspecteur 3D"}
                 aria-label={isFocus3D ? "Réduire l’inspecteur 3D" : "Agrandir l’inspecteur 3D"}
+                className={cn(
+                  "flex h-7 w-7 cursor-pointer items-center justify-center rounded-[8px] transition-colors",
+                  isFocus3D
+                    ? "bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-inset ring-[var(--accent)]/35"
+                    : "bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+                )}
               >
                 {isFocus3D ? (
                   <Minimize2 className="h-3.5 w-3.5" />
                 ) : (
                   <Maximize2 className="h-3.5 w-3.5" />
                 )}
-              </Button>
+              </button>
             )}
           </div>
         </div>
 
-        {/* Compact 5-KPI inline strip (airy, zero heavy boxes) */}
-        <div className="grid grid-cols-5 divide-x divide-[var(--border)] rounded-[10px] border border-[var(--border)] bg-[var(--bg-track)]/70 py-1.5">
-          <div className="px-2.5">
-            <div className="text-[10px] font-medium text-[var(--text-muted)]">Score</div>
-            <div className="font-mono-num text-[13px] font-semibold text-[var(--accent)]">
-              {fmtMetric(variant.composite_score, 1)}
+        {/* Hierarchical 5-Metric Strip — Hero Score + 4 Calm Supporting Tiles */}
+        <div className="grid grid-cols-[1.22fr_repeat(4,minmax(0,1fr))] gap-2">
+          {/* Hero Score Tile */}
+          <div
+            className="flex flex-col justify-between rounded-[10px] bg-[var(--bg-subtle)]/80 px-3 py-2 ring-1 ring-inset ring-[var(--border)]/55"
+            title={
+              scoreVal !== null
+                ? `Score composite global : ${scoreVal.toFixed(1)} / 100`
+                : "Score composite indisponible"
+            }
+          >
+            <span className="text-[10.5px] font-medium text-[var(--text-muted)]">Score</span>
+            <div className="mt-0.5 flex items-baseline gap-0.5">
+              <span className="font-display-num text-[17px] font-bold leading-none tracking-[-0.025em] text-[var(--text-primary)]">
+                {scoreVal !== null ? scoreVal.toFixed(1) : "—"}
+              </span>
+              {scoreVal !== null && (
+                <span className="font-mono-num text-[10px] font-medium text-[var(--text-muted)]">
+                  /100
+                </span>
+              )}
+            </div>
+            <div className="mt-1.5 h-[3px] w-full overflow-hidden rounded-full bg-[var(--border)]/70">
+              <div
+                className="h-full rounded-full bg-[var(--accent-solid)] transition-[width] duration-300"
+                style={{ width: `${scorePct}%` }}
+              />
             </div>
           </div>
-          <div className="px-2.5">
-            <div className="text-[10px] font-medium text-[var(--text-muted)]">pLDDT</div>
-            <div className="font-mono-num flex items-center gap-1.5 text-[13px] font-semibold text-[var(--text-primary)]">
-              {plddtVal !== null && (
+
+          {/* 4 Calm Supporting Metric Tiles */}
+          {supportingKpis.map((kpi) => (
+            <div
+              key={kpi.key}
+              title={kpi.tooltip}
+              className="flex flex-col justify-between rounded-[10px] bg-[var(--bg-subtle)]/45 px-2.5 py-2 transition-colors hover:bg-[var(--bg-subtle)]/75"
+            >
+              <div className="flex items-center justify-between gap-1">
+                <span className="truncate text-[10.5px] font-medium text-[var(--text-muted)]">
+                  {kpi.label}
+                </span>
+                {kpi.dotColor && (
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: kpi.dotColor }}
+                  />
+                )}
+              </div>
+              <div className="mt-1 flex items-baseline">
                 <span
-                  className="h-2 w-2 shrink-0 rounded-full"
-                  style={{ backgroundColor: plddtColor(plddtVal) }}
-                />
-              )}
-              <span>{plddtVal !== null ? plddtVal.toFixed(1) : "—"}</span>
+                  className={cn(
+                    "font-display-num text-[15px] font-semibold leading-none tracking-[-0.015em]",
+                    kpi.value === "—"
+                      ? "text-[var(--text-muted)]"
+                      : "text-[var(--text-primary)]",
+                  )}
+                >
+                  {kpi.value}
+                </span>
+                {kpi.unit && (
+                  <span className="ml-0.5 text-[10.5px] font-medium text-[var(--text-muted)]">
+                    {kpi.unit}
+                  </span>
+                )}
+              </div>
             </div>
-          </div>
-          <div className="px-2.5">
-            <div className="text-[10px] font-medium text-[var(--text-muted)]">mRMSD</div>
-            <div
-              className={cn(
-                "font-mono-num text-[13px] font-semibold",
-                mrmsdVal === null
-                  ? "text-[var(--text-muted)]"
-                  : mrmsdVal <= 1.5
-                    ? "text-[var(--status-pass)]"
-                    : "text-[var(--status-fail)]",
-              )}
-            >
-              {mrmsdVal !== null && mrmsdVal < 90 ? `${mrmsdVal.toFixed(2)}Å` : "—"}
-            </div>
-          </div>
-          <div className="px-2.5">
-            <div className="text-[10px] font-medium text-[var(--text-muted)]">Switch</div>
-            <div
-              className={cn(
-                "font-mono-num text-[13px] font-semibold",
-                switchVal === null
-                  ? "text-[var(--text-muted)]"
-                  : switchVal >= 20
-                    ? "text-[var(--status-pass)]"
-                    : "text-[var(--text-secondary)]",
-              )}
-            >
-              {switchVal !== null ? switchVal.toFixed(1) : "—"}
-            </div>
-          </div>
-          <div className="px-2.5">
-            <div className="text-[10px] font-medium text-[var(--text-muted)]">
-              {mdLigVal !== null ? "MD Lig" : "P(bind)"}
-            </div>
-            <div
-              className={cn(
-                "font-mono-num text-[13px] font-semibold",
-                mdLigVal !== null
-                  ? mdLigVal <= 3.5
-                    ? "text-[var(--status-pass)]"
-                    : "text-[var(--status-fail)]"
-                  : bindProbVal === null
-                    ? "text-[var(--text-muted)]"
-                    : bindProbVal >= 0.45
-                      ? "text-[var(--status-pass)]"
-                      : "text-[var(--text-secondary)]",
-              )}
-            >
-              {mdLigVal !== null
-                ? `${mdLigVal.toFixed(2)}Å`
-                : bindProbVal !== null
-                  ? bindProbVal.toFixed(2)
-                  : "—"}
-            </div>
-          </div>
+          ))}
         </div>
 
         {/* Fail reasons alert banner */}
