@@ -198,13 +198,104 @@ function hexToCss(hex: number): string {
   return `#${hex.toString(16).padStart(6, "0")}`;
 }
 
+function formatMolstarHoverLabels(
+  rawLabels: string[] | undefined,
+  entities: DetectedEntities,
+): string | null {
+  if (!rawLabels || rawLabels.length === 0) return null;
+
+  const cleaned: string[] = [];
+  for (const raw of rawLabels) {
+    const txt = String(raw || "")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/&nbsp;/g, " ")
+      .replace(/&amp;/g, "&")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!txt) continue;
+    // Strip noisy Mol* metadata spam (Interaction Feature / Valence Model)
+    if (/^(Interaction Feature|Valence Model)\b/i.test(txt)) continue;
+    cleaned.push(txt);
+  }
+  if (cleaned.length === 0) return null;
+
+  // Prefer the first structural locus line (contains `|` separators)
+  const locusLine = cleaned.find((l) => l.includes("|")) ?? cleaned[0];
+  const segments = locusLine
+    .split("|")
+    .map((s) => s.trim())
+    .filter(
+      (s) =>
+        s.length > 0 &&
+        !/\.(pdb|cif|mmcif)$/i.test(s) &&
+        !/^Model\s+\d+$/i.test(s) &&
+        !/^Instance\s+/i.test(s) &&
+        !/^Assembly\s+/i.test(s) &&
+        !/^Structure\s*/i.test(s) &&
+        !/^Entry\s+/i.test(s),
+    );
+
+  if (segments.length === 0) return null;
+
+  // Detect chain, residue (e.g. "ASP 20" or "LIG 1"), and optional atom name (e.g. "OD1")
+  let chain = "";
+  let resPart = "";
+  let atomPart = "";
+  const extraParts: string[] = [];
+
+  for (const seg of segments) {
+    if (!chain && /^[A-Za-z0-9]{1,2}$/.test(seg) && !/^\d+$/.test(seg)) {
+      chain = seg;
+    } else if (!resPart && /^[A-Z0-9]{1,4}\s+\d+$/i.test(seg)) {
+      resPart = seg;
+    } else if (resPart && !atomPart && /^[A-Z0-9']{1,4}$/i.test(seg)) {
+      atomPart = seg;
+    } else {
+      extraParts.push(seg);
+    }
+  }
+
+  // Pretty-map metal ions (even when Chai-1 labels them as LIG on chain C!)
+  if (resPart) {
+    const resName = resPart.split(/\s+/)[0].toUpperCase();
+    const resNum = Number.parseInt(resPart.split(/\s+/)[1] ?? "", 10);
+    const matchedMetal = entities.metals.find(
+      (m) =>
+        (!chain || m.auth_asym_id === chain) &&
+        (m.auth_comp_id === resName || (m.auth_seq_id !== undefined && m.auth_seq_id === resNum)),
+    );
+    if (matchedMetal) {
+      const pretty =
+        METAL_DISPLAY[matchedMetal.element ?? ""] ||
+        METAL_DISPLAY[matchedMetal.auth_comp_id] ||
+        matchedMetal.element ||
+        resName;
+      return chain ? `${pretty} · Chaîne ${chain}` : pretty;
+    }
+    const matchedLig = entities.ligands.find(
+      (l) => (!chain || l.auth_asym_id === chain) && l.auth_comp_id === resName,
+    );
+    if (matchedLig) {
+      const base = `Ligand (${resName})`;
+      const bits = [base, chain ? `Chaîne ${chain}` : "", atomPart].filter(Boolean);
+      return bits.join(" · ");
+    }
+    const bits = [resPart, chain ? `Chaîne ${chain}` : "", atomPart].filter(Boolean);
+    return bits.join(" · ");
+  }
+
+  // Fallback for distance/interaction lines or short entity tags
+  const compact = [chain ? `Chaîne ${chain}` : "", ...extraParts].filter(Boolean).join(" · ");
+  return compact.length > 64 ? `${compact.slice(0, 62)}…` : compact || null;
+}
+
 export function MolstarViewport({
   pdbText = null,
   format = "pdb",
   colorMode = "plddt",
   reprMode = "cartoon",
   surface: surfaceProp = false,
-  showBonds: showBondsProp = true,
+  showBonds: showBondsProp = false,
   spin: spinProp = false,
   compactToolbar = false,
   highlightedResidue = null,
@@ -245,6 +336,12 @@ export function MolstarViewport({
     ligands: [],
     polymerCount: 0,
   });
+  const entitiesRef = React.useRef<DetectedEntities>(entities);
+  React.useEffect(() => {
+    entitiesRef.current = entities;
+  }, [entities]);
+  const [hoverText, setHoverText] = React.useState<string | null>(null);
+  const hoverSubRef = React.useRef<{ unsubscribe: () => void } | null>(null);
   const [retryKey, setRetryKey] = React.useState(0);
 
   // Sync controlled props into local toolbar toggles & live Mol* scene
@@ -335,6 +432,27 @@ export function MolstarViewport({
       viewerRef.current = viewer;
       applyStudioPostProcessing(viewer.plugin, bgHex);
 
+      // Subscribe cleanly to Mol* hover labels to drive our sleek 1-line glass pill (replaces huge beige box)
+      try {
+        const behaviors = (viewer.plugin as unknown as {
+          behaviors?: {
+            labels?: {
+              highlight?: {
+                subscribe?: (cb: (ev: { labels?: string[] }) => void) => { unsubscribe: () => void };
+              };
+            };
+          };
+        }).behaviors;
+        hoverSubRef.current?.unsubscribe();
+        hoverSubRef.current =
+          behaviors?.labels?.highlight?.subscribe?.((ev) => {
+            if (!mountedRef.current) return;
+            setHoverText(formatMolstarHoverLabels(ev?.labels, entitiesRef.current));
+          }) ?? null;
+      } catch {
+        /* fallback gracefully if plugin lacks labels behavior */
+      }
+
       // Listen for WebGL context loss on the underlying canvas
       const glCanvas = host.querySelector("canvas");
       if (glCanvas) {
@@ -379,6 +497,12 @@ export function MolstarViewport({
       mountedRef.current = false;
       loadTokenRef.current += 1;
       ro?.disconnect();
+      try {
+        hoverSubRef.current?.unsubscribe();
+      } catch {
+        /* ignore */
+      }
+      hoverSubRef.current = null;
       if (viewerRef.current) {
         try {
           viewerRef.current.dispose?.();
@@ -983,11 +1107,13 @@ export function MolstarViewport({
         </div>
       )}
 
-      {/* Highlighted residue or focused entity indicator */}
-      {hasData && (focusTarget?.label || highlightedResidue !== null) && !contextLost && !error && (
-        <div className="absolute bottom-2.5 right-2.5 z-20 inline-flex items-center gap-2 rounded-[9px] border border-[var(--border)] bg-[var(--bg-surface)]/92 px-2.5 py-1 text-[11.5px] font-mono-num text-[var(--text-primary)] shadow-sm backdrop-blur-sm">
-          <span>
-            {focusTarget?.label ? (
+      {/* Sleek 1-line hover pill OR focused/highlighted residue indicator (replaces Mol*'s huge beige box) */}
+      {hasData && (hoverText || focusTarget?.label || highlightedResidue !== null) && !contextLost && !error && (
+        <div className="pointer-events-none absolute right-2.5 bottom-2.5 z-20 inline-flex max-w-[75%] items-center gap-2 rounded-[9px] border border-[var(--border)] bg-[var(--bg-track)]/92 px-2.5 py-1 text-[11.5px] font-mono-num text-[var(--text-primary)] shadow-md backdrop-blur-md">
+          <span className="truncate">
+            {hoverText ? (
+              hoverText
+            ) : focusTarget?.label ? (
               <>
                 Focus{" "}
                 <span className="font-semibold text-[var(--accent)]">{focusTarget.label}</span>

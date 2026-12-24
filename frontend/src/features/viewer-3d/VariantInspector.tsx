@@ -28,6 +28,7 @@ import type { DnaOptimizeResult, StructureKind, VariantRow } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
 import { Badge, Button, Switch, cn } from "@/ui/design-system";
 import { MolstarViewport, type SuperposedStructure } from "./MolstarViewport";
+import { kabschAlignStructureText } from "./kabschAlign";
 import { SequenceRibbon } from "./SequenceRibbon";
 import { PlddtChart } from "./PlddtChart";
 import { PaeHeatmap } from "./PaeHeatmap";
@@ -253,7 +254,7 @@ export function VariantInspector({
   const [tab, setTab] = React.useState<InspectorTab>("structure");
   const [colorMode, setColorMode] = React.useState<"plddt" | "chain" | "spectrum" | "illustrative">("plddt");
   const [reprMode, setReprMode] = React.useState<"cartoon" | "sticks">("cartoon");
-  const [showBonds, setShowBonds] = React.useState(true);
+  const [showBonds, setShowBonds] = React.useState(false);
   const [showSurface, setShowSurface] = React.useState(false);
   const [spinScene, setSpinScene] = React.useState(false);
   const [superposePair, setSuperposePair] = React.useState<SuperposePairId | null>(null);
@@ -346,31 +347,52 @@ export function VariantInspector({
     staleTime: 120_000,
   });
 
-  const superposedStructures = React.useMemo<SuperposedStructure[] | undefined>(() => {
-    if (!activePair) return undefined;
+  // Guarantee exact Kabsch Cα superposition (uses server alignment when available, or instant client-side fallback!)
+  const superposedResult = React.useMemo<{
+    structures: SuperposedStructure[] | undefined;
+    caRmsd: number | null;
+  }>(() => {
+    if (!activePair) return { structures: undefined, caRmsd: null };
     const out: SuperposedStructure[] = [];
-    if (pairRefQuery.data?.pdb_text) {
+    const refData = pairRefQuery.data;
+    const mobData = pairMobQuery.data;
+    let caRmsd: number | null = mobData?.ca_rmsd_a ?? null;
+
+    if (refData?.pdb_text) {
       out.push({
         id: `${variantName}:${activePair.refKind}`,
         label: activePair.refLabel,
-        pdbText: pairRefQuery.data.pdb_text,
-        format: pairRefQuery.data.format,
+        pdbText: refData.pdb_text,
+        format: refData.format,
         color: activePair.refColor,
         visible: pairVisible.ref,
       });
     }
-    if (pairMobQuery.data?.pdb_text) {
+    if (mobData?.pdb_text) {
+      let mobText = mobData.pdb_text;
+      if (refData?.pdb_text && !mobData.aligned_to) {
+        const res = kabschAlignStructureText(
+          mobData.pdb_text,
+          mobData.format,
+          refData.pdb_text,
+          refData.format,
+        );
+        mobText = res.alignedText;
+        caRmsd = res.caRmsd;
+      }
       out.push({
         id: `${variantName}:${activePair.mobKind}:aligned`,
         label: activePair.mobLabel,
-        pdbText: pairMobQuery.data.pdb_text,
-        format: pairMobQuery.data.format,
+        pdbText: mobText,
+        format: mobData.format,
         color: activePair.mobColor,
         visible: pairVisible.mob,
       });
     }
-    return out.length > 0 ? out : undefined;
+    return { structures: out.length > 0 ? out : undefined, caRmsd };
   }, [activePair, pairRefQuery.data, pairMobQuery.data, pairVisible, variantName]);
+
+  const superposedStructures = superposedResult.structures;
 
   const dnaMutation = useMutation({
     mutationFn: () =>
@@ -559,7 +581,7 @@ export function VariantInspector({
   ];
 
   const isPairLoading = Boolean(activePair && (pairRefQuery.isFetching || pairMobQuery.isFetching));
-  const alignedCaRmsd = activePair ? pairMobQuery.data?.ca_rmsd_a ?? null : null;
+  const alignedCaRmsd = activePair ? superposedResult.caRmsd : null;
 
   return (
     <div className={cn("flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)]", className)}>

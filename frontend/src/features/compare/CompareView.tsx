@@ -38,6 +38,7 @@ import {
   parseNum,
 } from "../analytics/metrics";
 import { CompareRadarChart } from "./CompareRadarChart";
+import { kabschAlignStructureText } from "../viewer-3d/kabschAlign";
 
 export interface SuperpositionStructure {
   id: string;
@@ -926,32 +927,49 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
     })),
   });
 
-  const rmsdByVariant = React.useMemo(() => {
-    const map: Record<string, number | null> = {};
-    candidates.forEach((c, idx) => {
-      map[c.variant_name] = idx === 0 ? 0 : (structureQueries[idx]?.data?.ca_rmsd_a ?? null);
-    });
-    return map;
-  }, [candidates, structureQueries]);
-
-  const structures = React.useMemo<SuperpositionStructure[]>(() => {
+  // Guarantee exact Kabsch Cα alignment onto #1 (server-aligned when present, or automatic client-side fallback!)
+  const alignedEntries = React.useMemo(() => {
+    const refData = structureQueries[0]?.data;
+    const rmsdMap: Record<string, number | null> = {};
     const list: SuperpositionStructure[] = [];
+
     candidates.forEach((c, idx) => {
       const q = structureQueries[idx];
-      if (!q?.data?.pdb_text) return;
+      if (!q?.data?.pdb_text) {
+        rmsdMap[c.variant_name] = idx === 0 ? 0 : null;
+        return;
+      }
+      let pdbText = q.data.pdb_text;
+      let rmsd: number | null = idx === 0 ? 0 : (q.data.ca_rmsd_a ?? null);
+
+      if (idx > 0 && refData?.pdb_text && !q.data.aligned_to) {
+        const res = kabschAlignStructureText(
+          q.data.pdb_text,
+          q.data.format,
+          refData.pdb_text,
+          refData.format,
+        );
+        pdbText = res.alignedText;
+        rmsd = res.caRmsd;
+      }
+      rmsdMap[c.variant_name] = rmsd;
+
       const compact = compactVariantLabel(c.variant_name, currentRunId);
-      const rmsd = idx > 0 ? q.data.ca_rmsd_a : null;
       list.push({
         id: `${c.variant_name}:${stateKind}:${idx === 0 ? "ref" : refCandidateName ?? ""}`,
-        label: rmsd != null ? `#${idx + 1} ${compact} (${rmsd.toFixed(1)}Å)` : `#${idx + 1} ${compact}`,
-        pdbText: q.data.pdb_text,
+        label: idx > 0 && rmsd != null ? `#${idx + 1} ${compact} (${rmsd.toFixed(1)}Å)` : `#${idx + 1} ${compact}`,
+        pdbText,
         format: q.data.format,
         color: COMPARE_TINTS[idx % COMPARE_TINTS.length].hexNum,
         visible: !hiddenMap[c.variant_name],
       });
     });
-    return list;
+
+    return { rmsdMap, list };
   }, [candidates, structureQueries, hiddenMap, currentRunId, stateKind, refCandidateName]);
+
+  const rmsdByVariant = alignedEntries.rmsdMap;
+  const structures = alignedEntries.list;
 
   const loadingStructures = structureQueries.some((q) => q.isFetching);
   const missingStateCount = structureQueries.filter((q) => q.isError).length;

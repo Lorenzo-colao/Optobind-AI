@@ -228,6 +228,12 @@
   }
 }
 
+/* Replace Mol*'s huge beige hover tooltip with our compact native glass pill */
+.msp-plugin .msp-highlight-info,
+.msp-plugin .msp-highlight-toast-wrapper .msp-highlight-info {
+  display: none !important;
+}
+
 /* Native dark-mode styling for Mol* built-in right viewport toolbar & popovers */
 [data-theme="dark"] .msp-plugin .msp-viewport-controls-buttons {
   background: transparent !important;
