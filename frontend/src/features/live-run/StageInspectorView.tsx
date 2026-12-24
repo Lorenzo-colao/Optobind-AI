@@ -1,5 +1,5 @@
 import { motion } from "framer-motion";
-import { ArrowRight, CheckCircle2, Clock, Loader2, Sparkles, Terminal, XCircle } from "lucide-react";
+import { AlertTriangle, ArrowRight, CheckCircle2, Clock, Loader2, Sparkles, Terminal, XCircle } from "lucide-react";
 import type { StageId } from "@/schemas/pipelineConfig";
 import { plddtColor } from "@/features/viewer-3d/molstarLoader";
 import { cn } from "@/ui/design-system";
@@ -384,6 +384,16 @@ export function StageInspectorView({
                     <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
                     <span>Calcul {stage.shortLabel} en cours…</span>
                   </>
+                ) : stage.skipReason ? (
+                  <>
+                    <AlertTriangle className="h-4 w-4 text-[var(--status-warn)]" />
+                    <span className="text-[var(--status-warn)]">Étape ignorée par garde-fou</span>
+                  </>
+                ) : stage.state === "done" ? (
+                  <>
+                    <CheckCircle2 className="h-4 w-4 text-[var(--status-pass)]" />
+                    <span className="text-[var(--text-primary)]">Étape terminée (aucun nouveau candidat)</span>
+                  </>
                 ) : (
                   <>
                     <Clock className="h-4 w-4 text-[var(--text-muted)]" />
@@ -403,6 +413,12 @@ export function StageInspectorView({
                 </button>
               )}
             </div>
+
+            {stage.skipReason && (
+              <div className="rounded-[10px] border border-[var(--status-warn)]/30 bg-[var(--status-warn-soft)] px-4 py-3 text-[12px] leading-relaxed text-[var(--status-warn)]">
+                {stage.skipReason}
+              </div>
+            )}
 
             <div className="divide-y divide-[var(--border)]/60 rounded-[12px] border border-[var(--border)]/70 bg-[var(--bg-subtle)]/35">
               <div className="flex items-start justify-between gap-4 px-4 py-3 text-[12px]">

@@ -72,6 +72,7 @@ export interface LiveStageSummary {
   artifacts: StageArtifactItem[];
   stageCandidates: LiveCandidateRecord[];
   highlights: string[];
+  skipReason: string | null;
   logIndices: number[];
   warnCount: number;
   errorCount: number;
@@ -251,6 +252,7 @@ export function parseLiveRunTelemetry(
   const stageArtifacts: Record<StageId, StageArtifactItem[]> = {} as Record<StageId, StageArtifactItem[]>;
   const stageWarns: Record<StageId, number> = {} as Record<StageId, number>;
   const stageErrors: Record<StageId, number> = {} as Record<StageId, number>;
+  const stageSkipReason: Record<StageId, string | null> = {} as Record<StageId, string | null>;
   const stageSubProgress: Record<StageId, number> = {} as Record<StageId, number>;
   const stagesSeen = new Set<StageId>();
 
@@ -260,6 +262,7 @@ export function parseLiveRunTelemetry(
     stageArtifacts[id] = [];
     stageWarns[id] = 0;
     stageErrors[id] = 0;
+    stageSkipReason[id] = null;
     stageSubProgress[id] = 0;
   }
 
@@ -301,10 +304,9 @@ export function parseLiveRunTelemetry(
       const mLig = /\[INPUT\]\s*Fluorophore\s*\(ligand\)\s*:\s*([^\s✓]+)/i.exec(line);
       if (mLig) parsedLigandName = mLig[1].split(/[\\/]/).pop() ?? null;
     }
+    // Also prevent Maturation from regressing back to Boltz-2 / Allostery on internal sub-calls
     const detected = detectStageFromLine(line);
     if (detected) {
-      // Never regress backwards to an earlier module when Auto-Refine, Switch, or Maturation
-      // invokes LigandMPNN, Smart Pre-Filter, or Chai-1 internally!
       const isInternalSubCall =
         (currentParsedStage === "chai_express" &&
           detected === "chai_hq" &&
@@ -317,7 +319,8 @@ export function parseLiveRunTelemetry(
           (detected === "ligandmpnn" ||
             detected === "prefilter" ||
             detected === "chai_express" ||
-            detected === "chai_hq") &&
+            detected === "chai_hq" ||
+            (currentParsedStage === "maturation" && (detected === "boltz2" || detected === "allostery"))) &&
           !line.toLowerCase().includes("module 2") &&
           !line.toLowerCase().includes("module 3 :"));
       if (!isInternalSubCall) {
@@ -326,6 +329,14 @@ export function parseLiveRunTelemetry(
       }
     }
     stageLogIndices[currentParsedStage].push(i);
+
+    if (/ignor[ée]e|aucun parent ne passe|aucune séquence.*générée/i.test(line)) {
+      stageSkipReason[currentParsedStage] = line
+        .replace(/^\d{2}:\d{2}:\d{2}\s+(?:INFO|WARNING|WARN|ERROR)\s*/i, "")
+        .replace(/^\[(INFO|WARN|WARNING|ERROR|DEBUG)\]\s*/i, "")
+        .replace(/^[⚠️⚠\s]+/, "")
+        .trim();
+    }
 
     // Track fine-grained intra-stage completion fraction (0..1) from real worker counters
     // e.g. "[Chai-1 8/21 | ...]", "[Allostery 5/12 | ...]", "[BoltzGen W2/4] ✓", "[Boltz-2 2/6]", etc.
@@ -993,6 +1004,7 @@ export function parseLiveRunTelemetry(
       artifacts,
       stageCandidates: stageCands,
       highlights: stageHighlights[st.id].slice(-4),
+      skipReason: stageSkipReason[st.id],
       logIndices: stageLogIndices[st.id],
       warnCount: stageWarns[st.id],
       errorCount: stageErrors[st.id],
