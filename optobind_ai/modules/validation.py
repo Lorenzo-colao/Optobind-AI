@@ -2997,6 +2997,7 @@ def apply_post_validation_biosensor_gate(
     min_b2_bind_prob = float(val_cfg.get("min_boltz2_bind_prob", 0.45))
     max_tgt_rep_dist = float(val_cfg.get("max_target_reporter_dist_a", 10.5))
     min_holo_photo = float(val_cfg.get("min_holo_photophysics", 35.0))
+    min_ligand_burial = float(val_cfg.get("min_ligand_burial_pct", 85.0))
     min_switch_pass = float(val_cfg.get("min_allosteric_switch_for_pass", 20.0))
     min_delta_photo = float(val_cfg.get("min_delta_photophysics_for_pass", -5.0))
     require_b2 = bool(val_cfg.get("require_boltz2_for_pass", True))
@@ -3055,6 +3056,15 @@ def apply_post_validation_biosensor_gate(
             eff_photo, photo_src = compute_effective_photophysics_score(res)
             if eff_photo is not None and eff_photo < min_holo_photo:
                 reasons.append(f"Photo={eff_photo:.1f} [{photo_src}] (<{min_holo_photo:.0f}, fluorophore tordu/éteint)")
+            if (
+                min_ligand_burial > 0.0
+                and res.ligand_burial_pct is not None
+                and float(res.ligand_burial_pct) > 0.0
+                and float(res.ligand_burial_pct) < min_ligand_burial
+            ):
+                reasons.append(
+                    f"Burial={res.ligand_burial_pct:.1f}% (<{min_ligand_burial:.0f}%, poche trop exposée au solvant)"
+                )
             if require_allo and allostery_ran and res.allosteric_switch_score is None:
                 reasons.append("Allostérie ON/OFF=N/A (non testé)")
             if res.allosteric_switch_score is not None and res.allosteric_switch_score < min_switch_pass:

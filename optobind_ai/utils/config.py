@@ -32,6 +32,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "boltzgen_lock_fluorophore": True,
         "boltzgen_allosteric_distance": 6.8,
         "boltzgen_oversample_factor": 2.0,
+        "boltzgen_max_r_over_rg": 0.85,
+        "boltzgen_min_solid_angle_pct": 88.0,
         "boltzgen_workers"    : 0,           # 0 = auto-scaling VRAM (T4:1, L4:2, A100-40:4, A100-80/H100:4–6)
         "boltzgen_diffusion_batch_size": 0,  # 0 = auto-scaling VRAM & longueur AA (2–4, repli anti-OOM à 1)
         "model_weights"       : "weights/RFDiffusionAA_paper_weights.pt",
@@ -101,6 +103,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_liabilities"               : 1,     # Nombre max de pièges chimiques tolérés (NG, DG, DP...)
         "max_target_reporter_dist_a"    : 10.5,  # Distance max cible↔fluorophore (Å) pour un couplage allostérique réel
         "min_holo_photophysics"         : 35.0,  # Photophysique Holo min (0–100, bloque les fluorophores tordus/éteints)
+        "min_ligand_burial_pct"         : 85.0,  # Enfouissement SASA Holo min (%, élimine les gouttières de surface)
         "min_allosteric_switch_for_pass": 20.0,  # Score Switch ON/OFF min (0–100) pour conserver PASS en mode biosenseur
         "require_boltz2_for_pass"       : True,  # Exige une validation Boltz-2 effective dès que Boltz-2 tourne dans le run
         "require_allostery_for_pass"    : True,  # Exige une validation ON/OFF effective en mode biosenseur dès que 3bis tourne

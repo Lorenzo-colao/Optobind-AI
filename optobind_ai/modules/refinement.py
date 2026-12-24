@@ -256,10 +256,10 @@ def build_refinement_fixed_positions(
     motif_set = {p for p in motif_positions if 1 <= p <= n_res}
     defects = _parse_defect_residue_indices(result, n_res) - motif_set
 
-    # Fermeture ciblée de la poche fluorophore si photophysique < 65 ou enfouissement < 75%
+    # Fermeture ciblée de la poche fluorophore si photophysique < 65 ou enfouissement < 85%
     pocket_shell: set[int] = set()
     weak_photo = result.photophysics_score is not None and float(result.photophysics_score) < 65.0
-    weak_burial = 0.0 < float(result.ligand_burial_pct or 0.0) < 75.0
+    weak_burial = 0.0 < float(result.ligand_burial_pct or 0.0) < 85.0
     if unlock_weak_pocket and (weak_photo or weak_burial) and result.pdb_path and result.pdb_path.is_file():
         pocket_shell = (_find_fluorophore_shell_residues(result.pdb_path, max_dist=6.0) & set(range(1, n_res + 1))) - motif_set
 

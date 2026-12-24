@@ -14,8 +14,8 @@ inputs:
 
 design:
   n_variants  : 12
-  min_length  : 120
-  max_length  : 150
+  min_length  : 155
+  max_length  : 190
   pH          : 7.4
 
 rfdiffusion:
@@ -26,6 +26,8 @@ rfdiffusion:
   boltzgen_lock_fluorophore    : true
   boltzgen_allosteric_distance : 6.8
   boltzgen_oversample_factor   : 5.0
+  boltzgen_max_r_over_rg       : 0.85
+  boltzgen_min_solid_angle_pct : 88.0
   boltzgen_workers             : 0
   boltzgen_diffusion_batch_size: 0
   model_weights                : "weights/RFDiffusionAA_paper_weights.pt"

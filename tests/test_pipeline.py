@@ -3369,9 +3369,41 @@ class TestPdbBuilderAndOptimizations:
         assert {102, 302, 322, 301} == picked_ids
         assert 6 not in picked_ids and 303 not in picked_ids
 
-        # 4. score_scaffold_pocket_burial : angle solide sphérique + pénalité gouttière r/Rg > 0.85
+        # 4. score_scaffold_pocket_burial + select_boltzgen_scaffolds_with_bounds (angle >= 88%, r/Rg <= 0.85)
+        from optobind_ai.modules.generators import select_boltzgen_scaffolds_with_bounds
+        from optobind_ai.modules.validation import apply_post_validation_biosensor_gate
+        import logging
+
         b_res = score_scaffold_pocket_burial(pdb_anchor)
         assert "solid_angle_pct" in b_res and isinstance(b_res["solid_angle_pct"], float)
+
+        staged_mock = [
+            {"id": "deep", "burial": {"pocket_burial_score": 88.0, "solid_angle_pct": 92.0, "r_over_rg": 0.68, "contacts": 15, "metal_coord": 6}},
+            {"id": "groove", "burial": {"pocket_burial_score": 78.0, "solid_angle_pct": 82.0, "r_over_rg": 0.88, "contacts": 13, "metal_coord": 6}},
+            {"id": "surface", "burial": {"pocket_burial_score": 45.0, "solid_angle_pct": 60.0, "r_over_rg": 1.05, "contacts": 8, "metal_coord": 6}},
+        ]
+        kept_b, dropped_b, n_hard = select_boltzgen_scaffolds_with_bounds(
+            staged_mock, n_variants=2, has_metal_target=True, min_metal_coord=4, max_r_over_rg=0.85, min_solid_angle_pct=88.0
+        )
+        assert n_hard == 1
+        assert [x["id"] for x in kept_b] == ["deep"]
+        assert {x["id"] for x in dropped_b} == {"groove", "surface"}
+
+        # 5. Gate validation 3D : Burial < 85% rétrogradé PASS -> FAIL, Burial >= 85% conservé PASS
+        v_buried = _mk_c(501, 10, comp=92.0, b2=78.0, prob=0.55, lig_d=1.1, dist=8.5, sw=45.0, dph=+25.0)
+        v_buried.passed = True
+        v_buried.photophysics_score = 62.0
+        v_buried.ligand_burial_pct = 89.2
+        v_exposed = _mk_c(502, 11, comp=92.0, b2=78.0, prob=0.55, lig_d=1.1, dist=8.5, sw=45.0, dph=+25.0)
+        v_exposed.passed = True
+        v_exposed.photophysics_score = 62.0
+        v_exposed.ligand_burial_pct = 77.1
+        dem = apply_post_validation_biosensor_gate(
+            [v_buried, v_exposed], tgt_zn, {"validation": {"min_ligand_burial_pct": 85.0}}, logging.getLogger("test_burial")
+        )
+        assert dem == 1
+        assert v_buried.passed is True
+        assert v_exposed.passed is False and "Burial=77.1%" in v_exposed.metadata["biosensor_gate_reasons"]
 
 
 
