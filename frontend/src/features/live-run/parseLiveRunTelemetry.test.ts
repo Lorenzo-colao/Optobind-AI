@@ -70,4 +70,51 @@ describe("parseLiveRunTelemetry", () => {
     expect(mdStage?.state).toBe("pending");
     expect(mdStage?.stageCandidates).toHaveLength(0);
   });
+
+  it("parses real Colab production logs with camp_XXXXXX_ prefixes, Pre-Filter safety-net mention, Chai-1 HQ & Auto-Refine", () => {
+    const job: JobStatus = {
+      run_id: "camp_174139",
+      mode: "colab",
+      status: "running",
+      stage: "allostery",
+      progress_pct: 85,
+      elapsed_sec: 1690,
+      logs: [
+        "17:45:33 INFO [INPUT] Cible (target) : /content/DFHBI_Ca.pdb ✓",
+        "17:51:58 INFO 🎯 [BOLTZGEN POCKET FILTER] Classement 3D de 60 squelettes → Top-12 cavités retenues (48 écartés) :",
+        "17:51:58 INFO ✓ [BOLTZGEN] camp_174139_scaffold_000.pdb prêt (141 AA, 19 atomes HETATM conservés | Burial=99/100, 18 contacts)",
+        "17:52:16 INFO └─ Séquençage terminé en 17.7s — 108 séquences optimisées.",
+        "17:52:17 INFO 🛟 [PRE-FILTER] Filet de sécurité : 1 squelette repêché (corrigeable par Auto-Refine)",
+        "17:52:17 INFO 🎯 Smart Pre-Filter Universel (CPU) : 108 séquences → 21 qualifiées pour Chai-1 (87 éliminées)",
+        "17:52:17 INFO ↳ Rejets : 30 Liabilities | 0 Cys incompatibles | 12 Native | 45 Quota Top-2",
+        "17:52:17 INFO 🚀 [CHAI-1 FUNNEL] Passe 1 Express (21 séq | 2 sample, 60 pas) → Passe 2 Haute Précision (Top-8 | 5 samples, 200 pas)",
+        "17:53:34 INFO ✓ [Chai-1 1/21 | W1/2 1/11] camp_174139_scaffold_008_seq_01 replié (69.2s) → ✗ FAIL | pLDDT=79.1 | ipTM=0.209 | [mRMSD=8.54 Å | Met-Lig=18.2 Å]",
+        "17:59:59 INFO 🎯 [CHAI-1 FUNNEL] 4/21 survivant(s) promu(s) en Haute Précision (5 samples, 200 pas) : camp_174139_scaffold_002_seq_03, camp_174139_scaffold_005_seq_01",
+        "17:59:59 INFO ⚡ [CHAI-1 HQ BATCH] Parallélisme GPU actif : 2 workers VRAM persistants pour 4 séquences",
+        "18:01:57 INFO ✓ [Chai-1 2/4 | W2/2 1/2] camp_174139_scaffold_005_seq_01 replié (112.8s) → ✗ FAIL | pLDDT=80.3 | ipTM=0.225 | [mRMSD=3.88 Å | Met-Lig=8.5 Å]",
+        "18:03:34 INFO ┌─ MODULE 3-Refine : Affinement Itératif (Auto-Refine) ───────",
+        "18:03:41 INFO 🎯 Smart Pre-Filter Universel (CPU) : 27 séquences → 6 qualifiées pour Chai-1 (21 éliminées)",
+        "18:05:40 INFO ✓ [Chai-1 2/6 | W1/2 1/3] camp_174139_scaffold_102_seq_04 replié (112.9s) → ✗ FAIL | pLDDT=86.3 | ipTM=0.380 | [mRMSD=9.93 Å | Met-Lig=20.8 Å]",
+      ],
+      next_offset: 15,
+    };
+
+    const tel = parseLiveRunTelemetry(job);
+    expect(tel.parsedTargetName).toBe("DFHBI_Ca.pdb");
+    const pf = tel.stages.find((s) => s.id === "prefilter");
+    expect(pf?.inputCount).toBe(108);
+    expect(pf?.passedCount).toBe(21);
+    expect(pf?.breakdown.some((b) => b.label === "Liabilités" && b.count === 30)).toBe(true);
+
+    const exp = tel.stages.find((s) => s.id === "chai_express");
+    expect(exp?.passedCount).toBe(4);
+
+    const hq = tel.stages.find((s) => s.id === "chai_hq");
+    expect(hq?.stageCandidates.map((c) => c.variantName)).toEqual(["scaffold_005_seq_01"]);
+    expect(hq?.stageCandidates[0].plddt).toBe(80.3);
+
+    const ref = tel.stages.find((s) => s.id === "auto_refine");
+    expect(ref?.stageCandidates.map((c) => c.variantName)).toEqual(["scaffold_102_seq_04"]);
+    expect(ref?.stageCandidates[0].plddt).toBe(86.3);
+  });
 });

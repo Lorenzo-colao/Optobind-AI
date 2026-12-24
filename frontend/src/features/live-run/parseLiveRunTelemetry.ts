@@ -172,12 +172,22 @@ function detectStageFromLine(line: string): StageId | null {
   if (l.includes("3ter") || l.includes("[boltz-2") || l.includes("[boltz2") || l.includes("consensus boltz-2")) return "boltz2";
   if (l.includes("3bis-switch") || l.includes("switch multi-états") || l.includes("multi-state switch")) return "switch_design";
   if (l.includes("allostérie") || l.includes("allostery") || l.includes("holo (on) vs apo")) return "allostery";
-  if (l.includes("module 3bis") || l.includes("[refine") || l.includes("auto-refine") || l.includes("affinage") || l.includes("solublempnn")) return "auto_refine";
-  if (l.includes("chai-1 express") || l.includes("chai-1 funnel") || l.includes("express funnel") || l.includes("[express") || l.includes("passe 1 express")) return "chai_express";
-  if (l.includes("passe 2 haute précision") || l.includes("chai-1 hq") || l.includes("haute précision") || l.includes("module 3") || l.includes("[chai-1") || l.includes("[chai1")) return "chai_hq";
+  // Check Pre-Filter BEFORE Auto-Refine (Pre-Filter safety-net log mentions "corrigeable par Auto-Refine")
   if (l.includes("module 2bis") || l.includes("[pre-filter") || l.includes("smart pre-filter")) return "prefilter";
-  if (l.includes("module 2") || l.includes("[ligandmpnn") || l.includes("[proteinmpnn") || l.includes("[mpnn")) return "ligandmpnn";
-  if (l.includes("module 1") || l.includes("[boltzgen") || l.includes("[rfdiffusion")) return "boltzgen";
+  if (
+    l.includes("module 3-refine") ||
+    l.includes("auto-refine") ||
+    l.includes("[refine") ||
+    l.includes("affinement itératif") ||
+    l.includes("solublempnn")
+  ) {
+    return "auto_refine";
+  }
+  if (l.includes("[chai-1 hq") || l.includes("passe 2 haute précision") && !l.includes("passe 1 express")) return "chai_hq";
+  if (l.includes("chai-1 express") || l.includes("chai-1 funnel") || l.includes("express funnel") || l.includes("[express") || l.includes("passe 1 express")) return "chai_express";
+  if (l.includes("module 3 :") || l.includes("module 3 ") || l.includes("[chai-1") || l.includes("[chai1")) return "chai_hq";
+  if (l.includes("module 2 :") || l.includes("module 2 ") || l.includes("[ligandmpnn") || l.includes("[proteinmpnn") || l.includes("[mpnn")) return "ligandmpnn";
+  if (l.includes("module 1 :") || l.includes("module 1 ") || l.includes("[boltzgen") || l.includes("[rfdiffusion")) return "boltzgen";
   return null;
 }
 
@@ -189,11 +199,9 @@ function extractFloat(line: string, pattern: RegExp): number | null {
 }
 
 function extractVariantName(line: string): string | null {
-  // Prefer canonical suffix scaffold_XXX_seq_YY (even when prefixed by camp_174139_...)
-  const mScaf = /\b((?:scaffold|design|cand|var)_[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*)\b/i.exec(line);
-  if (mScaf) return mScaf[1];
-  const mPrefixed = /\b[A-Za-z0-9]+_((?:scaffold|design|cand|var)_[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*)\b/i.exec(line);
-  return mPrefixed ? mPrefixed[1] : null;
+  // Match canonical scaffold_XXX_seq_YY (or scaffold_XXX) even when prefixed by camp_174139_ or mega_a100_...
+  const m = /(?:^|[\s_/|[(])((?:scaffold|design|cand|var)_[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*)(?=[\s.,;:|\])]|$)/i.exec(line);
+  return m ? m[1] : null;
 }
 
 function normalizeBreakdown(
@@ -424,32 +432,62 @@ export function parseLiveRunTelemetry(
       if (mExp) funnel.expressScreened = Number(mExp[1]);
       const mFun = /Passe 1 Express\s*\((\d+)\s*séq/i.exec(line);
       if (mFun) funnel.expressScreened = Number(mFun[1]);
-      const mProm = /Top[- ]?(\d+)\s*(?:promus?|passent|\|)/i.exec(line);
-      if (mProm) funnel.expressPromoted = Number(mProm[1]);
-      if (mExp || mFun || mProm) stageHighlights.chai_express.push(cleanLine);
+      const mSurv = /(\d+)\s*\/\s*(\d+)\s+survivant\(s\)\s+promu\(s\)/i.exec(line);
+      if (mSurv) {
+        funnel.expressPromoted = Number(mSurv[1]);
+        funnel.expressScreened = Number(mSurv[2]);
+        // Mark the explicitly promoted Express variants in stageArtifacts.chai_express
+        const promotedNames = new Set<string>();
+        const colonIdx = line.indexOf(":");
+        if (colonIdx >= 0) {
+          for (const tok of line.slice(colonIdx + 1).split(",")) {
+            const vn = extractVariantName(tok.trim());
+            if (vn) promotedNames.add(vn);
+          }
+        }
+        if (promotedNames.size > 0) {
+          for (const art of stageArtifacts.chai_express) {
+            if (promotedNames.has(art.name)) {
+              art.badge = "Promu → Chai-1 HQ";
+              art.tone = "pass";
+            } else {
+              art.badge = "Écarté Express";
+              art.tone = "muted";
+            }
+          }
+        }
+      } else {
+        const mProm = /Top[- ]?(\d+)\s*(?:promus?|passent|\|)/i.exec(line);
+        if (mProm && funnel.expressPromoted === null) funnel.expressPromoted = Number(mProm[1]);
+      }
+      if (mExp || mFun || mSurv) stageHighlights.chai_express.push(cleanLine);
 
-      const mExpItem = /\b(?:[A-Za-z0-9]+_)?((?:scaffold|design|cand|var)_[A-Za-z0-9_]+)\b.*?(?:pLDDT\s*[=:]\s*(\d+(?:\.\d+)?)).*?(promu|écarté|retenu|PASS|FAIL)/i.exec(line);
       const mExpFold = /\[Chai-1\s+\d+\/\d+[^\]]*\]\s+(\S+)\s+replié.*?pLDDT\s*=\s*(\d+(?:\.\d+)?)/i.exec(line);
+      const mExpItem = /\b(?:[A-Za-z0-9_]+_)?((?:scaffold|design|cand|var)_[A-Za-z0-9_]+)\b.*?(?:pLDDT\s*[=:]\s*(\d+(?:\.\d+)?)).*?(promu|écarté|retenu|PASS|FAIL)/i.exec(line);
       if (mExpFold) {
         const cleanName = extractVariantName(mExpFold[1]) ?? mExpFold[1];
         const plddtVal = Number(mExpFold[2]);
         const okExpress = plddtVal >= 75;
-        stageArtifacts.chai_express.push({
-          name: cleanName,
-          plddt: plddtVal,
-          detail: `pLDDT ${plddtVal.toFixed(1)}`,
-          badge: okExpress ? "Éligible → Chai-1 HQ" : "Sous seuil (<75)",
-          tone: okExpress ? "pass" : "muted",
-        });
+        if (!stageArtifacts.chai_express.some((a) => a.name === cleanName)) {
+          stageArtifacts.chai_express.push({
+            name: cleanName,
+            plddt: plddtVal,
+            detail: `pLDDT ${plddtVal.toFixed(1)}`,
+            badge: okExpress ? "Éligible → Chai-1 HQ" : "Sous seuil (<75)",
+            tone: okExpress ? "pass" : "muted",
+          });
+        }
       } else if (mExpItem) {
         const promoted = /promu|retenu|PASS/i.test(mExpItem[3]);
-        stageArtifacts.chai_express.push({
-          name: mExpItem[1],
-          plddt: Number(mExpItem[2]),
-          detail: `pLDDT ${mExpItem[2]}`,
-          badge: promoted ? "Promu → Chai-1 HQ" : "Écarté Express",
-          tone: promoted ? "pass" : "muted",
-        });
+        if (!stageArtifacts.chai_express.some((a) => a.name === mExpItem[1])) {
+          stageArtifacts.chai_express.push({
+            name: mExpItem[1],
+            plddt: Number(mExpItem[2]),
+            detail: `pLDDT ${mExpItem[2]}`,
+            badge: promoted ? "Promu → Chai-1 HQ" : "Écarté Express",
+            tone: promoted ? "pass" : "muted",
+          });
+        }
       }
     } else if (currentParsedStage === "auto_refine" && (line.includes("[Refine]") || line.includes("AUTO-REFINE"))) {
       stageHighlights.auto_refine.push(cleanLine);
@@ -571,7 +609,15 @@ export function parseLiveRunTelemetry(
           rec.status = "FAIL";
           rec.stageVerdicts[attrStage] = "FAIL";
           const reasonMatch = /FAIL\s*\[([^\]]+)\]/i.exec(line);
-          if (reasonMatch) rec.failReason = reasonMatch[1].trim();
+          if (reasonMatch) {
+            rec.failReason = reasonMatch[1].trim();
+          } else {
+            const autoReasons: string[] = [];
+            if (rec.plddt !== null && rec.plddt < 85) autoReasons.push(`pLDDT ${rec.plddt.toFixed(1)}<85`);
+            if (rec.mrmsd !== null && rec.mrmsd > 1.5) autoReasons.push(`mRMSD ${rec.mrmsd.toFixed(1)}Å`);
+            if (rec.metLigDist !== null && rec.metLigDist > 10.5) autoReasons.push(`Met-Lig ${rec.metLigDist.toFixed(1)}Å`);
+            if (autoReasons.length > 0) rec.failReason = autoReasons.slice(0, 2).join(", ");
+          }
         } else if (/\bPASS\b/.test(line) || (attrStage === "allostery" && line.includes("✓"))) {
           rec.status = "PASS";
           rec.stageVerdicts[attrStage] = "PASS";
