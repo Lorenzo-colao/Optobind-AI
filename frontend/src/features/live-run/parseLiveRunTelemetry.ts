@@ -569,9 +569,13 @@ export function parseLiveRunTelemetry(
       const deltaG = extractFloat(line, /ΔG\s*[=:]\s*([+-]?\d+(?:\.\d+)?)/i);
       const ligShift = extractFloat(line, /LigΔ\s*[=:]\s*(\d+(?:\.\d+)?)/i);
       const consensus = extractFloat(line, /Consensus\s*[=:]\s*(\d+(?:\.\d+)?)/i);
-      const mdHoloLig = extractFloat(line, /MD\s*Holo\s*Lig\s*[=:]\s*(\d+(?:\.\d+)?)/i);
-      const mdApoLig = extractFloat(line, /MD\s*Apo\s*Lig\s*[=:]\s*(\d+(?:\.\d+)?)/i);
-      const mdScore = extractFloat(line, /MD\s*Score\s*[=:]\s*(\d+(?:\.\d+)?)/i);
+      const mdHoloLig =
+        extractFloat(line, /MD\s*Holo\s*Lig\s*[=:]\s*(\d+(?:\.\d+)?)/i) ??
+        extractFloat(line, /Holo\([^)]*\bLig\s*[=:]\s*(\d+(?:\.\d+)?)/i);
+      const mdApoLig =
+        extractFloat(line, /MD\s*Apo\s*Lig\s*[=:]\s*(\d+(?:\.\d+)?)/i) ??
+        extractFloat(line, /Apo\([^)]*\bLig\s*[=:]\s*(\d+(?:\.\d+)?)/i);
+      const mdScore = extractFloat(line, /MD[\s_]*Score\s*[=:]\s*(\d+(?:\.\d+)?)/i);
       const isDemoted = /rétrogradé\s+PASS\s*→\s*FAIL/i.test(line);
 
       const hasAnyMetric =
@@ -679,6 +683,10 @@ export function parseLiveRunTelemetry(
           rec.status = "PASS";
           rec.stageVerdicts[attrStage] = "PASS";
           rec.failReason = null;
+        } else if (attrStage === "md_reporting" && (mdScore !== null || mdHoloLig !== null)) {
+          // Real OpenMM MD result line: "✓ [MD 1/4 | CUDA | 145s] ... | MD_Score=72.4/100 | Holo(... Lig=2.12 Å) | Apo(Lig=4.88 Å)"
+          const mdStable = (mdHoloLig === null || mdHoloLig <= 2.5) && (mdScore === null || mdScore >= 50);
+          rec.stageVerdicts[attrStage] = mdStable ? "PASS" : "FAIL";
         } else if (!rec.stageVerdicts[attrStage]) {
           rec.stageVerdicts[attrStage] = "RUNNING";
         }

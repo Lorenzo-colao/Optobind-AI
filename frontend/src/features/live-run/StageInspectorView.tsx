@@ -107,11 +107,16 @@ function candidateStageDestination(
   const verdict = cand.stageVerdicts[stage.id] ?? cand.status;
 
   if (stage.id === "md_reporting") {
-    if (cand.demotedPostMd || verdict === "FAIL") {
-      return { label: cand.demotedPostMd ? "Rétrogradé FAIL" : "Écarté MD", tone: "fail" };
+    if (cand.demotedPostMd) {
+      return { label: "Rétrogradé FAIL", tone: "fail" };
     }
-    if (verdict === "PASS") return { label: "Élite PASS", tone: "pass" };
-    return { label: "Simulation…", tone: "accent" };
+    if (verdict === "PASS") {
+      return { label: cand.status === "PASS" ? "Élite PASS" : "Stable MD", tone: "pass" };
+    }
+    if (verdict === "FAIL") {
+      return { label: "Instable MD", tone: "fail" };
+    }
+    return { label: stage.state === "done" ? "Évalué" : "Simulation…", tone: stage.state === "done" ? "muted" : "accent" };
   }
 
   if (verdict === "FAIL") {

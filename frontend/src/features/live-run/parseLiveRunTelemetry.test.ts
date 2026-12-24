@@ -95,8 +95,10 @@ describe("parseLiveRunTelemetry", () => {
         "18:03:34 INFO ┌─ MODULE 3-Refine : Affinement Itératif (Auto-Refine) ───────",
         "18:03:41 INFO 🎯 Smart Pre-Filter Universel (CPU) : 27 séquences → 6 qualifiées pour Chai-1 (21 éliminées)",
         "18:05:40 INFO ✓ [Chai-1 2/6 | W1/2 1/3] camp_174139_scaffold_102_seq_04 replié (112.9s) → ✗ FAIL | pLDDT=86.3 | ipTM=0.380 | [mRMSD=9.93 Å | Met-Lig=20.8 Å]",
+        "18:27:45 INFO ┌─ MODULE 4 : OpenMM Relaxation & Mini-MD 310 K (Holo/Apo) ───",
+        "18:35:10 INFO ✓ [MD 1/4 | CUDA | 142.3s] camp_174139_scaffold_005_seq_01 | MD_Score=74.5/100 | Holo(Prot=1.82 Å, Lig=1.94 Å, Photo=42.1, Clash=0) | Apo(Lig=4.71 Å, ΔLig=+2.77 Å)",
       ],
-      next_offset: 15,
+      next_offset: 17,
     };
 
     const tel = parseLiveRunTelemetry(job);
@@ -116,5 +118,10 @@ describe("parseLiveRunTelemetry", () => {
     const ref = tel.stages.find((s) => s.id === "auto_refine");
     expect(ref?.stageCandidates.map((c) => c.variantName)).toEqual(["scaffold_102_seq_04"]);
     expect(ref?.stageCandidates[0].plddt).toBe(86.3);
+
+    const md = tel.stages.find((s) => s.id === "md_reporting");
+    expect(md?.stageCandidates[0].mdHoloLig).toBe(1.94);
+    expect(md?.stageCandidates[0].mdApoLig).toBe(4.71);
+    expect(md?.stageCandidates[0].mdScore).toBe(74.5);
   });
 });
