@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { computeGridAnchor, computeZoomRange, isRangeZoomed } from "./ctrlWheelZoom";
+import {
+  computeGridAnchor,
+  computeValueZoomBounds,
+  computeZoomRange,
+  isRangeZoomed,
+  panValueBounds,
+} from "./ctrlWheelZoom";
 
 describe("ctrlWheelZoom math", () => {
   it("zooms in around the center anchor", () => {
@@ -21,15 +27,55 @@ describe("ctrlWheelZoom math", () => {
     }
   });
 
-  it("computes grid-relative anchor ignoring axis margins and colorbar", () => {
-    // Container 600x400 with grid left=58, right=72 (width=470), top=20, bottom=42 (height=338)
-    const grid = { x: 58, y: 20, width: 470, height: 338 };
+  it("pins exact data values at bottom-left corner without jumping to dataExtent", () => {
+    const base = { xMin: 50, xMax: 100, yMin: 0, yMax: 4 };
+    let bounds = base;
+    // Cursor at bottom-left: relX = 0.12 -> pLDDT = 56, relY = 0.08 -> mRMSD = 0.32
+    const relX = 0.12;
+    const relY = 0.08;
+    const pivotX = base.xMin + relX * (base.xMax - base.xMin);
+    const pivotY = base.yMin + relY * (base.yMax - base.yMin);
 
-    // Mouse at exact left/bottom corner of the plot
+    for (let i = 0; i < 8; i++) {
+      const next = computeValueZoomBounds(bounds, base, 0.8, pivotX, pivotY);
+      expect(next).not.toBeNull();
+      bounds = next!;
+      // Verify exact invariance: pivot stays at the EXACT same normalized pixel position!
+      const afterRelX = (pivotX - bounds.xMin) / (bounds.xMax - bounds.xMin);
+      const afterRelY = (pivotY - bounds.yMin) / (bounds.yMax - bounds.yMin);
+      expect(afterRelX).toBeCloseTo(relX, 6);
+      expect(afterRelY).toBeCloseTo(relY, 6);
+    }
+
+    // Zooming all the way back out snaps cleanly to null (auto-bounds)
+    let cur = bounds;
+    let resetHit = false;
+    for (let i = 0; i < 12; i++) {
+      const next = computeValueZoomBounds(cur, base, 1.25, pivotX, pivotY);
+      if (next === null) {
+        resetHit = true;
+        break;
+      }
+      cur = next;
+    }
+    expect(resetHit).toBe(true);
+  });
+
+  it("pans data-space bounds 1:1 with pointer movement", () => {
+    const grid = { x: 58, y: 20, width: 500, height: 400 };
+    const start = { xMin: 60, xMax: 80, yMin: 0, yMax: 2 };
+    // Drag right +50px (10% of width) => x shifts left by -2; drag down +40px (10% of height) => y shifts up by +0.2
+    const next = panValueBounds(start, 50, 40, grid);
+    expect(next.xMin).toBeCloseTo(58, 6);
+    expect(next.xMax).toBeCloseTo(78, 6);
+    expect(next.yMin).toBeCloseTo(0.2, 6);
+    expect(next.yMax).toBeCloseTo(2.2, 6);
+  });
+
+  it("computes grid-relative anchor ignoring axis margins and colorbar", () => {
+    const grid = { x: 58, y: 20, width: 470, height: 338 };
     expect(computeGridAnchor(58, 358, grid, false)).toEqual({ relX: 0, relY: 0 });
-    // Mouse at exact right/top corner of the plot
     expect(computeGridAnchor(528, 20, grid, false)).toEqual({ relX: 1, relY: 1 });
-    // Inverted Y axis (PAE heatmap): top of plot is 0, bottom is 1
     expect(computeGridAnchor(58, 20, grid, true)).toEqual({ relX: 0, relY: 0 });
     expect(computeGridAnchor(528, 358, grid, true)).toEqual({ relX: 1, relY: 1 });
   });

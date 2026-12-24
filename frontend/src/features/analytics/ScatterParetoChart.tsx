@@ -4,7 +4,13 @@ import * as echarts from "echarts";
 import { ArrowLeftRight, BoxSelect, RotateCcw, SlidersHorizontal, TrendingUp, X, ZoomIn, ZoomOut } from "lucide-react";
 import type { VariantRow } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
-import { attachCtrlWheelZoom, isRangeZoomed, stepChartZoom, type ZoomState2D } from "@/ui/charts/ctrlWheelZoom";
+import {
+  attachValueAxisZoomPan,
+  computeValueZoomBounds,
+  getChartGridRect,
+  readRenderedValueBounds,
+  type ValueBounds2D,
+} from "@/ui/charts/ctrlWheelZoom";
 import { cn } from "@/ui/design-system";
 import {
   AXIS_CANDIDATES,
@@ -93,6 +99,16 @@ function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
+function formatAxisTick(v: number): string {
+  if (!Number.isFinite(v)) return "";
+  if (Math.abs(v) < 1e-9) return "0";
+  const abs = Math.abs(v);
+  if (abs >= 100) return String(Math.round(v));
+  if (abs >= 10) return Number(v.toFixed(1)).toString();
+  if (abs >= 1) return Number(v.toFixed(2)).toString();
+  return Number(v.toFixed(3)).toString();
+}
+
 function isValidCoord(key: string, v: number | null): v is number {
   if (v === null) return false;
   if (key === "plddt_mean" && v <= 0) return false;
@@ -124,10 +140,29 @@ export function ScatterParetoChart({
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const chartRef = React.useRef<echarts.ECharts | null>(null);
   const mainPointsRef = React.useRef<PointDatum[]>([]);
-  const zoomRangeRef = React.useRef<{ x: [number, number]; y: [number, number] }>({
-    x: [0, 100],
-    y: [0, 100],
-  });
+  const viewBoundsRef = React.useRef<ValueBounds2D | null>(null);
+  const baseBoundsRef = React.useRef<ValueBounds2D | null>(null);
+  const brushModeRef = React.useRef<boolean>(false);
+  brushModeRef.current = brushMode;
+
+  const applyViewBounds = React.useCallback((next: ValueBounds2D | null) => {
+    viewBoundsRef.current = next;
+    setIsZoomed(next !== null);
+    const chart = chartRef.current;
+    if (!chart) return;
+    const resetVal = null as unknown as number;
+    chart.setOption({
+      animation: false,
+      xAxis: {
+        min: next ? next.xMin : resetVal,
+        max: next ? next.xMax : resetVal,
+      },
+      yAxis: {
+        min: next ? next.yMin : resetVal,
+        max: next ? next.yMax : resetVal,
+      },
+    });
+  }, []);
 
   const xDef = React.useMemo(() => getMetricDef(xKey), [xKey]);
   const yDef = React.useMemo(() => getMetricDef(yKey), [yKey]);
@@ -328,34 +363,21 @@ export function ScatterParetoChart({
       }
     };
 
-    const handleDataZoom = () => {
-      const opt = chart.getOption() as {
-        dataZoom?: Array<{ id?: string; start?: number; end?: number }>;
-      };
-      const dzList = opt?.dataZoom ?? [];
-      const zx = dzList.find((d) => d.id === "zoom-x") ?? dzList[0];
-      const zy = dzList.find((d) => d.id === "zoom-y") ?? dzList[1];
-      const xRange: [number, number] = [zx?.start ?? 0, zx?.end ?? 100];
-      const yRange: [number, number] = [zy?.start ?? 0, zy?.end ?? 100];
-      zoomRangeRef.current = { x: xRange, y: yRange };
-      setIsZoomed(isRangeZoomed(xRange) || isRangeZoomed(yRange));
-    };
-
-    const detachWheelZoom = attachCtrlWheelZoom({
+    const detachZoomPan = attachValueAxisZoomPan({
       el,
       chart,
-      axes: "xy",
-      getRanges: () => zoomRangeRef.current,
-      setRanges: (next: ZoomState2D) => {
-        zoomRangeRef.current = next;
-        setIsZoomed(isRangeZoomed(next.x) || isRangeZoomed(next.y));
+      getBounds: () => viewBoundsRef.current,
+      getBaseBounds: () => baseBoundsRef.current,
+      setBaseBounds: (base) => {
+        baseBoundsRef.current = base;
       },
+      applyBounds: applyViewBounds,
+      isPanDisabled: () => brushModeRef.current,
     });
 
     chart.on("click", handleClick);
     chart.on("dblclick", handleDblClick);
     chart.on("brushEnd", handleBrushEnd);
-    chart.on("datazoom", handleDataZoom);
 
     let rafId = 0;
     const ro = new ResizeObserver(() => {
@@ -369,19 +391,19 @@ export function ScatterParetoChart({
     return () => {
       cancelAnimationFrame(rafId);
       ro.disconnect();
-      detachWheelZoom();
+      detachZoomPan();
       chart.off("click", handleClick);
       chart.off("dblclick", handleDblClick);
       chart.off("brushEnd", handleBrushEnd);
-      chart.off("datazoom", handleDataZoom);
       chart.dispose();
       chartRef.current = null;
     };
-  }, [setSelectedVariantId, toggleCompareVariant, updateFilters]);
+  }, [setSelectedVariantId, toggleCompareVariant, updateFilters, applyViewBounds]);
 
-  // Reset zoom range whenever X or Y axis metric changes
+  // Reset zoom bounds whenever X or Y axis metric changes
   React.useEffect(() => {
-    zoomRangeRef.current = { x: [0, 100], y: [0, 100] };
+    viewBoundsRef.current = null;
+    baseBoundsRef.current = null;
     setIsZoomed(false);
   }, [xKey, yKey]);
 
@@ -535,34 +557,6 @@ export function ScatterParetoChart({
         },
       },
       toolbox: { show: false },
-      dataZoom: [
-        {
-          id: "zoom-x",
-          type: "inside",
-          xAxisIndex: 0,
-          filterMode: "none",
-          start: zoomRangeRef.current.x[0],
-          end: zoomRangeRef.current.x[1],
-          zoomLock: true,
-          zoomOnMouseWheel: false,
-          moveOnMouseMove: !brushMode,
-          moveOnMouseWheel: false,
-          preventDefaultMouseMove: false,
-        },
-        {
-          id: "zoom-y",
-          type: "inside",
-          yAxisIndex: 0,
-          filterMode: "none",
-          start: zoomRangeRef.current.y[0],
-          end: zoomRangeRef.current.y[1],
-          zoomLock: true,
-          zoomOnMouseWheel: false,
-          moveOnMouseMove: !brushMode,
-          moveOnMouseWheel: false,
-          preventDefaultMouseMove: false,
-        },
-      ],
       brush: {
         toolbox: [],
         xAxisIndex: 0,
@@ -577,6 +571,8 @@ export function ScatterParetoChart({
       },
       xAxis: {
         type: "value",
+        min: viewBoundsRef.current?.xMin,
+        max: viewBoundsRef.current?.xMax,
         name: `${xDef.shortLabel ?? xDef.label}${xDef.unit ? ` (${xDef.unit})` : ""}`,
         nameLocation: "middle",
         nameGap: 26,
@@ -586,10 +582,12 @@ export function ScatterParetoChart({
         axisLine: { lineStyle: { color: c.border, width: 1 } },
         axisTick: { show: false },
         splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.55 } },
-        axisLabel: { ...axisLabelStyle, margin: 10 },
+        axisLabel: { ...axisLabelStyle, margin: 10, formatter: formatAxisTick },
       },
       yAxis: {
         type: "value",
+        min: viewBoundsRef.current?.yMin,
+        max: viewBoundsRef.current?.yMax,
         name: `${yDef.shortLabel ?? yDef.label}${yDef.unit ? ` (${yDef.unit})` : ""}`,
         nameLocation: "middle",
         nameGap: 42,
@@ -599,7 +597,7 @@ export function ScatterParetoChart({
         axisLine: { show: false },
         axisTick: { show: false },
         splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.55 } },
-        axisLabel: { ...axisLabelStyle, margin: 10 },
+        axisLabel: { ...axisLabelStyle, margin: 10, formatter: formatAxisTick },
       },
       visualMap: isBooleanColor
         ? undefined
@@ -628,6 +626,7 @@ export function ScatterParetoChart({
         {
           name: "Variants",
           type: "scatter",
+          clip: true,
           large: true,
           largeThreshold: 200,
           symbolSize: mainPoints.length > 1000 ? 5 : 7,
@@ -650,6 +649,7 @@ export function ScatterParetoChart({
         {
           name: "Pareto",
           type: "line",
+          clip: true,
           showSymbol: true,
           symbol: "circle",
           symbolSize: 6,
@@ -671,6 +671,7 @@ export function ScatterParetoChart({
         {
           name: "Comparés",
           type: "scatter",
+          clip: true,
           symbol: "circle",
           symbolSize: 15,
           data: comparePoints,
@@ -679,6 +680,7 @@ export function ScatterParetoChart({
         {
           name: "Sélection",
           type: "scatter",
+          clip: true,
           symbol: "circle",
           symbolSize: 17,
           data: selectedPoint,
@@ -711,28 +713,30 @@ export function ScatterParetoChart({
   ]);
 
   const handleStepZoom = (scale: number) => {
-    stepChartZoom(
-      chartRef.current,
-      "xy",
-      scale,
-      () => zoomRangeRef.current,
-      (next) => {
-        zoomRangeRef.current = next;
-        setIsZoomed(isRangeZoomed(next.x) || isRangeZoomed(next.y));
-      },
-    );
+    const chart = chartRef.current;
+    const el = containerRef.current;
+    if (!chart || !el) return;
+    const rect = el.getBoundingClientRect();
+    const grid = getChartGridRect(chart, rect.width, rect.height);
+    const rendered = readRenderedValueBounds(chart, grid);
+    if (!rendered) return;
+
+    const current = viewBoundsRef.current ?? rendered;
+    let base = baseBoundsRef.current;
+    if (!base) {
+      base = rendered;
+      baseBoundsRef.current = base;
+    }
+    const pivotX = (current.xMin + current.xMax) / 2;
+    const pivotY = (current.yMin + current.yMax) / 2;
+    const next = computeValueZoomBounds(current, base, scale, pivotX, pivotY);
+    if (next === null) baseBoundsRef.current = null;
+    applyViewBounds(next);
   };
 
   const handleResetZoom = () => {
-    zoomRangeRef.current = { x: [0, 100], y: [0, 100] };
-    setIsZoomed(false);
-    chartRef.current?.dispatchAction({
-      type: "dataZoom",
-      batch: [
-        { dataZoomIndex: 0, start: 0, end: 100 },
-        { dataZoomIndex: 1, start: 0, end: 100 },
-      ],
-    });
+    baseBoundsRef.current = null;
+    applyViewBounds(null);
   };
 
   const handleClearBrush = () => {
@@ -890,8 +894,8 @@ export function ScatterParetoChart({
       <div className="relative min-h-0 flex-1 overflow-hidden">
         <div
           ref={containerRef}
-          className="h-full w-full"
-          title="Ctrl + molette : zoomer · Glisser : déplacer"
+          className={cn("h-full w-full", isZoomed && !brushMode && "cursor-grab active:cursor-grabbing")}
+          title="Ctrl + molette : zoomer sur le curseur · Glisser : déplacer"
         />
         {mainPoints.length > 0 && (
           <div
