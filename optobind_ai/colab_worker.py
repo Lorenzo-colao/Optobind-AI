@@ -185,13 +185,16 @@ class WorkerState:
             default_tgt = PROJECT_ROOT / "inputs" / "targets" / "zn2+_site.pdb"
             shutil.copy2(default_tgt, tgt_path)
 
-        lig_name = Path(payload.get("ligand_filename", "DFHBI-1T.sdf")).name
-        lig_path = staging_dir / lig_name
-        if payload.get("ligand_b64"):
-            lig_path.write_bytes(base64.b64decode(payload["ligand_b64"]))
-        else:
-            default_lig = PROJECT_ROOT / "inputs" / "ligands" / "DFHBI-1T.sdf"
-            shutil.copy2(default_lig, lig_path)
+        no_ligand = bool(payload.get("no_ligand", False))
+        lig_path: Path | None = None
+        if not no_ligand:
+            lig_name = Path(payload.get("ligand_filename", "DFHBI-1T.sdf")).name
+            lig_path = staging_dir / lig_name
+            if payload.get("ligand_b64"):
+                lig_path.write_bytes(base64.b64decode(payload["ligand_b64"]))
+            else:
+                default_lig = PROJECT_ROOT / "inputs" / "ligands" / "DFHBI-1T.sdf"
+                shutil.copy2(default_lig, lig_path)
 
         cfg_path = staging_dir / "config.yaml"
         if payload.get("config_yaml"):
@@ -210,7 +213,7 @@ class WorkerState:
                 "--run-id", run_id,
                 "--config", str(cfg_path),
                 "--target", str(tgt_path),
-                "--ligand", str(lig_path),
+                *(["--ligand", str(lig_path)] if lig_path is not None else []),
                 "--output-dir", str(PROJECT_ROOT / "outputs"),
             ]
             if dry_run:

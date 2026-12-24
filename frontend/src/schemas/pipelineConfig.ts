@@ -167,7 +167,7 @@ export function serializeContigs(segments: ContigSegment[]): string {
 
 export const inputsConfigSchema = z.object({
   target: z.string().min(1, "Cible PDB requise"),
-  ligand: z.string().min(1, "Ligand/fluorophore SDF requis"),
+  ligand: z.string(),
 });
 
 export const designConfigSchema = z

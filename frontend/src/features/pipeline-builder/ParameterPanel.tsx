@@ -238,19 +238,29 @@ function FieldRow({
           }
 
           if (def.kind === "targetSelect" || def.kind === "ligandSelect") {
-            const items = def.kind === "targetSelect" ? targets : ligands;
+            const isLigand = def.kind === "ligandSelect";
+            const items = isLigand ? ligands : targets;
             const curVal = String(field.value ?? "");
             const hasCur = items.some((i) => i.path === curVal);
             return (
               <select
                 id={def.path}
-                value={hasCur ? curVal : ""}
+                value={isLigand ? (hasCur ? curVal : "") : hasCur ? curVal : ""}
                 onChange={(e) => {
-                  if (e.target.value) field.onChange(e.target.value);
+                  if (isLigand || e.target.value) {
+                    field.onChange(e.target.value);
+                  }
                 }}
                 className={inputClass}
               >
-                {!hasCur && <option value="">{curVal || "— Choisir —"}</option>}
+                {isLigand ? (
+                  <option value="">Aucun / Auto (embarqué dans le PDB)</option>
+                ) : (
+                  !hasCur && <option value="">{curVal || "— Choisir —"}</option>
+                )}
+                {isLigand && curVal && !hasCur && (
+                  <option value={curVal}>{curVal}</option>
+                )}
                 {items.map((item) => (
                   <option key={item.path} value={item.path}>
                     {item.name}

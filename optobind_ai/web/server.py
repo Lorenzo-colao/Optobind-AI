@@ -1094,13 +1094,29 @@ def _to_project_rel_or_abs(path: Path) -> str:
         return str(path.resolve())
 
 
+def _resolve_embedded_reporter_sdf(target_path: Path) -> Path | None:
+    """Lit REMARK OPTOBIND REPORTER_SDF dans un PDB cible si aucun ligand externe n'est choisi."""
+    try:
+        for line in target_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if not line.startswith("REMARK"):
+                continue
+            m = re.search(r"OPTOBIND\s+REPORTER_SDF\s*:\s*(\S+)", line)
+            if m:
+                cand = (PROJECT_ROOT / m.group(1).strip()).resolve()
+                if cand.is_file():
+                    return cand
+    except Exception:
+        pass
+    return None
+
+
 def _launch_job(
     *,
     run_id: str,
     exec_mode: str,
     cfg_dict: dict[str, Any],
     target_path: Path,
-    ligand_path: Path,
+    ligand_path: Path | None,
     skip_val: bool = False,
 ) -> JSONResponse:
     run_id = re.sub(r"[^A-Za-z0-9_-]+", "_", str(run_id))
@@ -1114,16 +1130,18 @@ def _launch_job(
                 status_code=400,
             )
 
-        payload = {
+        payload: dict[str, Any] = {
             "run_id": run_id,
             "config_yaml": cfg_yaml_str,
             "target_filename": target_path.name,
             "target_b64": base64.b64encode(target_path.read_bytes()).decode("ascii"),
-            "ligand_filename": ligand_path.name,
-            "ligand_b64": base64.b64encode(ligand_path.read_bytes()).decode("ascii"),
+            "no_ligand": ligand_path is None,
             "dry_run": False,
             "skip_validation": skip_val,
         }
+        if ligand_path is not None:
+            payload["ligand_filename"] = ligand_path.name
+            payload["ligand_b64"] = base64.b64encode(ligand_path.read_bytes()).decode("ascii")
         try:
             r = requests.post(
                 f"{RUNTIME.colab_url.rstrip('/')}/api/worker/jobs",
@@ -1190,7 +1208,7 @@ def _launch_job(
     cfg_file.write_text(cfg_yaml_str, encoding="utf-8")
 
     target_arg = _to_project_rel_or_abs(target_path)
-    ligand_arg = _to_project_rel_or_abs(ligand_path)
+    ligand_arg = _to_project_rel_or_abs(ligand_path) if ligand_path is not None else None
 
     job_state = {
         "run_id": run_id,
@@ -1223,7 +1241,9 @@ def _launch_job(
                 f"cd /tmp/optobind_project && "
                 f'PYTHONIOENCODING=utf-8 "$WSL_PY" -u orchestrator.py '
                 f"--run-id {run_id} --config '{rel_cfg_posix}' "
-                f"--target '{target_arg}' --ligand '{ligand_arg}' --output-dir outputs"
+                f"--target '{target_arg}'"
+                + (f" --ligand '{ligand_arg}'" if ligand_arg else "")
+                + " --output-dir outputs"
             )
             if skip_val:
                 bash_cmd += " --skip-validation"
@@ -1236,7 +1256,7 @@ def _launch_job(
                 "--run-id", run_id,
                 "--config", rel_cfg_posix,
                 "--target", target_arg,
-                "--ligand", ligand_arg,
+                *(["--ligand", ligand_arg] if ligand_arg else []),
                 "--output-dir", "outputs",
             ]
             if is_dry:
@@ -1292,16 +1312,22 @@ async def api_job_start(request: Request) -> JSONResponse:
     body = await request.json()
     exec_mode = str(body.get("execution_mode", "colab")).strip()  # colab | local_wsl | dry_run
     cfg_dict = body.get("config") or DEFAULT_CONFIG
-    target_rel = str(body.get("target", "inputs/targets/zn2+_site.pdb"))
-    ligand_rel = str(body.get("ligand", "inputs/ligands/DFHBI-1T.sdf"))
+    target_rel = str(body.get("target", "inputs/targets/zn2+_site.pdb")).strip()
+    ligand_rel = str(body.get("ligand", "") or "").strip()
     skip_val = bool(body.get("skip_validation", False))
 
     target_path = (PROJECT_ROOT / target_rel).resolve()
-    ligand_path = (PROJECT_ROOT / ligand_rel).resolve()
     if not target_path.is_file():
         return JSONResponse({"error": f"Fichier PDB cible introuvable : {target_rel}"}, status_code=400)
-    if not ligand_path.is_file():
-        return JSONResponse({"error": f"Fichier ligand introuvable : {ligand_rel}"}, status_code=400)
+
+    ligand_path: Path | None = None
+    if ligand_rel:
+        ligand_path = (PROJECT_ROOT / ligand_rel).resolve()
+        if not ligand_path.is_file():
+            return JSONResponse({"error": f"Fichier ligand introuvable : {ligand_rel}"}, status_code=400)
+    else:
+        # Si le PDB cible embarque un OPTOBIND REPORTER_SDF (ex. DFHBI.sdf), l'utiliser automatiquement
+        ligand_path = _resolve_embedded_reporter_sdf(target_path)
 
     run_id = body.get("run_id") or f"run_{int(time.time())}"
     return _launch_job(
