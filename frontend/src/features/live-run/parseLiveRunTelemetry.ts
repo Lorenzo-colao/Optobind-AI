@@ -94,6 +94,8 @@ export interface LiveRunFunnel {
 
 export interface LiveRunTelemetry {
   activeStageId: StageId | null;
+  parsedTargetName: string | null;
+  parsedLigandName: string | null;
   stages: LiveStageSummary[];
   candidates: LiveCandidateRecord[];
   funnel: LiveRunFunnel;
@@ -256,11 +258,21 @@ export function parseLiveRunTelemetry(
   const candMap = new Map<string, LiveCandidateRecord>();
   let candOrder = 0;
   let currentParsedStage: StageId = "boltzgen";
+  let parsedTargetName: string | null = null;
+  let parsedLigandName: string | null = null;
   let totalWarnings = 0;
   let totalErrors = 0;
 
   for (let i = 0; i < logs.length; i++) {
     const line = logs[i];
+    if (!parsedTargetName) {
+      const mTgt = /\[INPUT\]\s*Cible\s*\(target\)\s*:\s*([^\s✓]+)/i.exec(line);
+      if (mTgt) parsedTargetName = mTgt[1].split(/[\\/]/).pop() ?? null;
+    }
+    if (!parsedLigandName) {
+      const mLig = /\[INPUT\]\s*Fluorophore\s*\(ligand\)\s*:\s*([^\s✓]+)/i.exec(line);
+      if (mLig) parsedLigandName = mLig[1].split(/[\\/]/).pop() ?? null;
+    }
     const detected = detectStageFromLine(line);
     if (detected) {
       const isInternalChaiReval =
@@ -292,7 +304,12 @@ export function parseLiveRunTelemetry(
 
     if (currentParsedStage === "boltzgen") {
       const mGen = /(\d+)\s+(?:squelettes?|designs?|backbones?)\s+(?:générés?|produits?|diffusés?)/i.exec(line);
-      if (mGen) funnel.scaffoldsGenerated = Number(mGen[1]);
+      if (mGen) {
+        const n = Number(mGen[1]);
+        if (funnel.scaffoldsGenerated === null || n > funnel.scaffoldsGenerated) {
+          funnel.scaffoldsGenerated = n;
+        }
+      }
       const mClass = /Classement 3D de\s+(\d+)\s+squelettes?.*?Top[- ]?(\d+)\s+cavités?\s+retenues?/i.exec(line);
       if (mClass) {
         funnel.scaffoldsGenerated = Number(mClass[1]);
@@ -312,27 +329,33 @@ export function parseLiveRunTelemetry(
         const burialPct = extractFloat(inner, /burial\s*[=:]\s*(\d+(?:\.\d+)?)(?:\s*%|\s*\/\s*100)?/i);
         const rawName = mScafReady[1].replace(/\.pdb$/i, "");
         const cleanName = extractVariantName(rawName) ?? rawName;
-        stageArtifacts.boltzgen.push({
-          name: cleanName,
-          lengthAa,
-          hetatmCount,
-          burialPct,
-          detail: inner,
-          badge: "Qualifié → MPNN",
-          tone: "pass",
-        });
-      } else {
-        const mRfdScaf = /Scaffold\s*\[\d+\]\s*:\s*([^\s]+)\s*\((\d+)\s*résidus([^)]*)\)/i.exec(line);
-        if (mRfdScaf) {
+        if (!stageArtifacts.boltzgen.some((a) => a.name === cleanName)) {
           stageArtifacts.boltzgen.push({
-            name: mRfdScaf[1].replace(/\.pdb$/i, ""),
-            lengthAa: Number(mRfdScaf[2]),
-            hetatmCount: null,
-            burialPct: extractFloat(mRfdScaf[3], /burial\s*[=:]\s*(\d+(?:\.\d+)?)/i),
-            detail: `${mRfdScaf[2]} AA`,
+            name: cleanName,
+            lengthAa,
+            hetatmCount,
+            burialPct,
+            detail: inner,
             badge: "Qualifié → MPNN",
             tone: "pass",
           });
+        }
+      } else {
+        const mRfdScaf = /Scaffold\s*\[\d+\]\s*:\s*([^\s]+)\s*\((\d+)\s*résidus([^)]*)\)/i.exec(line);
+        if (mRfdScaf) {
+          const rawName = mRfdScaf[1].replace(/\.pdb$/i, "");
+          const cleanName = extractVariantName(rawName) ?? rawName;
+          if (!stageArtifacts.boltzgen.some((a) => a.name === cleanName)) {
+            stageArtifacts.boltzgen.push({
+              name: cleanName,
+              lengthAa: Number(mRfdScaf[2]),
+              hetatmCount: null,
+              burialPct: extractFloat(mRfdScaf[3], /burial\s*[=:]\s*(\d+(?:\.\d+)?)/i),
+              detail: `${mRfdScaf[2]} AA`,
+              badge: "Qualifié → MPNN",
+              tone: "pass",
+            });
+          }
         }
       }
     } else if (currentParsedStage === "ligandmpnn") {
@@ -878,6 +901,8 @@ export function parseLiveRunTelemetry(
 
   return {
     activeStageId,
+    parsedTargetName,
+    parsedLigandName,
     stages,
     candidates: sortedCandidates,
     funnel,

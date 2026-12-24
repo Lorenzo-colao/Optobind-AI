@@ -190,6 +190,10 @@ export function LiveRunView() {
   const focusedStage: LiveStageSummary =
     telemetry.stages.find((s) => s.id === focusedStageId) ?? telemetry.stages[0];
 
+  const liveActiveStage: LiveStageSummary =
+    (telemetry.activeStageId ? telemetry.stages.find((s) => s.id === telemetry.activeStageId) : null) ??
+    focusedStage;
+
   const activeStageIndex = Math.max(
     1,
     activeStages.findIndex((s) => s.id === (telemetry.activeStageId ?? focusedStageId)) + 1,
@@ -357,8 +361,14 @@ export function LiveRunView() {
   const vramPct = vramTotalMb > 0 ? Math.min(100, Math.max(0, (vramUsedMb / vramTotalMb) * 100)) : 0;
 
   const progressPct = Math.min(100, Math.max(0, Math.round(liveJobStatus?.progress_pct ?? 0)));
-  const targetName = (activeJobMeta?.target || draftConfig.inputs.target).split(/[\\/]/).pop() || "—";
-  const ligandName = (activeJobMeta?.ligand || draftConfig.inputs.ligand).split(/[\\/]/).pop() || "—";
+  const targetName =
+    telemetry.parsedTargetName ||
+    (activeJobMeta?.target || draftConfig.inputs.target).split(/[\\/]/).pop() ||
+    "—";
+  const ligandName =
+    telemetry.parsedLigandName ||
+    (activeJobMeta?.ligand || draftConfig.inputs.ligand).split(/[\\/]/).pop() ||
+    "—";
   const runtimeLabel =
     activeJobMeta?.execMode === "colab"
       ? "Colab GPU"
@@ -503,7 +513,7 @@ export function LiveRunView() {
                     isCompleted ? "text-[var(--status-pass)]" : "text-[var(--accent)]",
                   )}
                 >
-                  {isCompleted ? "Terminé" : focusedStage.shortLabel}
+                  {isCompleted ? "Terminé" : liveActiveStage.shortLabel}
                 </span>
               </div>
               {/* Micro segmented progress indicator */}
@@ -604,7 +614,7 @@ export function LiveRunView() {
               ) : (
                 <>
                   <div className="mt-1.5 truncate text-[14px] font-semibold text-[var(--text-primary)]">
-                    {isRunning ? `${focusedStage.shortLabel} en cours` : isCompleted ? "Aucun candidat 3D" : statusMeta.label}
+                    {isRunning ? `${liveActiveStage.shortLabel} en cours` : isCompleted ? "Aucun candidat 3D" : statusMeta.label}
                   </div>
                   <div className="font-mono-num mt-1 truncate text-[11px] text-[var(--text-muted)]">
                     {rawLogs.length} événements reçus · {completedStagesCount}/{activeStages.length} terminées
