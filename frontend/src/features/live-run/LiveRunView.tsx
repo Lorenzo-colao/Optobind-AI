@@ -232,22 +232,6 @@ export function LiveRunView() {
       });
   }, [rawLogs, filterByStage, focusedStage.logIndices, levelFilter, logSearch]);
 
-  // Focused stage strictly-scoped log lines (shows ONLY that stage's logs!)
-  const focusedStageFeed = useMemo(() => {
-    return focusedStage.logIndices
-      .map((i) => ({ index: i, text: rawLogs[i] ?? "" }))
-      .filter((item) => item.text.trim().length > 0)
-      .slice(-40)
-      .map((item) => ({
-        index: item.index,
-        text: item.text,
-        clean: cleanLogDisplay(item.text),
-        level: classifyLogLevel(item.text),
-        isModule: /MODULE\s+\d|═══|───/i.test(item.text),
-        isPass: /\bPASS\b/.test(item.text) && !/\bFAIL\b/.test(item.text),
-      }));
-  }, [focusedStage.logIndices, rawLogs]);
-
   const latestLogLine = rawLogs.length > 0 ? cleanLogDisplay(rawLogs[rawLogs.length - 1]) : null;
 
   const handleCancel = async () => {
@@ -733,7 +717,6 @@ export function LiveRunView() {
                         onClick={() => {
                           setPinnedStage(st.id === telemetry.activeStageId ? null : st.id);
                           setShowAllCandidates(false);
-                          if (rightTab === "chart") setRightTab("results");
                         }}
                         className={cn(
                           "group relative flex w-full cursor-pointer items-center gap-3 rounded-[10px] px-2.5 py-2 text-left transition-all",
@@ -827,8 +810,8 @@ export function LiveRunView() {
               <div className="seg-track" role="tablist" aria-label="Vue du run en direct">
                 {(
                   [
-                    { id: "results" as RightTab, label: "Direct", icon: Radio, count: telemetry.candidates.length },
-                    { id: "chart" as RightTab, label: "Nuage 3D", icon: BarChart3, count: null },
+                    { id: "results" as RightTab, label: "Tableau", icon: Radio, count: telemetry.candidates.length },
+                    { id: "chart" as RightTab, label: "Graphique", icon: BarChart3, count: null },
                     { id: "logs" as RightTab, label: "Console", icon: Terminal, count: rawLogs.length },
                   ]
                 ).map((t) => {
@@ -923,7 +906,6 @@ export function LiveRunView() {
 
                 <StageInspectorView
                   stage={focusedStage}
-                  stageFeed={focusedStageFeed}
                   allCandidates={telemetry.candidates}
                   showAllCandidates={showAllCandidates}
                   isRunning={isRunning}
@@ -961,10 +943,10 @@ export function LiveRunView() {
               </div>
             )}
 
-            {/* Tab 2: Real-Time Scatter Chart */}
+            {/* Tab 2: Stage-Adaptive Live Charts */}
             {rightTab === "chart" && (
               <div className="flex min-h-0 flex-1 flex-col p-5">
-                <LiveRunProgressChart candidates={telemetry.candidates} />
+                <LiveRunProgressChart stage={focusedStage} telemetry={telemetry} />
               </div>
             )}
 

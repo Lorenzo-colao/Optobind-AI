@@ -1,6 +1,5 @@
-import { useEffect, useRef } from "react";
 import { motion } from "framer-motion";
-import { ArrowRight, CheckCircle2, Clock, Sparkles, XCircle } from "lucide-react";
+import { ArrowRight, CheckCircle2, Clock, Loader2, Sparkles, Terminal, XCircle } from "lucide-react";
 import type { StageId } from "@/schemas/pipelineConfig";
 import { plddtColor } from "@/features/viewer-3d/molstarLoader";
 import { cn } from "@/ui/design-system";
@@ -10,18 +9,8 @@ import type {
   StageBreakdownSegment,
 } from "./parseLiveRunTelemetry";
 
-interface StageFeedEntry {
-  index: number;
-  text: string;
-  clean: string;
-  level: string;
-  isModule: boolean;
-  isPass: boolean;
-}
-
 interface StageInspectorViewProps {
   stage: LiveStageSummary;
-  stageFeed: StageFeedEntry[];
   allCandidates: LiveCandidateRecord[];
   showAllCandidates: boolean;
   isRunning: boolean;
@@ -56,7 +45,7 @@ const TONE_PILL_CLS: Record<StageBreakdownSegment["tone"], string> = {
 const STAGE_GATE_INFO: Record<StageId, { input: string; criteria: string; output: string }> = {
   boltzgen: {
     input: "Cible PDB + motifs verrouillés + fluorophore",
-    criteria: "Géométrie de poche enfouie, absence de clashs & diversité structurale",
+    criteria: "Géométrie de poche enfouie (burial ≥ 60%), absence de clashs & diversité structurale",
     output: "Squelettes 3D retenus envoyés au design de séquences",
   },
   ligandmpnn: {
@@ -71,7 +60,7 @@ const STAGE_GATE_INFO: Record<StageId, { input: string; criteria: string; output
   },
   chai_express: {
     input: "Top séquences issues du pré-filtrage",
-    criteria: "Passe rapide 1 sample / 60 steps (pLDDT & RMSD souples, 1 champion/squelette)",
+    criteria: "Passe rapide 1 sample / 60 steps (pLDDT ≥ 75, diversité par squelette)",
     output: "Top-K promus en validation Haute Précision",
   },
   chai_hq: {
@@ -143,39 +132,32 @@ function candidateStageDestination(
   return { label: "En cours", tone: "accent" };
 }
 
-function MetricBar({ value, max, tone }: { value: number; max: number; tone: "pass" | "accent" }) {
+function MetricBar({
+  value,
+  max,
+  tone,
+}: {
+  value: number;
+  max: number;
+  tone: StageBreakdownSegment["tone"];
+}) {
   const pct = Math.max(4, Math.min(100, Math.round((value / max) * 100)));
   return (
-    <span className="inline-block h-1.5 w-11 overflow-hidden rounded-full bg-[var(--bg-hover)] align-middle">
-      <span
-        className={cn(
-          "block h-full rounded-full",
-          tone === "pass" ? "bg-[var(--status-pass)]" : "bg-[var(--accent)]",
-        )}
-        style={{ width: `${pct}%` }}
-      />
+    <span className="inline-block h-1.5 w-14 overflow-hidden rounded-full bg-[var(--bg-hover)] align-middle">
+      <span className={cn("block h-full rounded-full", TONE_BAR_BG[tone])} style={{ width: `${pct}%` }} />
     </span>
   );
 }
 
 export function StageInspectorView({
   stage,
-  stageFeed,
   allCandidates,
   showAllCandidates,
   isRunning,
   onSelectStage,
   onOpenLogs,
 }: StageInspectorViewProps) {
-  const feedRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (feedRef.current) {
-      feedRef.current.scrollTop = feedRef.current.scrollHeight;
-    }
-  }, [stageFeed.length, stage.id]);
-
-  // Global cross-stage view override (when user toggles "Tous les candidats")
+  // Global cross-stage merged table
   if (showAllCandidates) {
     return (
       <div className="min-h-0 flex-1 overflow-auto">
@@ -194,7 +176,7 @@ export function StageInspectorView({
           </thead>
           <tbody className="divide-y divide-[var(--border)]/50">
             {allCandidates.map((cand) => (
-              <tr key={cand.variantName} className="transition-colors hover:bg-[var(--bg-hover)]/55">
+              <tr key={cand.variantName} className="transition-colors hover:bg-[var(--bg-hover)]/50">
                 <td className="py-2.5 pr-3 pl-5">
                   <div className="font-mono-num font-medium text-[var(--text-primary)]">{cand.variantName}</div>
                   {cand.failReason && (
@@ -263,35 +245,30 @@ export function StageInspectorView({
     stage.passedCount !== null ||
     stage.breakdown.length > 0;
 
-  const isScoringStage =
-    stage.id === "chai_hq" ||
-    stage.id === "auto_refine" ||
-    stage.id === "allostery" ||
-    stage.id === "switch_design" ||
-    stage.id === "boltz2" ||
-    stage.id === "maturation" ||
-    stage.id === "md_reporting";
+  const hasStructuredTable =
+    stage.stageCandidates.length > 0 ||
+    stage.artifacts.length > 0 ||
+    (stage.id === "prefilter" && stage.breakdown.length > 0);
 
   const gateInfo = STAGE_GATE_INFO[stage.id];
 
   return (
     <motion.div
       key={stage.id}
-      initial={{ opacity: 0, y: 4 }}
+      initial={{ opacity: 0, y: 3 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
       className="flex min-h-0 flex-1 flex-col overflow-hidden"
     >
-      {/* Per-Stage Visual Flow & Selection Breakdown Strip */}
+      {/* Clean Per-Stage Visual Flow & Proportional Selection Bar */}
       {hasFlowNumbers && (
         <div className="shrink-0 space-y-2.5 border-b border-[var(--border)]/70 px-5 py-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            {/* Flow counters: Input → Produced → Passed → Next stage */}
             <div className="flex flex-wrap items-center gap-2 text-[12px]">
               {stage.inputCount !== null && (
                 <>
                   <div className="flex items-baseline gap-1.5">
-                    <span className="font-display-num text-[18px] font-bold text-[var(--text-secondary)]">
+                    <span className="font-display-num text-[19px] font-bold text-[var(--text-secondary)]">
                       {stage.inputCount}
                     </span>
                     <span className="text-[11px] text-[var(--text-muted)]">en entrée</span>
@@ -303,7 +280,7 @@ export function StageInspectorView({
               {stage.producedCount !== null && (
                 <>
                   <div className="flex items-baseline gap-1.5">
-                    <span className="font-display-num text-[18px] font-bold text-[var(--text-primary)]">
+                    <span className="font-display-num text-[19px] font-bold text-[var(--text-primary)]">
                       {stage.producedCount}
                     </span>
                     <span className="text-[11px] text-[var(--text-muted)]">
@@ -324,7 +301,7 @@ export function StageInspectorView({
 
               {stage.passedCount !== null && stage.id !== "ligandmpnn" && (
                 <div className="flex items-baseline gap-1.5">
-                  <span className="font-display-num text-[18px] font-bold text-[var(--status-pass)]">
+                  <span className="font-display-num text-[19px] font-bold text-[var(--status-pass)]">
                     {stage.passedCount}
                   </span>
                   <span className="text-[11px] font-medium text-[var(--status-pass)]">
@@ -351,7 +328,6 @@ export function StageInspectorView({
               )}
             </div>
 
-            {/* Interactive Next Stage Pill */}
             {stage.nextStageId && stage.nextStageLabel && (
               <button
                 type="button"
@@ -365,7 +341,6 @@ export function StageInspectorView({
             )}
           </div>
 
-          {/* Visual Proportional Breakdown Bar + Legend */}
           {stage.breakdown.length > 0 && (
             <div className="space-y-1.5">
               <div className="flex h-[7px] w-full overflow-hidden rounded-full bg-[var(--bg-track)]">
@@ -394,18 +369,44 @@ export function StageInspectorView({
         </div>
       )}
 
-      {/* Stage Body: Pending preview OR Stage-Specific Table OR Artifacts + Stage Activity */}
-      {stage.state === "pending" && stageFeed.length === 0 && stage.stageCandidates.length === 0 ? (
+      {/* Stage Body: Always a REAL Structured Scientific Table — ZERO raw log dump! */}
+      {hasStructuredTable ? (
+        <div className="min-h-0 flex-1 overflow-auto">
+          <StageStructuredTable stage={stage} />
+        </div>
+      ) : (
         <div className="flex min-h-0 flex-1 flex-col justify-center px-6 py-6">
           <div className="mx-auto w-full max-w-xl space-y-4">
-            <div className="flex items-center gap-2 text-[12px] font-medium text-[var(--text-muted)]">
-              <Clock className="h-4 w-4 text-[var(--accent)]" />
-              <span>Étape en attente d’exécution</span>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[12.5px] font-medium text-[var(--text-primary)]">
+                {stage.state === "running" && isRunning ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
+                    <span>Calcul {stage.shortLabel} en cours…</span>
+                  </>
+                ) : (
+                  <>
+                    <Clock className="h-4 w-4 text-[var(--text-muted)]" />
+                    <span className="text-[var(--text-secondary)]">Étape en attente d’exécution</span>
+                  </>
+                )}
+              </div>
+
+              {stage.logIndices.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onOpenLogs}
+                  className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] font-medium text-[var(--accent)] hover:underline"
+                >
+                  <Terminal className="h-3.5 w-3.5" />
+                  <span>Console ({stage.logIndices.length})</span>
+                </button>
+              )}
             </div>
 
             <div className="divide-y divide-[var(--border)]/60 rounded-[12px] border border-[var(--border)]/70 bg-[var(--bg-subtle)]/35">
               <div className="flex items-start justify-between gap-4 px-4 py-3 text-[12px]">
-                <span className="shrink-0 font-medium text-[var(--text-muted)]">Entrée attendue</span>
+                <span className="shrink-0 font-medium text-[var(--text-muted)]">Entrée</span>
                 <span className="text-right text-[var(--text-primary)]">{gateInfo.input}</span>
               </div>
               <div className="flex items-start justify-between gap-4 px-4 py-3 text-[12px]">
@@ -413,124 +414,11 @@ export function StageInspectorView({
                 <span className="text-right text-[var(--text-secondary)]">{gateInfo.criteria}</span>
               </div>
               <div className="flex items-start justify-between gap-4 px-4 py-3 text-[12px]">
-                <span className="shrink-0 font-medium text-[var(--text-muted)]">Qualification</span>
+                <span className="shrink-0 font-medium text-[var(--text-muted)]">Suite</span>
                 <span className="text-right font-medium text-[var(--status-pass)]">
                   {stage.nextStageLabel ? `${gateInfo.output} → ${stage.nextStageLabel}` : gateInfo.output}
                 </span>
               </div>
-            </div>
-          </div>
-        </div>
-      ) : isScoringStage && stage.stageCandidates.length > 0 ? (
-        <div className="min-h-0 flex-1 overflow-auto">
-          <StageSpecificCandidateTable stage={stage} candidates={stage.stageCandidates} />
-        </div>
-      ) : (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          {/* Individual Stage Artifacts Table (BoltzGen scaffolds, Chai-1 Express screened items) */}
-          {stage.artifacts.length > 0 && (
-            <div className="shrink-0 border-b border-[var(--border)]/70">
-              <div className="max-h-[220px] overflow-auto">
-                <table className="w-full border-collapse text-left text-[12px]">
-                  <thead className="sticky top-0 z-10 border-b border-[var(--border)] bg-[var(--bg-surface)] text-[10.5px] font-semibold tracking-[0.03em] text-[var(--text-muted)] uppercase">
-                    <tr>
-                      <th className="py-2 pr-3 pl-5">
-                        {stage.id === "boltzgen" ? `Squelettes retenus (${stage.artifacts.length})` : `Candidats évalués (${stage.artifacts.length})`}
-                      </th>
-                      <th className="px-3 py-2">Détails</th>
-                      <th className="py-2 pr-5 pl-3 text-right">Suite</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border)]/45">
-                    {stage.artifacts.map((art, i) => (
-                      <tr key={`${art.name}-${i}`} className="hover:bg-[var(--bg-hover)]/45">
-                        <td className="font-mono-num py-2 pr-3 pl-5 font-medium text-[var(--text-primary)]">
-                          {art.name}
-                        </td>
-                        <td className="font-mono-num px-3 py-2 text-[var(--text-secondary)]">
-                          {art.detail}
-                        </td>
-                        <td className="py-2 pr-5 pl-3 text-right">
-                          <span
-                            className={cn(
-                              "inline-flex items-center rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold",
-                              TONE_PILL_CLS[art.tone],
-                            )}
-                          >
-                            {art.badge}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {/* Stage-Scoped Live Activity Feed */}
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            <div className="flex shrink-0 items-center justify-between border-b border-[var(--border)]/60 px-5 py-2">
-              <div className="flex items-center gap-2">
-                <span
-                  className={cn(
-                    "h-2 w-2 rounded-full",
-                    stage.state === "running" && isRunning
-                      ? "bg-[var(--accent)] animate-pulse"
-                      : stage.state === "done"
-                        ? "bg-[var(--status-pass)]"
-                        : "bg-[var(--text-muted)]/50",
-                  )}
-                />
-                <span className="text-[11.5px] font-semibold text-[var(--text-primary)]">
-                  Journal de l’étape {stage.shortLabel}
-                </span>
-                <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
-                  ({stageFeed.length} {stageFeed.length > 1 ? "lignes" : "ligne"})
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={onOpenLogs}
-                className="cursor-pointer text-[11.5px] font-medium text-[var(--accent)] hover:underline"
-              >
-                Console complète →
-              </button>
-            </div>
-
-            <div ref={feedRef} className="min-h-0 flex-1 overflow-y-auto px-5 py-2.5">
-              {stageFeed.length === 0 ? (
-                <div className="flex h-full items-center justify-center text-[12px] text-[var(--text-muted)]">
-                  {stage.state === "running"
-                    ? `Exécution de ${stage.shortLabel} en cours…`
-                    : "Aucun événement enregistré pour cette étape."}
-                </div>
-              ) : (
-                <div className="space-y-1">
-                  {stageFeed.map((entry) => (
-                    <div
-                      key={entry.index}
-                      className={cn(
-                        "flex items-start gap-3 rounded-[8px] px-2.5 py-1.5 text-[12px] leading-relaxed",
-                        entry.level === "ERROR"
-                          ? "bg-[var(--status-fail-soft)]/60 text-[var(--status-fail)]"
-                          : entry.level === "WARN"
-                            ? "bg-[var(--status-warn-soft)]/50 text-[var(--status-warn)]"
-                            : entry.isPass
-                              ? "text-[var(--status-pass)]"
-                              : entry.isModule
-                                ? "bg-[var(--accent-soft)]/40 font-semibold text-[var(--accent)]"
-                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/45",
-                      )}
-                    >
-                      <span className="font-mono-num w-6 shrink-0 pt-0.5 text-right text-[10.5px] text-[var(--text-muted)]/60">
-                        {entry.index + 1}
-                      </span>
-                      <span className="font-mono-num min-w-0 flex-1 break-words">{entry.clean}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
           </div>
         </div>
@@ -539,14 +427,192 @@ export function StageInspectorView({
   );
 }
 
-/** Tailored scientific columns per scoring stage (never the same generic table twice!) */
-function StageSpecificCandidateTable({
-  stage,
-  candidates,
-}: {
-  stage: LiveStageSummary;
-  candidates: LiveCandidateRecord[];
-}) {
+/** Clean, multi-column scientific table tailored to EVERY single pipeline stage */
+function StageStructuredTable({ stage }: { stage: LiveStageSummary }) {
+  // 1. BoltzGen / RFdiffusion — Real multi-column scaffold table
+  if (stage.id === "boltzgen") {
+    return (
+      <table className="w-full border-collapse text-left text-[12.5px]">
+        <thead className="sticky top-0 z-10 border-b border-[var(--border)] bg-[var(--bg-surface)] text-[10.5px] font-semibold tracking-[0.03em] text-[var(--text-muted)] uppercase">
+          <tr>
+            <th className="py-2.5 pr-3 pl-5">Squelette ({stage.artifacts.length})</th>
+            <th className="px-3 py-2.5">Longueur</th>
+            <th className="px-3 py-2.5">Atomes HETATM</th>
+            <th className="px-3 py-2.5">Enfouissement (Burial)</th>
+            <th className="py-2.5 pr-5 pl-3 text-right">Qualification</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-[var(--border)]/50">
+          {stage.artifacts.map((art, i) => (
+            <tr key={`${art.name}-${i}`} className="transition-colors hover:bg-[var(--bg-hover)]/50">
+              <td className="font-mono-num py-2.5 pr-3 pl-5 font-medium text-[var(--text-primary)]">
+                {art.name}
+              </td>
+              <td className="font-mono-num px-3 py-2.5 text-[var(--text-primary)]">
+                {art.lengthAa != null ? `${art.lengthAa} AA` : "—"}
+              </td>
+              <td className="font-mono-num px-3 py-2.5 text-[var(--text-secondary)]">
+                {art.hetatmCount != null ? `${art.hetatmCount} at.` : "—"}
+              </td>
+              <td className="font-mono-num px-3 py-2.5">
+                {art.burialPct != null ? (
+                  <span className="inline-flex items-center gap-2 font-medium text-[var(--text-primary)]">
+                    <span className="w-9">{art.burialPct.toFixed(0)}%</span>
+                    <MetricBar
+                      value={art.burialPct}
+                      max={100}
+                      tone={art.burialPct >= 65 ? "pass" : "accent"}
+                    />
+                  </span>
+                ) : (
+                  <span className="text-[var(--text-muted)]">—</span>
+                )}
+              </td>
+              <td className="py-2.5 pr-5 pl-3 text-right">
+                <span className={cn("inline-flex items-center rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold", TONE_PILL_CLS[art.tone])}>
+                  {stage.nextStageLabel ? `Qualifié → ${stage.nextStageLabel}` : art.badge}
+                </span>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    );
+  }
+
+  // 2. LigandMPNN — Per-scaffold sequence generation matrix
+  if (stage.id === "ligandmpnn") {
+    return (
+      <table className="w-full border-collapse text-left text-[12.5px]">
+        <thead className="sticky top-0 z-10 border-b border-[var(--border)] bg-[var(--bg-surface)] text-[10.5px] font-semibold tracking-[0.03em] text-[var(--text-muted)] uppercase">
+          <tr>
+            <th className="py-2.5 pr-3 pl-5">Squelette source ({stage.artifacts.length})</th>
+            <th className="px-3 py-2.5">Longueur</th>
+            <th className="px-3 py-2.5">Séquences</th>
+            <th className="px-3 py-2.5">Température</th>
+            <th className="px-3 py-2.5">Biais de poche</th>
+            <th className="py-2.5 pr-5 pl-3 text-right">Suite</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-[var(--border)]/50">
+          {stage.artifacts.map((art, i) => (
+            <tr key={`${art.name}-${i}`} className="transition-colors hover:bg-[var(--bg-hover)]/50">
+              <td className="font-mono-num py-2.5 pr-3 pl-5 font-medium text-[var(--text-primary)]">
+                {art.name}
+              </td>
+              <td className="font-mono-num px-3 py-2.5 text-[var(--text-secondary)]">
+                {art.lengthAa != null ? `${art.lengthAa} AA` : "—"}
+              </td>
+              <td className="font-mono-num px-3 py-2.5 font-semibold text-[var(--text-primary)]">
+                {art.seqCount != null ? `${art.seqCount} séq.` : "—"}
+              </td>
+              <td className="font-mono-num px-3 py-2.5 text-[var(--text-secondary)]">
+                {art.temperature != null ? `T = ${art.temperature.toFixed(2)}` : "—"}
+              </td>
+              <td className="px-3 py-2.5 text-[12px] text-[var(--text-secondary)]">
+                {art.biasLabel ?? "Ligand + métal verrouillé"}
+              </td>
+              <td className="py-2.5 pr-5 pl-3 text-right">
+                <span className={cn("inline-flex items-center rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold", TONE_PILL_CLS[art.tone])}>
+                  {art.badge}
+                </span>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    );
+  }
+
+  // 3. Smart Pre-Filter — Real Filter Matrix Table (Promoted, Reserve, Rejection reasons)
+  if (stage.id === "prefilter") {
+    return (
+      <table className="w-full border-collapse text-left text-[12.5px]">
+        <thead className="sticky top-0 z-10 border-b border-[var(--border)] bg-[var(--bg-surface)] text-[10.5px] font-semibold tracking-[0.03em] text-[var(--text-muted)] uppercase">
+          <tr>
+            <th className="py-2.5 pr-3 pl-5">Critère de criblage CPU</th>
+            <th className="px-3 py-2.5">Séquences</th>
+            <th className="px-3 py-2.5">Part du lot</th>
+            <th className="py-2.5 pr-5 pl-3 text-right">Décision</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-[var(--border)]/50">
+          {stage.breakdown.map((seg) => (
+            <tr key={seg.label} className="transition-colors hover:bg-[var(--bg-hover)]/50">
+              <td className="py-2.5 pr-3 pl-5">
+                <span className="inline-flex items-center gap-2 font-medium text-[var(--text-primary)]">
+                  <span className={cn("h-2 w-2 rounded-full", TONE_DOT_BG[seg.tone])} />
+                  {seg.label}
+                </span>
+              </td>
+              <td className="font-mono-num px-3 py-2.5 font-semibold text-[var(--text-primary)]">
+                {seg.count} séq.
+              </td>
+              <td className="font-mono-num px-3 py-2.5">
+                <span className="inline-flex items-center gap-2.5 text-[var(--text-secondary)]">
+                  <span className="w-9">{seg.pct}%</span>
+                  <MetricBar value={seg.pct} max={100} tone={seg.tone} />
+                </span>
+              </td>
+              <td className="py-2.5 pr-5 pl-3 text-right">
+                <span className={cn("inline-flex items-center rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold", TONE_PILL_CLS[seg.tone])}>
+                  {seg.tone === "pass"
+                    ? `Qualifiées → ${stage.nextStageLabel ?? "3D"}`
+                    : seg.tone === "accent"
+                      ? "En réserve"
+                      : "Écartées CPU"}
+                </span>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    );
+  }
+
+  // 4. Chai-1 Express — Structured screening table with pLDDT bar & threshold
+  if (stage.id === "chai_express") {
+    return (
+      <table className="w-full border-collapse text-left text-[12.5px]">
+        <thead className="sticky top-0 z-10 border-b border-[var(--border)] bg-[var(--bg-surface)] text-[10.5px] font-semibold tracking-[0.03em] text-[var(--text-muted)] uppercase">
+          <tr>
+            <th className="py-2.5 pr-3 pl-5">Candidat Express ({stage.artifacts.length})</th>
+            <th className="px-3 py-2.5">pLDDT Express</th>
+            <th className="px-3 py-2.5">Seuil Express</th>
+            <th className="py-2.5 pr-5 pl-3 text-right">Décision</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-[var(--border)]/50">
+          {stage.artifacts.map((art, i) => (
+            <tr key={`${art.name}-${i}`} className="transition-colors hover:bg-[var(--bg-hover)]/50">
+              <td className="font-mono-num py-2.5 pr-3 pl-5 font-medium text-[var(--text-primary)]">
+                {art.name}
+              </td>
+              <td className="font-mono-num px-3 py-2.5">
+                {art.plddt != null ? (
+                  <span className="inline-flex items-center gap-2 font-medium text-[var(--text-primary)]">
+                    <span className="h-2 w-2 rounded-full" style={{ backgroundColor: plddtColor(art.plddt) }} />
+                    <span className="w-9">{art.plddt.toFixed(1)}</span>
+                    <MetricBar value={art.plddt} max={100} tone={art.plddt >= 75 ? "pass" : "muted"} />
+                  </span>
+                ) : "—"}
+              </td>
+              <td className="font-mono-num px-3 py-2.5 text-[var(--text-muted)]">≥ 75.0</td>
+              <td className="py-2.5 pr-5 pl-3 text-right">
+                <span className={cn("inline-flex items-center rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold", TONE_PILL_CLS[art.tone])}>
+                  {art.badge}
+                </span>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    );
+  }
+
+  // 5–11. Scoring stages (Chai-1 HQ, Refine, Allostery, Switch, Boltz-2, Maturation, MD)
+  const candidates = stage.stageCandidates;
+
   if (stage.id === "allostery") {
     return (
       <table className="w-full border-collapse text-left text-[12.5px]">
@@ -765,7 +831,7 @@ function StageSpecificCandidateTable({
     );
   }
 
-  // Default 3D validation table: Chai-1 HQ & Auto-Refine
+  // Chai-1 HQ & Auto-Refine
   return (
     <table className="w-full border-collapse text-left text-[12.5px]">
       <thead className="sticky top-0 z-10 border-b border-[var(--border)] bg-[var(--bg-surface)] text-[10.5px] font-semibold tracking-[0.03em] text-[var(--text-muted)] uppercase">

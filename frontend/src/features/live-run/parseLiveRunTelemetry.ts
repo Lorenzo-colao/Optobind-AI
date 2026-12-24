@@ -41,6 +41,13 @@ export interface StageBreakdownSegment {
 
 export interface StageArtifactItem {
   name: string;
+  lengthAa?: number | null;
+  hetatmCount?: number | null;
+  burialPct?: number | null;
+  plddt?: number | null;
+  seqCount?: number | null;
+  temperature?: number | null;
+  biasLabel?: string | null;
   detail: string;
   badge: string;
   tone: "pass" | "accent" | "warn" | "fail" | "muted";
@@ -196,10 +203,6 @@ function normalizeBreakdown(
   }));
 }
 
-/**
- * Pure, deterministic parser turning raw OptoBind job status & streaming log lines into
- * structured per-stage telemetry, flow counts, elimination breakdowns, and per-stage candidate tables.
- */
 export function parseLiveRunTelemetry(
   jobStatus: JobStatus | null,
   enabledMap?: Partial<Record<StageId, boolean>>,
@@ -242,9 +245,10 @@ export function parseLiveRunTelemetry(
     mdCount: 0,
   };
 
-  // Pre-filter specific rejection reasons
   const prefilterRejects: Array<{ label: string; count: number; tone: StageBreakdownSegment["tone"] }> = [];
   let mpnnSeqPerScaffold: number | null = null;
+  let mpnnTemp: number | null = null;
+  let mpnnBias: string | null = null;
 
   const candMap = new Map<string, LiveCandidateRecord>();
   let candOrder = 0;
@@ -256,7 +260,6 @@ export function parseLiveRunTelemetry(
     const line = logs[i];
     const detected = detectStageFromLine(line);
     if (detected) {
-      // Do not regress back to chai_hq when Auto-Refine / Switch / Maturation run internal Chai-1 re-validations
       const isInternalChaiReval =
         detected === "chai_hq" &&
         !line.toLowerCase().includes("module 3") &&
@@ -281,7 +284,6 @@ export function parseLiveRunTelemetry(
 
     const cleanLine = line.replace(/^\[(INFO|WARN|WARNING|ERROR|DEBUG)\]\s*/i, "").trim();
 
-    // ── Stage-specific artifact & funnel parsing ─────────────────────────────
     if (currentParsedStage === "boltzgen") {
       const mGen = /(\d+)\s+(?:squelettes?|designs?|backbones?)\s+(?:générés?|produits?)/i.exec(line);
       if (mGen) funnel.scaffoldsGenerated = Number(mGen[1]);
@@ -289,27 +291,41 @@ export function parseLiveRunTelemetry(
       if (mKept) funnel.scaffoldsKept = Number(mKept[1]);
       if (mGen || mKept) stageHighlights.boltzgen.push(cleanLine);
 
-      // Individual scaffold ready lines (real BoltzGen & RFdiffusion logs)
       const mScafReady = /\[BOLTZGEN\]\s+([A-Za-z0-9_.-]+\.pdb)\s+prêt\s*\(([^)]+)\)/i.exec(line);
       if (mScafReady) {
+        const inner = mScafReady[2];
+        const lengthAa = extractFloat(inner, /(\d+)\s*AA/i);
+        const hetatmCount = extractFloat(inner, /(\d+)\s*atomes?\s*HETATM/i);
+        const burialPct = extractFloat(inner, /burial\s*[=:]\s*(\d+(?:\.\d+)?)\s*%?/i);
         stageArtifacts.boltzgen.push({
           name: mScafReady[1].replace(/\.pdb$/i, ""),
-          detail: mScafReady[2],
+          lengthAa,
+          hetatmCount,
+          burialPct,
+          detail: inner,
           badge: "Qualifié → MPNN",
           tone: "pass",
         });
       } else {
-        const mRfdScaf = /Scaffold\s*\[\d+\]\s*:\s*([^\s]+)\s*\((\d+\s*résidus[^)]*)\)/i.exec(line);
+        const mRfdScaf = /Scaffold\s*\[\d+\]\s*:\s*([^\s]+)\s*\((\d+)\s*résidus([^)]*)\)/i.exec(line);
         if (mRfdScaf) {
           stageArtifacts.boltzgen.push({
             name: mRfdScaf[1].replace(/\.pdb$/i, ""),
-            detail: mRfdScaf[2],
+            lengthAa: Number(mRfdScaf[2]),
+            hetatmCount: null,
+            burialPct: extractFloat(mRfdScaf[3], /burial\s*[=:]\s*(\d+(?:\.\d+)?)/i),
+            detail: `${mRfdScaf[2]} AA`,
             badge: "Qualifié → MPNN",
             tone: "pass",
           });
         }
       }
     } else if (currentParsedStage === "ligandmpnn") {
+      const mT = /\bT\s*[=:]\s*(\d+(?:\.\d+)?)/.exec(line);
+      if (mT) mpnnTemp = Number(mT[1]);
+      const mBias = /biais\s+([^)]+)/i.exec(line);
+      if (mBias) mpnnBias = mBias[1].trim();
+
       const mMult = /(\d+)\s+squelettes?\s*[×x*]\s*(\d+)\s+séquences?\s*=\s*(\d+)/i.exec(line);
       if (mMult) {
         if (funnel.scaffoldsKept === null) funnel.scaffoldsKept = Number(mMult[1]);
@@ -357,6 +373,7 @@ export function parseLiveRunTelemetry(
         const promoted = /promu|retenu|PASS/i.test(mExpItem[3]);
         stageArtifacts.chai_express.push({
           name: mExpItem[1],
+          plddt: Number(mExpItem[2]),
           detail: `pLDDT ${mExpItem[2]}`,
           badge: promoted ? "Promu → Chai-1 HQ" : "Écarté Express",
           tone: promoted ? "pass" : "muted",
@@ -368,7 +385,6 @@ export function parseLiveRunTelemetry(
       stageHighlights.maturation.push(cleanLine);
     }
 
-    // ── Per-candidate scientific metrics parsing ─────────────────────────────
     const vName = extractVariantName(line);
     if (vName) {
       const plddt = extractFloat(line, /pLDDT\s*[=:]\s*(\d+(?:\.\d+)?)/i);
@@ -436,7 +452,6 @@ export function parseLiveRunTelemetry(
           candMap.set(vName, rec);
         }
 
-        // Attribute candidate cleanly to the stage that logged it
         const attrStage: StageId =
           mdHoloLig !== null || mdScore !== null || isDemoted
             ? "md_reporting"
@@ -496,6 +511,35 @@ export function parseLiveRunTelemetry(
     }
   }
 
+  // Synthesize structured LigandMPNN rows from retained scaffolds / batch stats when MPNN ran
+  if (funnel.sequencesGenerated !== null) {
+    const perScaf = mpnnSeqPerScaffold ?? (funnel.scaffoldsKept ? Math.round(funnel.sequencesGenerated / funnel.scaffoldsKept) : funnel.sequencesGenerated);
+    if (stageArtifacts.boltzgen.length > 0) {
+      stageArtifacts.ligandmpnn = stageArtifacts.boltzgen.map((bg) => ({
+        name: bg.name,
+        lengthAa: bg.lengthAa ?? null,
+        seqCount: perScaf,
+        temperature: mpnnTemp,
+        biasLabel: mpnnBias ?? "Ligand + métal verrouillé",
+        detail: `${perScaf} séquences`,
+        badge: "Envoyées → suite",
+        tone: "accent",
+      }));
+    } else {
+      stageArtifacts.ligandmpnn = [
+        {
+          name: `Lot complet (${funnel.scaffoldsKept ?? "—"} squelettes)`,
+          seqCount: funnel.sequencesGenerated,
+          temperature: mpnnTemp,
+          biasLabel: mpnnBias ?? "Ligand + métal verrouillé",
+          detail: `${funnel.sequencesGenerated} séquences`,
+          badge: "Envoyées → suite",
+          tone: "accent",
+        },
+      ];
+    }
+  }
+
   if (!activeStageId && !isCompleted && !isFailed && !isCancelled && stagesSeen.size > 0) {
     activeStageId = currentParsedStage;
   }
@@ -507,7 +551,6 @@ export function parseLiveRunTelemetry(
   funnel.boltz2Count = candidates.filter((c) => c.bindProb !== null).length;
   funnel.mdCount = candidates.filter((c) => c.mdHoloLig !== null || c.mdScore !== null).length;
 
-  // Compute live bests & champion
   let bestPlddt: number | null = null;
   let bestMrmsd: number | null = null;
   let bestSwitch: number | null = null;
@@ -548,7 +591,6 @@ export function parseLiveRunTelemetry(
 
   const sortedCandidates = sortCandidates(candidates);
 
-  // Determine enabled stages list so we know exact next stage routing for every stage!
   const enabledStageDefs = PIPELINE_STAGES.filter((st) =>
     enabledMap ? enabledMap[st.id] !== false : true,
   );
@@ -560,7 +602,6 @@ export function parseLiveRunTelemetry(
     return { id: nxt.id, shortLabel: nxt.shortLabel };
   };
 
-  // Build per-stage summaries with stage-scoped candidates, flow counts & breakdowns
   const activeIdx = activeStageId ? STAGE_ORDER.indexOf(activeStageId) : -1;
   const stages: LiveStageSummary[] = PIPELINE_STAGES.map((st, idx) => {
     const disabled = enabledMap ? enabledMap[st.id] === false : false;
@@ -586,7 +627,6 @@ export function parseLiveRunTelemetry(
 
     const nextStage = findNextEnabledStage(st.id);
 
-    // Filter candidates specifically belonging to THIS stage
     let stageCands: LiveCandidateRecord[] = [];
     if (st.id === "chai_hq") {
       stageCands = sortCandidates(
@@ -618,13 +658,16 @@ export function parseLiveRunTelemetry(
       );
     }
 
-    // Compute per-stage flow numbers (input → produced → passed / eliminated) & visual breakdown
     let inputCount: number | null = null;
     let producedCount: number | null = null;
     let passedCount: number | null = null;
     let eliminatedCount: number | null = null;
     let breakdown: StageBreakdownSegment[] = [];
-    const artifacts = [...stageArtifacts[st.id]];
+    const artifacts = stageArtifacts[st.id].map((a) =>
+      st.id === "ligandmpnn" && nextStage
+        ? { ...a, badge: `Qualifiées → ${nextStage.shortLabel}` }
+        : a,
+    );
 
     if (st.id === "boltzgen") {
       producedCount = funnel.scaffoldsGenerated;
@@ -733,7 +776,6 @@ export function parseLiveRunTelemetry(
         ? Math.min(100, Math.round((passedCount / denom) * 100))
         : null;
 
-    // Compact badge for left timeline
     let badgeText: string | null = null;
     if (st.id === "boltzgen" && (funnel.scaffoldsGenerated !== null || funnel.scaffoldsKept !== null)) {
       badgeText =
