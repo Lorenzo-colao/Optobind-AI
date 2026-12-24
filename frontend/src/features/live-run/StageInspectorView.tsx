@@ -371,34 +371,34 @@ export function StageInspectorView({
 
       {/* Stage Body: Always a REAL Structured Scientific Table — ZERO raw log dump! */}
       {hasStructuredTable ? (
-        <div className="min-h-0 flex-1 overflow-auto">
+        <div key={`table-${stage.id}`} className="min-h-0 flex-1 overflow-auto">
           <StageStructuredTable stage={stage} />
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col justify-center px-6 py-6">
+        <div key={`empty-${stage.id}`} className="flex min-h-0 flex-1 flex-col justify-center px-6 py-6">
           <div className="mx-auto w-full max-w-xl space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-[12.5px] font-medium text-[var(--text-primary)]">
                 {stage.state === "running" && isRunning ? (
-                  <>
+                  <span key="st-running" className="inline-flex items-center gap-2">
                     <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
                     <span>Calcul {stage.shortLabel} en cours…</span>
-                  </>
+                  </span>
                 ) : stage.skipReason ? (
-                  <>
+                  <span key="st-skipped" className="inline-flex items-center gap-2">
                     <AlertTriangle className="h-4 w-4 text-[var(--status-warn)]" />
                     <span className="text-[var(--status-warn)]">Étape ignorée par garde-fou</span>
-                  </>
+                  </span>
                 ) : stage.state === "done" ? (
-                  <>
+                  <span key="st-done" className="inline-flex items-center gap-2">
                     <CheckCircle2 className="h-4 w-4 text-[var(--status-pass)]" />
                     <span className="text-[var(--text-primary)]">Étape terminée (aucun nouveau candidat)</span>
-                  </>
+                  </span>
                 ) : (
-                  <>
+                  <span key="st-pending" className="inline-flex items-center gap-2">
                     <Clock className="h-4 w-4 text-[var(--text-muted)]" />
                     <span className="text-[var(--text-secondary)]">Étape en attente d’exécution</span>
-                  </>
+                  </span>
                 )}
               </div>
 

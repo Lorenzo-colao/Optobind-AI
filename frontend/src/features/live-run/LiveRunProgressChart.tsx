@@ -802,12 +802,16 @@ export function LiveRunProgressChart({ stage, telemetry }: LiveRunProgressChartP
 
       {hasChart ? (
         <div
+          key="live-chart-host"
           ref={elRef}
           className="min-h-[280px] w-full flex-1"
           aria-label={spec.title}
         />
       ) : (
-        <div className="flex min-h-[260px] flex-1 flex-col items-center justify-center gap-2 rounded-[12px] border border-[var(--border)]/60 bg-[var(--bg-subtle)]/30 px-6 text-center">
+        <div
+          key="live-chart-empty"
+          className="flex min-h-[260px] flex-1 flex-col items-center justify-center gap-2 rounded-[12px] border border-[var(--border)]/60 bg-[var(--bg-subtle)]/30 px-6 text-center"
+        >
           <div className="text-[13px] font-medium text-[var(--text-primary)]">
             Aucune donnée graphique pour {stage.shortLabel}
           </div>
