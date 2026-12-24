@@ -1698,6 +1698,9 @@ def analyze_fluorophore_photophysics(
         "n_safe_pi_stack": 0,
         "trp_pet_risk": False,
         "photophysics_score": None,
+        "hbond_anchor_positions": [],
+        "pi_anchor_positions": [],
+        "active_anchor_positions": [],
     }
 
     st = _load_structure_if_needed(pdb_path, structure)
@@ -1711,7 +1714,8 @@ def analyze_fluorophore_photophysics(
         model = st[0]
         prot_heavy_coords: list[np.ndarray] = []
         prot_donor_coords: list[np.ndarray] = []
-        pi_ring_groups: list[tuple[str, list[np.ndarray]]] = []
+        prot_donor_res_idx: list[int] = []
+        pi_ring_groups: list[tuple[int, str, list[np.ndarray]]] = []
         organic_ligands: list[tuple[int, int, str, list[tuple[np.ndarray, str]]]] = []
 
         _RING_ATOMS: dict[str, set[str]] = {
@@ -1722,12 +1726,14 @@ def analyze_fluorophore_photophysics(
             "TRP": {"CG", "CD1", "CD2", "NE1", "CE2", "CE3", "CZ2", "CZ3", "CH2"},
         }
 
+        prot_res_counter = 0
         for chain in model:
             for res in chain:
                 resn = res.resname.strip().upper()
                 if resn in _WATER_RESNAMES:
                     continue
                 if resn in _STD_AA_3:
+                    prot_res_counter += 1
                     ring_wanted = _RING_ATOMS.get(resn)
                     ring_pts: list[np.ndarray] = []
                     for atom in res:
@@ -1738,10 +1744,11 @@ def analyze_fluorophore_photophysics(
                         aname = atom.name.strip().upper()
                         if aname in _PROTEIN_HBOND_DONOR_ATOMS:
                             prot_donor_coords.append(atom.coord)
+                            prot_donor_res_idx.append(prot_res_counter)
                         if ring_wanted is not None and aname in ring_wanted:
                             ring_pts.append(atom.coord)
                     if ring_wanted is not None and len(ring_pts) >= 4:
-                        pi_ring_groups.append((resn, ring_pts))
+                        pi_ring_groups.append((prot_res_counter, resn, ring_pts))
                     continue
 
                 # Résidu HETATM non-eau : collecter atomes lourds organiques (hors ions métalliques purs)
@@ -1835,12 +1842,16 @@ def analyze_fluorophore_photophysics(
             if e == "O" or (e == "N" and degrees[i] <= 1)
         ]
         n_phenolate_hbonds = 0
+        hbond_anchor_positions: set[int] = set()
         if polar_head_indices and prot_donor_coords:
             donor_tree = cKDTree(np.asarray(prot_donor_coords, dtype=np.float64))
             head_coords = coords[polar_head_indices]
             hits = donor_tree.query_ball_point(head_coords, r=float(hbond_cutoff))
-            # Compter les couples uniques (donneur protéique, tête polaire)
+            # Compter les couples uniques (donneur protéique, tête polaire) + mémoriser les résidus ancres
             n_phenolate_hbonds = int(sum(len(h) for h in hits))
+            for h in hits:
+                for donor_i in h:
+                    hbond_anchor_positions.add(prot_donor_res_idx[donor_i])
 
         # 4. Confinement stérique de la cage hydrophobe + étau moléculaire 2 faces (sandwich π)
         cage_contacts = 0
@@ -1876,11 +1887,12 @@ def analyze_fluorophore_photophysics(
 
         # 4b. Stacking π–π / cation-π sûr (Phe, Tyr, His, Arg) & garde-fou PET face-à-face (Trp)
         n_safe_pi_stack = 0
+        pi_anchor_positions: set[int] = set()
         trp_pet_risk = False
         if pi_ring_groups and vt.shape[0] >= 3 and len(core_coords) >= 6:
             core_plane_n = vt[2]
             core_tree = cKDTree(core_coords)
-            for resn, ring_pts in pi_ring_groups:
+            for res_idx1, resn, ring_pts in pi_ring_groups:
                 r_arr = np.asarray(ring_pts, dtype=np.float64)
                 min_d = float(np.min(core_tree.query(r_arr)[0]))
                 if min_d > 4.2:
@@ -1899,6 +1911,7 @@ def analyze_fluorophore_photophysics(
                     # Phe / Tyr / His / Arg cation-π en stacking parallèle décalé ou T-shaped
                     if min_d <= 4.1 and (cos_planes >= 0.65 or resn in ("PHE", "ARG")):
                         n_safe_pi_stack += 1
+                        pi_anchor_positions.add(res_idx1)
 
         # 5. Score composite photophysique [0 - 100]
         # Cible H-bond calibrée sur 3 liaisons (6CZH/6CZI mFAP0/mFAP1 = 3–4 liaisons H)
@@ -1931,6 +1944,9 @@ def analyze_fluorophore_photophysics(
             "n_safe_pi_stack": n_safe_pi_stack,
             "trp_pet_risk": trp_pet_risk,
             "photophysics_score": round(score, 1),
+            "hbond_anchor_positions": sorted(hbond_anchor_positions),
+            "pi_anchor_positions": sorted(pi_anchor_positions),
+            "active_anchor_positions": sorted(hbond_anchor_positions | pi_anchor_positions),
         }
     except Exception as exc:
         _log.debug("[BIOPHYSICS] Erreur analyse photophysique fluorophore : %s", exc)

@@ -1173,6 +1173,7 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
         "contacts": 0,
         "ca_within_8a": 0,
         "enclosure_axes": 0,
+        "solid_angle_pct": 0.0,
         "r_over_rg": 9.99,
         "target_lig_dist": None,
         "min_clearance": 9.99,
@@ -1263,7 +1264,7 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
     n_contacts = len(contact_res)
     ca_within_8a = int(np.sum(np.linalg.norm(ca_arr - lig_com, axis=1) <= 8.0))
 
-    # Enceinte 3D : 6 demi-axes (±X, ±Y, ±Z) autour du barycentre ligand (atomes <= 8.0 Å)
+    # Enceinte 3D : 6 demi-axes (±X, ±Y, ±Z) + angle solide sphérique Fibonacci (64 directions, <= 9.5 Å)
     rel = prot_arr - lig_com
     rel_norm = np.linalg.norm(rel, axis=1)
     near_mask = (rel_norm > 1e-6) & (rel_norm <= 8.0)
@@ -1277,6 +1278,18 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
     if len(near_unit) > 0:
         dots = near_unit @ axes.T  # (N_near, 6)
         enclosure_axes = int(np.sum(np.max(dots, axis=0) >= 0.45))
+
+    near_95_mask = (rel_norm > 1e-6) & (rel_norm <= 9.5)
+    near_95_unit = rel[near_95_mask] / rel_norm[near_95_mask, None]
+    solid_angle_pct = 0.0
+    if len(near_95_unit) > 0:
+        idx_s = np.arange(64, dtype=np.float64)
+        phi_s = np.pi * (3.0 - np.sqrt(5.0))
+        ys = 1.0 - (idx_s / 63.0) * 2.0
+        rs = np.sqrt(np.maximum(0.0, 1.0 - ys * ys))
+        ths = phi_s * idx_s
+        sphere_dirs = np.stack([np.cos(ths) * rs, ys, np.sin(ths) * rs], axis=1)
+        solid_angle_pct = float(np.mean(np.max(sphere_dirs @ near_95_unit.T, axis=1) >= 0.80) * 100.0)
 
     # Distance cible <-> fluorophore + intégrité coordination métallique (si ion présent)
     target_lig_dist: float | None = None
@@ -1311,8 +1324,8 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
     depth_pts = 20.0 * max(0.0, min(1.0, (1.55 - r_over_rg) / 1.05))
     score = encl_pts + contact_pts + shell_pts + depth_pts
 
-    # Pénalités strictes universelles anti-effondrement & anti-ligand posé en surface / demi-ouvert :
-    # 0. Fluorophore exposé en surface externe ou poche demi-ouverte (cible : Cα <= 8 Å >= 9, enceinte = 6/6)
+    # Pénalités strictes universelles anti-effondrement & anti-ligand posé en surface / gouttière ouverte :
+    # 0. Fluorophore exposé en surface externe ou poche demi-ouverte (cible : Cα <= 8 Å >= 9, enceinte 6/6, angle solide >= 85%)
     if ca_within_8a < 6:
         score -= 28.0
     elif ca_within_8a < 9:
@@ -1321,6 +1334,12 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
         score -= 22.0
     elif enclosure_axes < 6:
         score -= 8.0
+    if solid_angle_pct < 75.0:
+        score -= 14.0
+    elif solid_angle_pct < 85.0:
+        score -= 6.0
+    if r_over_rg > 0.85:
+        score -= 10.0
     # 1. Clashs protéine↔ligand (< 2.2 Å) : un squelette qui écrase le fluorophore s'effondre en Chai-1
     if n_clashes > 0:
         score -= (8.0 * n_clashes + 15.0 * n_severe_clashes)
@@ -1342,6 +1361,7 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
         "contacts": n_contacts,
         "ca_within_8a": ca_within_8a,
         "enclosure_axes": enclosure_axes,
+        "solid_angle_pct": round(solid_angle_pct, 1),
         "r_over_rg": round(r_over_rg, 2),
         "target_lig_dist": round(target_lig_dist, 2) if target_lig_dist is not None else None,
         "min_clearance": round(min_clearance, 2),

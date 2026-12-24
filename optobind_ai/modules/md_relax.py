@@ -317,6 +317,14 @@ def select_md_candidates(
             max_target_reporter_dist_a=max_dist,
         )
 
+    def _near_viable(v: ValidationResult) -> bool:
+        return is_geometrically_viable_biosensor(
+            v,
+            has_metal_target=has_metal,
+            min_metal_bonds=min_metal,
+            max_target_reporter_dist_a=max_dist + 2.5,
+        )
+
     def _fold_consensus_ok(v: ValidationResult) -> int:
         if v.boltz2_chai_rmsd is not None and float(v.boltz2_chai_rmsd) > 3.0:
             return 0
@@ -324,16 +332,43 @@ def select_md_candidates(
             return 0
         return 1
 
+    def _pose_tight_ok(v: ValidationResult) -> int:
+        if v.boltz2_ligand_shift_a is None:
+            return 0
+        return 1 if float(v.boltz2_ligand_shift_a) <= 2.5 else 0
+
+    def _pose_ok(v: ValidationResult) -> int:
+        # Exclut les désaccords majeurs de poche Boltz-2 vs Chai-1 (ex. LigΔ = 6.9 Å ou 20.6 Å)
+        if v.boltz2_ligand_shift_a is None:
+            return 1
+        return 1 if float(v.boltz2_ligand_shift_a) <= 4.5 else 0
+
+    def _positive_switch_ok(v: ValidationResult) -> int:
+        # Évite d'envoyer en MD un biosenseur inversé (ΔPhoto < 0, ex. -51.1) avant un vrai switch ON/OFF
+        if v.delta_photophysics_on_off is None:
+            return 1
+        return 1 if float(v.delta_photophysics_on_off) > 0.0 else 0
+
+    def _md_blend_score(v: ValidationResult) -> float:
+        b2 = float(v.boltz2_consensus_score or 0.0)
+        comp = float(v.composite_score or 0.0)
+        sw = float(v.allosteric_switch_score or 0.0)
+        prob_bonus = 10.0 * float(v.boltz2_bind_prob or 0.0)
+        return round(0.45 * b2 + 0.35 * comp + 0.20 * sw + prob_bonus, 2)
+
     ranked = sorted(
         eligible,
         key=lambda v: (
             1 if v.passed else 0,
+            1 if (_viable(v) and _fold_consensus_ok(v) and _pose_ok(v) and _positive_switch_ok(v)) else 0,
+            1 if (_near_viable(v) and _fold_consensus_ok(v) and _pose_tight_ok(v) and _positive_switch_ok(v)) else 0,
+            1 if (_pose_ok(v) and _positive_switch_ok(v) and _fold_consensus_ok(v)) else 0,
             1 if _viable(v) else 0,
             _fold_consensus_ok(v),
+            _pose_ok(v),
+            _positive_switch_ok(v),
             1 if v.allosteric_switch_score is not None else 0,
-            float(v.boltz2_consensus_score or 0.0),
-            float(v.allosteric_switch_score or 0.0),
-            float(v.composite_score or 0.0),
+            _md_blend_score(v),
             float(v.plddt_mean or 0.0),
         ),
         reverse=True,
@@ -343,23 +378,26 @@ def select_md_candidates(
         v for v in eligible
         if _viable(v)
         and _fold_consensus_ok(v) == 1
+        and _pose_ok(v) == 1
+        and _positive_switch_ok(v) == 1
         and v.allosteric_switch_score is not None
         and float(v.allosteric_switch_score) >= 20.0
     ]
     if sw_viable:
-        # 1. Meilleur champion combiné Boltz-2 + Switch (ex. mutant de Maturation à P(bind)>=0.45 + Switch>=20)
+        # 1. Meilleur champion combiné Boltz-2 + Switch positif (pose <= 4.5 Å, ΔPhoto > 0)
         b2_sw = [v for v in sw_viable if v.boltz2_consensus_score is not None]
         if b2_sw:
             best_combo = max(
                 b2_sw,
                 key=lambda v: (
+                    _pose_tight_ok(v),
                     1 if (v.boltz2_bind_prob is not None and float(v.boltz2_bind_prob) >= 0.45) else 0,
                     float(v.boltz2_consensus_score or 0.0) + 0.5 * float(v.allosteric_switch_score or 0.0),
                     float(v.composite_score or 0.0),
                 ),
             )
             must_include.append(best_combo)
-        # 2. Meilleur Switch pur
+        # 2. Meilleur Switch pur positif (pose cohérente)
         best_sw = max(
             sw_viable,
             key=lambda v: (
@@ -370,6 +408,27 @@ def select_md_candidates(
         )
         if best_sw not in must_include:
             must_include.append(best_sw)
+
+    # 3. Garantir aussi le meilleur variant consensus serré (LigΔ <= 2.5 Å, ΔPhoto > 0, ex. Maturation 3xx)
+    tight_consensus_pool = [
+        v for v in eligible
+        if _near_viable(v)
+        and _fold_consensus_ok(v) == 1
+        and _pose_tight_ok(v) == 1
+        and _positive_switch_ok(v) == 1
+    ]
+    if tight_consensus_pool:
+        best_tight = max(
+            tight_consensus_pool,
+            key=lambda v: (
+                1 if _viable(v) else 0,
+                1 if (v.boltz2_bind_prob is not None and float(v.boltz2_bind_prob) >= 0.45) else 0,
+                _md_blend_score(v),
+                float(v.composite_score or 0.0),
+            ),
+        )
+        if best_tight not in must_include:
+            must_include.append(best_tight)
 
     return select_diverse_top_k(
         ranked,

@@ -702,25 +702,33 @@ def merge_aa_biases(
 
 
 def build_pocket_maturation_fixed_positions(
-    pdb_path        : Path | None,
-    n_res           : int,
-    motif_positions : list[int],
+    pdb_path            : Path | None,
+    n_res               : int,
+    motif_positions     : list[int],
     *,
-    shell_cutoff    : float = 5.5,
-    min_open        : int = 4,
-    max_open        : int = 12,
-    extra_defects   : set[int] | None = None,
+    shell_cutoff        : float = 5.5,
+    min_open            : int = 4,
+    max_open            : int = 12,
+    extra_defects       : set[int] | None = None,
+    protected_positions : set[int] | None = None,
 ) -> tuple[list[int], list[int]]:
     """
     Construit un masque ultra-chirurgical pour la **maturation d'affinité & photophysique
     guidée par Boltz-2 (Module 3quater)** : verrouille ~90–94 % de la protéine (motif + cœur
-    structural validé) et n'ouvre que les 4–12 résidus directement en contact avec le
-    fluorophore (≤ ``shell_cutoff`` Å, hors motif), triés du plus proche au plus éloigné.
+    structural validé + ancres photophysiques actives ``protected_positions``) et n'ouvre que
+    les 4–12 résidus directement en contact avec le fluorophore (≤ ``shell_cutoff`` Å, hors
+    motif et hors ancres protégées), triés du plus proche au plus éloigné.
     """
     if n_res <= 0:
         return [], []
     valid_range = set(range(1, n_res + 1))
     motif_set = {int(p) for p in motif_positions if 1 <= int(p) <= n_res}
+    defect_set = {int(p) for p in (extra_defects or set()) if 1 <= int(p) <= n_res}
+    # Les défauts explicites (BUNS / clash) restent toujours éditables même s'ils étaient protégés
+    protected_set = {
+        int(p) for p in (protected_positions or set())
+        if 1 <= int(p) <= n_res
+    } - motif_set - defect_set
 
     # Trier les résidus de la coquille par distance minimale croissante au fluorophore
     dist_by_pos: dict[int, float] = {}
@@ -781,23 +789,38 @@ def build_pocket_maturation_fixed_positions(
         except Exception:
             dist_by_pos = {}
 
-    shell_sorted = [p for p, d in sorted(dist_by_pos.items(), key=lambda kv: (kv[1], kv[0])) if d <= shell_cutoff]
+    all_sorted = [p for p, _ in sorted(dist_by_pos.items(), key=lambda kv: (kv[1], kv[0]))]
+    shell_sorted = [
+        p for p, d in sorted(dist_by_pos.items(), key=lambda kv: (kv[1], kv[0]))
+        if d <= shell_cutoff and p not in protected_set
+    ]
     if len(shell_sorted) < min_open and dist_by_pos:
-        shell_sorted = [p for p, _ in sorted(dist_by_pos.items(), key=lambda kv: (kv[1], kv[0]))[:min_open]]
+        # Compléter d'abord avec la 2e couronne non protégée (jusqu'à 7.5 Å) avant de toucher aux ancres
+        ext_unprot = [
+            p for p in all_sorted
+            if p not in protected_set and p not in shell_sorted and dist_by_pos[p] <= max(shell_cutoff + 2.0, 7.5)
+        ]
+        shell_sorted.extend(ext_unprot[: max(0, min_open - len(shell_sorted))])
+    if len(shell_sorted) < min_open and dist_by_pos:
+        # Dernier recours si la poche entière est verrouillée : libérer les ancres les plus éloignées
+        fallback_prot = [p for p in reversed(all_sorted) if p not in shell_sorted]
+        shell_sorted.extend(fallback_prot[: max(0, min_open - len(shell_sorted))])
 
     open_list: list[int] = list(shell_sorted[:max_open])
-    if extra_defects:
+    if defect_set:
         # Toujours ouvrir jusqu'à 2 défauts majeurs (BUNS poche / DP liability hors motif)
         # même si la coquille atteint déjà max_open (évite de garder ARG116:NE / DP108 figés).
         added_def = 0
-        for d_pos in sorted(extra_defects):
+        for d_pos in sorted(defect_set):
             if d_pos in valid_range and d_pos not in motif_set and d_pos not in open_list:
                 if len(open_list) < max_open or added_def < 2:
                     open_list.append(d_pos)
                     added_def += 1
 
     if not open_list:
-        fallback = [p for p in range(1, n_res + 1) if p not in motif_set][:min_open]
+        fallback = [p for p in range(1, n_res + 1) if p not in motif_set and p not in protected_set][:min_open]
+        if not fallback:
+            fallback = [p for p in range(1, n_res + 1) if p not in motif_set][:min_open]
         open_list = fallback
 
     open_set = set(open_list)
@@ -1592,10 +1615,16 @@ def score_maturation_mutant(st: ValidationResult) -> float:
         pose_bonus -= 15.0
     bind_bonus = 35.0 * prob + (5.0 if prob >= 0.45 else 0.0)
     photo_bonus = (
-        0.18 * min(100.0, max(0.0, photo))
-        + (4.0 if (photo >= 45.0 and twist <= 25.0) else 0.0)
+        0.22 * min(100.0, max(0.0, photo))
+        + (6.0 if (st.photophysics_score is not None and photo >= 40.0) else 0.0)
+        + (4.0 if (st.photophysics_score is not None and photo >= 45.0 and twist <= 25.0) else 0.0)
         + (3.0 if ph_hb >= 1 else 0.0)
     )
+    if st.photophysics_score is not None:
+        if photo < 30.0:
+            photo_bonus -= 8.0
+        elif photo < 38.0:
+            photo_bonus -= 4.0
     return round(0.55 * cons + pose_bonus + bind_bonus + dg_bonus + photo_bonus, 2)
 
 
@@ -1900,6 +1929,26 @@ def _run_boltz2_pocket_maturation_round(
             target_pdb=target_pdb,
         )
         defects = _parse_defect_residue_indices(parent, n_res)
+        # Verrouillage automatique des ancres photophysiques actives du parent lorsque Photo >= 45 :
+        # évite que la maturation casse les ponts H phénolate / l'étau π–π qui allumaient déjà le fluo.
+        photo_lock_pos: set[int] = set()
+        if (
+            is_biosensor_run
+            and parent.photophysics_score is not None
+            and float(parent.photophysics_score) >= 45.0
+            and parent.pdb_path
+            and Path(parent.pdb_path).is_file()
+        ):
+            p_info = analyze_fluorophore_photophysics(parent.pdb_path)
+            hb_anchors = [int(x) for x in (p_info.get("hbond_anchor_positions") or []) if 1 <= int(x) <= n_res]
+            pi_anchors = [int(x) for x in (p_info.get("pi_anchor_positions") or []) if 1 <= int(x) <= n_res]
+            # Priorité aux ponts H phénolate puis au stacking sûr (plafonné à 5 AA pour garder la poche plastique)
+            ordered_anchors: list[int] = []
+            for pos in hb_anchors + pi_anchors:
+                if pos not in ordered_anchors and pos not in motif_pos and pos not in defects:
+                    ordered_anchors.append(pos)
+            photo_lock_pos = set(ordered_anchors[:5])
+
         fixed_pos, redesign_pos = build_pocket_maturation_fixed_positions(
             mat_pdb,
             n_res,
@@ -1908,6 +1957,7 @@ def _run_boltz2_pocket_maturation_round(
             min_open=4,
             max_open=int(ref_cfg.get("maturation_max_open", 12)),
             extra_defects=defects,
+            protected_positions=photo_lock_pos,
         )
 
         # Biais photophysique renforcé (étau π-π + pont H phénolate) + biais négatif Apo éventuel
@@ -1930,7 +1980,7 @@ def _run_boltz2_pocket_maturation_round(
         merged_bias = merge_aa_biases(photo_bias, neg_bias, max_abs_bias=2.5)
 
         logger.info(
-            "    • Maturation Parent #%d : %s (B2_Cons=%s, P(bind)=%s, LigΔ=%s Å, Switch=%s, Photo=%s) → %d/%d AA coquille fluo ouverts (π-π:%d, H-bond:%d, cage:%d, negApo:%d, src=%s)",
+            "    • Maturation Parent #%d : %s (B2_Cons=%s, P(bind)=%s, LigΔ=%s Å, Switch=%s, Photo=%s) → %d/%d AA coquille fluo ouverts (π-π:%d, H-bond:%d, cage:%d, photoLock:%d, negApo:%d, src=%s)",
             rank_i,
             parent.sequence.name,
             f"{parent.boltz2_consensus_score:.1f}" if parent.boltz2_consensus_score is not None else "N/A",
@@ -1943,6 +1993,7 @@ def _run_boltz2_pocket_maturation_round(
             len(p_stats["pi_stack_positions"]),
             len(p_stats["hbond_positions"]),
             len(p_stats.get("hydrophobic_cage_positions", [])),
+            len(photo_lock_pos),
             len(neg_bias),
             "Boltz-2" if use_b2_geom else "Chai-1",
         )

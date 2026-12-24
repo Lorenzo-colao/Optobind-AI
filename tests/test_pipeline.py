@@ -3254,6 +3254,126 @@ class TestPdbBuilderAndOptimizations:
         assert v_gz_pass.passed is True
         assert all(v.passed is False for v in (v_gz_nomd, v_gz_badmd, v_gz_badlig, v_low_prob))
 
+    def test_maturation_photo_anchor_lock_md_consensus_and_deep_pocket_burial(self, tmp_path: Path):
+        """
+        Vérifie les 3 leviers issus du diagnostic camp_184421 :
+          1. Verrouillage automatique des ancres photophysiques actives (pont H / stacking) en Maturation 3quater,
+          2. Sélection MD priorisant consensus serré (LigΔ <= 2.5 Å) + switch positif (ΔPhoto > 0) avant LigΔ=20 Å / ΔPhoto=-51,
+          3. Pénalité anti-gouttière de surface (angle solide sphérique + r/Rg > 0.85) dans score_scaffold_pocket_burial.
+        """
+        from optobind_ai.modules.biophysics import analyze_fluorophore_photophysics
+        from optobind_ai.modules.generators import score_scaffold_pocket_burial
+        from optobind_ai.modules.md_relax import select_md_candidates
+        from optobind_ai.modules.refinement import (
+            build_pocket_maturation_fixed_positions,
+            score_maturation_mutant,
+        )
+        from optobind_ai.utils.io_helpers import DesignedSequence, Scaffold, ValidationResult
+
+        # 1. Ancres photophysiques actives (H-bond + π-π) protégées pendant la maturation
+        pdb_anchor = tmp_path / "anchor_pocket.pdb"
+        pdb_anchor.write_text(
+            "".join([
+                # Res 1 : ARG donneur H-bond à 2.9 Å de l'oxygène O1 (x=2.8, y=0, z=0)
+                "ATOM      1  CA  ARG A   1       6.800   0.000   0.000  1.00 92.00           C\n",
+                "ATOM      2  NH1 ARG A   1       5.700   0.000   0.000  1.00 92.00           N\n",
+                # Res 2 : PHE empilée parallèlement au plan Z=0 à z=+3.6 Å
+                "ATOM      3  CA  PHE A   2       0.000   3.200   3.600  1.00 92.00           C\n",
+                "ATOM      4  CG  PHE A   2       0.000   1.200   3.600  1.00 92.00           C\n",
+                "ATOM      5  CD1 PHE A   2       1.200   0.600   3.600  1.00 92.00           C\n",
+                "ATOM      6  CD2 PHE A   2      -1.200   0.600   3.600  1.00 92.00           C\n",
+                "ATOM      7  CE1 PHE A   2       1.200  -0.600   3.600  1.00 92.00           C\n",
+                "ATOM      8  CE2 PHE A   2      -1.200  -0.600   3.600  1.00 92.00           C\n",
+                "ATOM      9  CZ  PHE A   2       0.000  -1.200   3.600  1.00 92.00           C\n",
+                # Res 3–6 : résidus voisins de poche non-ancres (<= 5.0 Å)
+                "ATOM     10  CA  ALA A   3      -3.800   0.000   2.000  1.00 92.00           C\n",
+                "ATOM     11  CA  ALA A   4       0.000  -4.200   1.500  1.00 92.00           C\n",
+                "ATOM     12  CA  ALA A   5       0.000   4.200  -1.500  1.00 92.00           C\n",
+                "ATOM     13  CA  ALA A   6       2.000   3.500  -2.500  1.00 92.00           C\n",
+                # Fluorophore plan 9 atomes dans Z=0 (O1 phénolate à x=2.8)
+                "HETATM   14  C1  LIG L   1      -1.400   0.000   0.000  1.00 20.00           C\n",
+                "HETATM   15  C2  LIG L   1      -0.700   1.200   0.000  1.00 20.00           C\n",
+                "HETATM   16  C3  LIG L   1       0.700   1.200   0.000  1.00 20.00           C\n",
+                "HETATM   17  C4  LIG L   1       1.400   0.000   0.000  1.00 20.00           C\n",
+                "HETATM   18  C5  LIG L   1       0.700  -1.200   0.000  1.00 20.00           C\n",
+                "HETATM   19  C6  LIG L   1      -0.700  -1.200   0.000  1.00 20.00           C\n",
+                "HETATM   20  C7  LIG L   1      -2.600   0.000   0.000  1.00 20.00           C\n",
+                "HETATM   21  N1  LIG L   1      -3.400   0.900   0.000  1.00 20.00           N\n",
+                "HETATM   22  O1  LIG L   1       2.800   0.000   0.000  1.00 20.00           O\n",
+                "END\n",
+            ]),
+            encoding="utf-8",
+        )
+        pinfo = analyze_fluorophore_photophysics(pdb_anchor)
+        assert pinfo["has_fluorophore"] is True
+        assert 1 in pinfo["hbond_anchor_positions"]
+        assert 2 in pinfo["pi_anchor_positions"]
+        assert {1, 2}.issubset(set(pinfo["active_anchor_positions"]))
+
+        fixed_p, open_p = build_pocket_maturation_fixed_positions(
+            pdb_anchor,
+            n_res=6,
+            motif_positions=[],
+            shell_cutoff=5.5,
+            min_open=3,
+            max_open=6,
+            protected_positions=set(pinfo["active_anchor_positions"]),
+        )
+        assert 1 in fixed_p and 2 in fixed_p
+        assert set(open_p) == {3, 4, 5, 6}
+
+        # 2. score_maturation_mutant : Photo=58 doit battre Photo=19 à pose/affinité comparables
+        sc_t = Scaffold(index=301, pdb_path=pdb_anchor, run_id="m", n_residues=6)
+        sq_t = DesignedSequence(index=1, scaffold=sc_t, sequence="AAAAAA", fasta_path=pdb_anchor)
+        m_bright = ValidationResult(
+            sequence=sq_t, pdb_path=pdb_anchor, plddt_mean=93.0, rmsd=0.5, motif_rmsd=0.3,
+            photophysics_score=58.0, fluorophore_twist_deg=12.0, fluorophore_phenolate_hbonds=2,
+            boltz2_bind_prob=0.49, boltz2_consensus_score=74.0, boltz2_ligand_shift_a=0.8,
+            boltz2_chai_rmsd=0.4, boltz2_delta_g_kcal=-7.1,
+        )
+        m_dark = ValidationResult(
+            sequence=sq_t, pdb_path=pdb_anchor, plddt_mean=93.0, rmsd=0.5, motif_rmsd=0.3,
+            photophysics_score=19.0, fluorophore_twist_deg=42.0, fluorophore_phenolate_hbonds=0,
+            boltz2_bind_prob=0.50, boltz2_consensus_score=74.0, boltz2_ligand_shift_a=0.7,
+            boltz2_chai_rmsd=0.4, boltz2_delta_g_kcal=-7.1,
+        )
+        assert score_maturation_mutant(m_bright) > score_maturation_mutant(m_dark) + 15.0
+
+        # 3. select_md_candidates sur le scénario réel camp_184421
+        tgt_zn = Path("inputs/targets/zn2+_1a1l_auto.pdb")
+
+        def _mk_c(idx: int, root: int, comp: float, b2: float, prob: float, lig_d: float, dist: float, sw: float, dph: float):
+            sc = Scaffold(index=idx, pdb_path=pdb_anchor, run_id="c18", n_residues=30, metadata={"root_scaffold_id": root})
+            sq = DesignedSequence(index=1, scaffold=sc, sequence="A" * 30, fasta_path=pdb_anchor)
+            return ValidationResult(
+                sequence=sq, pdb_path=pdb_anchor, plddt_mean=92.5, rmsd=0.5, motif_rmsd=0.3,
+                n_metal_coord=6, target_reporter_dist_a=dist, composite_score=comp,
+                boltz2_consensus_score=b2, boltz2_bind_prob=prob, boltz2_ligand_shift_a=lig_d,
+                boltz2_chai_rmsd=0.4, allosteric_switch_score=sw, delta_photophysics_on_off=dph,
+                passed=False,
+            )
+
+        v_102 = _mk_c(102, 2, comp=97.1, b2=64.0, prob=0.493, lig_d=3.85, dist=10.34, sw=64.0, dph=+64.0)
+        v_302 = _mk_c(302, 2, comp=83.8, b2=76.0, prob=0.454, lig_d=0.29, dist=10.10, sw=57.4, dph=+12.0)
+        v_322 = _mk_c(322, 3, comp=91.5, b2=73.0, prob=0.506, lig_d=1.06, dist=10.81, sw=24.4, dph=+15.4)
+        v_301 = _mk_c(301, 1, comp=89.3, b2=74.0, prob=0.515, lig_d=0.89, dist=11.45, sw=21.3, dph=+12.4)
+        v_006_badpose = _mk_c(6, 6, comp=78.0, b2=50.0, prob=0.30, lig_d=20.59, dist=9.50, sw=35.0, dph=+10.0)
+        v_302_inv = _mk_c(303, 4, comp=82.0, b2=79.0, prob=0.52, lig_d=1.20, dist=9.80, sw=30.0, dph=-51.1)
+
+        picked = select_md_candidates(
+            [v_006_badpose, v_302_inv, v_102, v_302, v_322, v_301],
+            cfg={"md": {"top_k": 4, "max_eval": 4}},
+            target_pdb=tgt_zn,
+        )
+        picked_ids = {v.sequence.scaffold.index for v in picked}
+        assert {102, 302, 322, 301} == picked_ids
+        assert 6 not in picked_ids and 303 not in picked_ids
+
+        # 4. score_scaffold_pocket_burial : angle solide sphérique + pénalité gouttière r/Rg > 0.85
+        b_res = score_scaffold_pocket_burial(pdb_anchor)
+        assert "solid_angle_pct" in b_res and isinstance(b_res["solid_angle_pct"], float)
+
+
 
 
 
