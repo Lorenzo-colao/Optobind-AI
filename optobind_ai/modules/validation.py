@@ -344,9 +344,13 @@ def _score_and_build_validation_result(
                         sasa_tmp[idx_aa] = float(getattr(res, "sasa", 0.0) or 0.0)
             if sasa_tmp:
                 res_sasa_map = sasa_tmp
+    from optobind_ai.modules.biophysics import find_target_motif_positions_in_sequence
+    exempt_motif_pos = set(motif_positions) | find_target_motif_positions_in_sequence(
+        seq.sequence, target_pdb
+    )
     liab_info = analyze_sequence_liabilities(
         seq.sequence,
-        exempt_positions=set(motif_positions),
+        exempt_positions=exempt_motif_pos,
         check_n_glyco=bool(cfg.get("check_n_glyco", False)),
         include_weak_motifs=True,
         helix_positions=ss_info.get("helix_positions"),

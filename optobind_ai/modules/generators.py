@@ -2069,6 +2069,7 @@ def run_boltzgen(
     if len(staged) > n_variants and any_lig:
         max_r_rg = float(cfg.get("boltzgen_max_r_over_rg", 0.85))
         min_solid_angle = float(cfg.get("boltzgen_min_solid_angle_pct", 88.0))
+        max_bg_clashes = int(cfg.get("boltzgen_max_clashes", 2))
         min_coord_hard = int(cfg.get("boltzgen_min_metal_coord", 4))
         has_metal_tgt = bool(target_pdb and target_pdb.is_file() and detect_target_metals(target_pdb))
         kept_items, dropped_items, n_hard_ok = select_boltzgen_scaffolds_with_bounds(
@@ -2078,13 +2079,15 @@ def run_boltzgen(
             min_metal_coord=min_coord_hard,
             max_r_over_rg=max_r_rg,
             min_solid_angle_pct=min_solid_angle,
+            max_clashes=max_bg_clashes,
         )
         logger.info(
-            "  🎯 [BOLTZGEN POCKET FILTER] Classement 3D de %d squelettes (%d passent bornes dures r/Rg≤%.2f, angle≥%.0f%%%s) → Top-%d cavités retenues (%d écartés) :",
+            "  🎯 [BOLTZGEN POCKET FILTER] Classement 3D de %d squelettes (%d passent bornes dures r/Rg≤%.2f, angle≥%.0f%%, clash≤%d%s) → Top-%d cavités retenues (%d écartés) :",
             len(staged),
             n_hard_ok,
             max_r_rg,
             min_solid_angle,
+            max_bg_clashes,
             f", coord≥{min_coord_hard}" if has_metal_tgt else "",
             len(kept_items),
             len(dropped_items),
@@ -2162,16 +2165,18 @@ def select_boltzgen_scaffolds_with_bounds(
     min_metal_coord: int = 4,
     max_r_over_rg: float = 0.85,
     min_solid_angle_pct: float = 88.0,
+    max_clashes: int = 2,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
     """
-    Trie et filtre les squelettes BoltzGen en appliquant des bornes dures 3D anti-surface :
+    Trie et filtre les squelettes BoltzGen en appliquant des bornes dures 3D anti-surface & anti-clash :
       - ``r_over_rg <= max_r_over_rg`` (défaut ``0.85``, élimine les sillons en bordure),
       - ``solid_angle_pct >= min_solid_angle_pct`` (défaut ``88.0 %``, élimine les gouttières ouvertes),
+      - ``n_clashes <= max_clashes`` (défaut ``2``, élimine les squelettes qui écrasent le ligand),
       - ``metal_coord >= min_metal_coord`` (défaut ``4`` si cible métallique avec métal présent).
     Les squelettes satisfaisant les bornes dures sont toujours classés devant les autres ;
     si au moins ``1`` squelette passe les bornes dures, aucun squelette hors-bornes n'est
-    retenu au-delà de ``n_variants`` (repli doux sur ``r/Rg <= 1.0`` + métal intact uniquement
-    si 0 squelette ne passe les bornes strictes).
+    retenu au-delà de ``n_variants`` (repli doux sur ``r/Rg <= 1.0`` + métal intact + peu de clashs
+    uniquement si 0 squelette ne passe les bornes strictes).
     """
     def _passes_metal(b: dict[str, Any]) -> bool:
         if has_metal_target and b.get("metal_coord") is not None:
@@ -2184,11 +2189,15 @@ def select_boltzgen_scaffolds_with_bounds(
             return False
         if b.get("solid_angle_pct") is not None and float(b["solid_angle_pct"]) < min_solid_angle_pct:
             return False
+        if int(b.get("n_clashes", 0)) > max_clashes:
+            return False
         return _passes_metal(b)
 
     def _passes_relaxed(it: dict[str, Any]) -> bool:
         b = it.get("burial") or {}
         if float(b.get("r_over_rg", 9.9)) > max(1.0, max_r_over_rg):
+            return False
+        if int(b.get("n_clashes", 0)) > max_clashes + 2:
             return False
         return _passes_metal(b)
 

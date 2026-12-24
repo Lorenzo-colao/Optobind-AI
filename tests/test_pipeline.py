@@ -3378,16 +3378,38 @@ class TestPdbBuilderAndOptimizations:
         assert "solid_angle_pct" in b_res and isinstance(b_res["solid_angle_pct"], float)
 
         staged_mock = [
-            {"id": "deep", "burial": {"pocket_burial_score": 88.0, "solid_angle_pct": 92.0, "r_over_rg": 0.68, "contacts": 15, "metal_coord": 6}},
-            {"id": "groove", "burial": {"pocket_burial_score": 78.0, "solid_angle_pct": 82.0, "r_over_rg": 0.88, "contacts": 13, "metal_coord": 6}},
-            {"id": "surface", "burial": {"pocket_burial_score": 45.0, "solid_angle_pct": 60.0, "r_over_rg": 1.05, "contacts": 8, "metal_coord": 6}},
+            {"id": "deep", "burial": {"pocket_burial_score": 88.0, "solid_angle_pct": 92.0, "r_over_rg": 0.68, "contacts": 15, "metal_coord": 6, "n_clashes": 0}},
+            {"id": "clashing_deep", "burial": {"pocket_burial_score": 0.0, "solid_angle_pct": 100.0, "r_over_rg": 0.77, "contacts": 23, "metal_coord": 6, "n_clashes": 31}},
+            {"id": "groove", "burial": {"pocket_burial_score": 78.0, "solid_angle_pct": 82.0, "r_over_rg": 0.88, "contacts": 13, "metal_coord": 6, "n_clashes": 0}},
+            {"id": "surface", "burial": {"pocket_burial_score": 45.0, "solid_angle_pct": 60.0, "r_over_rg": 1.05, "contacts": 8, "metal_coord": 6, "n_clashes": 0}},
         ]
         kept_b, dropped_b, n_hard = select_boltzgen_scaffolds_with_bounds(
-            staged_mock, n_variants=2, has_metal_target=True, min_metal_coord=4, max_r_over_rg=0.85, min_solid_angle_pct=88.0
+            staged_mock, n_variants=4, has_metal_target=True, min_metal_coord=4, max_r_over_rg=0.85, min_solid_angle_pct=88.0, max_clashes=2
         )
         assert n_hard == 1
         assert [x["id"] for x in kept_b] == ["deep"]
-        assert {x["id"] for x in dropped_b} == {"groove", "surface"}
+        assert {x["id"] for x in dropped_b} == {"clashing_deep", "groove", "surface"}
+
+        # 4b. Exemption exacte des liabilities DG dans le motif verrouillé EF-hand (DKDGDGTITTKE) même à offset aléatoire
+        from optobind_ai.modules.biophysics import (
+            analyze_sequence_liabilities,
+            find_target_motif_positions_in_sequence,
+        )
+        ef_pdb = tmp_path / "ef_motif.pdb"
+        ef_seq = "DKDGDGTITTKE"
+        _aa1_to_3 = {"D": "ASP", "K": "LYS", "G": "GLY", "T": "THR", "I": "ILE", "E": "GLU"}
+        ef_pdb.write_text(
+            "".join(
+                f"ATOM  {i:5d}  CA  {_aa1_to_3[aa]} A{i:4d}    {i * 3.8:8.3f}   0.000   0.000  1.00 90.00           C\n"
+                for i, aa in enumerate(ef_seq, 1)
+            ) + "END\n",
+            encoding="utf-8",
+        )
+        full_seq = ("EALK" * 14) + ef_seq + ("EALK" * 25)  # 56 + 12 + 100 = 168 AA (offset aléatoire 57..68)
+        ex_pos = find_target_motif_positions_in_sequence(full_seq, ef_pdb)
+        assert ex_pos == set(range(57, 69))
+        liab_res = analyze_sequence_liabilities(full_seq, exempt_positions=ex_pos)
+        assert liab_res["n_liabilities"] == 0 and len(liab_res["exempted"]) == 2
 
         # 5. Gate validation 3D : Burial < 85% rétrogradé PASS -> FAIL, Burial >= 85% conservé PASS
         v_buried = _mk_c(501, 10, comp=92.0, b2=78.0, prob=0.55, lig_d=1.1, dist=8.5, sw=45.0, dph=+25.0)

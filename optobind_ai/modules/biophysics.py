@@ -311,6 +311,80 @@ def _effective_nll_score(seq: Any) -> float:
     return sc
 
 
+def _extract_target_motif_substrings(target_pdb: Path | None) -> list[str]:
+    """
+    Extrait les séquences continues (≥ 4 AA) des résidus protéiques verrouillés dans
+    ``target_pdb`` (ex. boucle EF-hand Ca²⁺ ``DKDGDGTITTKE`` de 1CLL) afin d'exempter
+    avec 100 % de précision leurs liabilities intrinsèques même si l'insertion N-ter
+    BoltzGen est aléatoire (ex. ``50..62``) et sans fichier ``.trb``.
+    """
+    if not target_pdb or not Path(target_pdb).is_file():
+        return []
+    _aa3_to_1 = {
+        "ALA": "A", "CYS": "C", "ASP": "D", "GLU": "E", "PHE": "F",
+        "GLY": "G", "HIS": "H", "ILE": "I", "LYS": "K", "LEU": "L",
+        "MET": "M", "ASN": "N", "PRO": "P", "GLN": "Q", "ARG": "R",
+        "SER": "S", "THR": "T", "VAL": "V", "TRP": "W", "TYR": "Y",
+        "MSE": "M",
+    }
+    by_chain: dict[str, list[tuple[int, str]]] = {}
+    seen: set[tuple[str, int]] = set()
+    try:
+        for ln in Path(target_pdb).read_text(encoding="utf-8", errors="ignore").splitlines():
+            if not ln.startswith("ATOM  "):
+                continue
+            ch = ln[21:22].strip() or "A"
+            rname = ln[17:20].strip().upper()
+            aa1 = _aa3_to_1.get(rname)
+            if not aa1:
+                continue
+            try:
+                rseq = int(ln[22:26].strip())
+            except ValueError:
+                continue
+            if (ch, rseq) in seen:
+                continue
+            seen.add((ch, rseq))
+            by_chain.setdefault(ch, []).append((rseq, aa1))
+    except Exception:
+        return []
+
+    substrings: list[str] = []
+    for items in by_chain.values():
+        items.sort(key=lambda x: x[0])
+        cur: list[str] = []
+        prev_r: int | None = None
+        for rseq, aa1 in items:
+            if prev_r is not None and rseq != prev_r + 1:
+                if len(cur) >= 4:
+                    substrings.append("".join(cur))
+                cur = []
+            cur.append(aa1)
+            prev_r = rseq
+        if len(cur) >= 4:
+            substrings.append("".join(cur))
+    return substrings
+
+
+def find_target_motif_positions_in_sequence(
+    sequence: str,
+    target_pdb: Path | None,
+    motif_substrings: list[str] | None = None,
+) -> set[int]:
+    """Localise exactement les positions 1-based du motif cible verrouillé dans ``sequence``."""
+    clean_seq = "".join(aa for aa in str(sequence or "").upper() if aa in _STANDARD_AAS)
+    subs = motif_substrings if motif_substrings is not None else _extract_target_motif_substrings(target_pdb)
+    found: set[int] = set()
+    for sub in subs:
+        if not sub or len(sub) > len(clean_seq):
+            continue
+        start = clean_seq.find(sub)
+        while start != -1:
+            found.update(range(start + 1, start + 1 + len(sub)))
+            start = clean_seq.find(sub, start + 1)
+    return found
+
+
 def smart_pre_filter_sequences(
     sequences  : list[Any],
     target_pdb : Path | str,
@@ -390,14 +464,19 @@ def smart_pre_filter_sequences(
     # ex. motifs DG obligatoires dans une boucle EF-hand Ca²⁺ D-K-D-G-D-G).
     motif_cache: dict[int, set[int]] = {}
     contigs_hint = str(cfg.get("rfdiffusion", {}).get("contigs", "") or "")
+    target_motif_substrings = _extract_target_motif_substrings(tgt_p)
 
     def _get_motif_exempt_positions(seq_obj: Any) -> set[int]:
+        raw_s = getattr(seq_obj, "sequence", "")
+        seq_motif_hits = find_target_motif_positions_in_sequence(
+            raw_s, tgt_p, motif_substrings=target_motif_substrings
+        )
         scaf = getattr(seq_obj, "scaffold", None)
         if scaf is None:
-            return set()
+            return seq_motif_hits
         sc_idx = getattr(scaf, "index", -1)
         if sc_idx in motif_cache:
-            return motif_cache[sc_idx]
+            return motif_cache[sc_idx] | seq_motif_hits
         s_meta = getattr(scaf, "metadata", {}) or {}
         pos_set: set[int] = set()
         # En maturation / polissage / affinement local, exempter aussi les positions figées
@@ -408,12 +487,12 @@ def smart_pre_filter_sequences(
         if s_meta.get("motif_positions"):
             pos_set.update(int(p) for p in s_meta["motif_positions"])
             motif_cache[sc_idx] = pos_set
-            return pos_set
+            return pos_set | seq_motif_hits
         try:
             from optobind_ai.modules.sequencing import motif_positions_from_contigs
             pos_list = motif_positions_from_contigs(
                 contigs_hint or "auto",
-                len(getattr(seq_obj, "sequence", "")),
+                len(raw_s),
                 _log,
                 scaffold_pdb=getattr(scaf, "pdb_path", None),
                 target_pdb=tgt_p,
@@ -422,7 +501,7 @@ def smart_pre_filter_sequences(
         except Exception:
             pass
         motif_cache[sc_idx] = pos_set
-        return pos_set
+        return pos_set | seq_motif_hits
 
     for seq in sequences:
         # Exclure seq_00 si demandé (squelette poly-Gly RFdiffusion non optimisé),
