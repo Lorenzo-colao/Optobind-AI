@@ -327,6 +327,42 @@ def select_md_candidates(
             max_target_reporter_dist_a=max_dist + 2.5,
         )
 
+    any_b2 = any(
+        v.boltz2_consensus_score is not None
+        or v.boltz2_ligand_shift_a is not None
+        or v.boltz2_bind_prob is not None
+        for v in eligible
+    )
+    any_allo = any(
+        v.allosteric_switch_score is not None or v.delta_photophysics_on_off is not None
+        for v in eligible
+    )
+
+    def _b2_validated(v: ValidationResult) -> int:
+        if not any_b2:
+            return 1
+        return 1 if (
+            v.boltz2_consensus_score is not None
+            or v.boltz2_ligand_shift_a is not None
+            or v.boltz2_bind_prob is not None
+        ) else 0
+
+    def _allo_validated(v: ValidationResult) -> int:
+        if not any_allo:
+            return 1
+        return 1 if (
+            v.allosteric_switch_score is not None
+            or v.delta_photophysics_on_off is not None
+        ) else 0
+
+    def _clashes_ok(v: ValidationResult) -> int:
+        return 1 if int(v.n_clashes or 0) <= 1 else 0
+
+    def _burial_ok(v: ValidationResult) -> int:
+        if v.ligand_burial_pct is None:
+            return 1
+        return 1 if float(v.ligand_burial_pct) >= 85.0 else 0
+
     def _fold_consensus_ok(v: ValidationResult) -> int:
         if v.boltz2_chai_rmsd is not None and float(v.boltz2_chai_rmsd) > 3.0:
             return 0
@@ -341,35 +377,64 @@ def select_md_candidates(
 
     def _pose_ok(v: ValidationResult) -> int:
         # Exclut les désaccords majeurs de poche Boltz-2 vs Chai-1 (ex. LigΔ = 6.9 Å ou 20.6 Å)
+        # ET évite qu'un candidat jamais passé dans Boltz-2 (None) passe devant un candidat validé.
         if v.boltz2_ligand_shift_a is None:
-            return 1
+            return 0 if any_b2 else 1
         return 1 if float(v.boltz2_ligand_shift_a) <= 4.5 else 0
 
     def _positive_switch_ok(v: ValidationResult) -> int:
-        # Évite d'envoyer en MD un biosenseur inversé (ΔPhoto < 0, ex. -51.1) avant un vrai switch ON/OFF
+        # Évite d'envoyer en MD un biosenseur inversé (ΔPhoto < 0) ou non testé en Allostérie
+        # quand d'autres candidats ont un vrai switch positif vérifié.
         if v.delta_photophysics_on_off is None:
-            return 1
+            return 0 if any_allo else 1
         return 1 if float(v.delta_photophysics_on_off) > 0.0 else 0
 
     def _md_blend_score(v: ValidationResult) -> float:
         b2 = float(v.boltz2_consensus_score or 0.0)
         comp = float(v.composite_score or 0.0)
         sw = float(v.allosteric_switch_score or 0.0)
-        prob_bonus = 10.0 * float(v.boltz2_bind_prob or 0.0)
-        return round(0.45 * b2 + 0.35 * comp + 0.20 * sw + prob_bonus, 2)
+        photo = float(v.photophysics_score or 0.0)
+        prob_bonus = 15.0 * float(v.boltz2_bind_prob or 0.0)
+        return round(0.40 * b2 + 0.30 * comp + 0.18 * sw + 0.12 * photo + prob_bonus, 2)
 
     ranked = sorted(
         eligible,
         key=lambda v: (
             1 if v.passed else 0,
-            1 if (_viable(v) and _fold_consensus_ok(v) and _pose_ok(v) and _positive_switch_ok(v)) else 0,
-            1 if (_near_viable(v) and _fold_consensus_ok(v) and _pose_tight_ok(v) and _positive_switch_ok(v)) else 0,
-            1 if (_pose_ok(v) and _positive_switch_ok(v) and _fold_consensus_ok(v)) else 0,
+            1 if (
+                _viable(v)
+                and _b2_validated(v)
+                and _allo_validated(v)
+                and _clashes_ok(v)
+                and _burial_ok(v)
+                and _fold_consensus_ok(v)
+                and _pose_ok(v)
+                and _positive_switch_ok(v)
+            ) else 0,
+            1 if (
+                _viable(v)
+                and _b2_validated(v)
+                and _clashes_ok(v)
+                and _fold_consensus_ok(v)
+                and _pose_ok(v)
+                and _positive_switch_ok(v)
+            ) else 0,
+            1 if (
+                _near_viable(v)
+                and _b2_validated(v)
+                and _fold_consensus_ok(v)
+                and _pose_tight_ok(v)
+                and _positive_switch_ok(v)
+            ) else 0,
+            1 if (_b2_validated(v) and _pose_ok(v) and _positive_switch_ok(v) and _fold_consensus_ok(v)) else 0,
+            _b2_validated(v),
+            _allo_validated(v),
             1 if _viable(v) else 0,
+            _clashes_ok(v),
+            _burial_ok(v),
             _fold_consensus_ok(v),
             _pose_ok(v),
             _positive_switch_ok(v),
-            1 if v.allosteric_switch_score is not None else 0,
             _md_blend_score(v),
             float(v.plddt_mean or 0.0),
         ),
@@ -379,6 +444,8 @@ def select_md_candidates(
     sw_viable = [
         v for v in eligible
         if _viable(v)
+        and _b2_validated(v) == 1
+        and _clashes_ok(v) == 1
         and _fold_consensus_ok(v) == 1
         and _pose_ok(v) == 1
         and _positive_switch_ok(v) == 1
@@ -399,6 +466,20 @@ def select_md_candidates(
                 ),
             )
             must_include.append(best_combo)
+            # 1b. Meilleur couple Affinité Boltz-2 + Photophysique (ex. Kd bas + Photo élevée + ΔPhoto > 0)
+            best_aff_photo = max(
+                b2_sw,
+                key=lambda v: (
+                    _burial_ok(v),
+                    40.0 * float(v.boltz2_bind_prob or 0.0)
+                    + 0.45 * float(v.photophysics_score or 0.0)
+                    + 0.35 * float(v.delta_photophysics_on_off or 0.0)
+                    + 0.25 * float(v.boltz2_consensus_score or 0.0),
+                    float(v.composite_score or 0.0),
+                ),
+            )
+            if best_aff_photo not in must_include:
+                must_include.append(best_aff_photo)
         # 2. Meilleur Switch pur positif (pose cohérente)
         best_sw = max(
             sw_viable,
@@ -415,6 +496,8 @@ def select_md_candidates(
     tight_consensus_pool = [
         v for v in eligible
         if _near_viable(v)
+        and _b2_validated(v) == 1
+        and _clashes_ok(v) == 1
         and _fold_consensus_ok(v) == 1
         and _pose_tight_ok(v) == 1
         and _positive_switch_ok(v) == 1
@@ -432,14 +515,42 @@ def select_md_candidates(
         if best_tight not in must_include:
             must_include.append(best_tight)
 
-    return select_diverse_top_k(
-        ranked,
+    # Éviter que la diversité de lignée envoie des rejets non validés (Boltz2=N/A, clashes>1,
+    # LigΔ>4.5 Å, ΔPhoto<=0) en MD alors que des finalistes cohérents existent déjà.
+    coherent_tier = [
+        v for v in ranked
+        if v.passed or (
+            _b2_validated(v) == 1
+            and _clashes_ok(v) == 1
+            and _fold_consensus_ok(v) == 1
+            and _pose_ok(v) == 1
+            and _positive_switch_ok(v) == 1
+        )
+    ]
+    validated_tier = [v for v in ranked if v.passed or _b2_validated(v) == 1]
+
+    if len(coherent_tier) >= top_k:
+        primary_pool = coherent_tier
+    elif len(validated_tier) >= top_k:
+        primary_pool = validated_tier
+    else:
+        primary_pool = ranked
+
+    selected = select_diverse_top_k(
+        primary_pool,
         top_k=top_k,
         must_include=must_include,
         include_all_passed=include_all_passed,
         viable_fn=None,
         max_total=max_eval,
     )
+    if len(selected) < top_k:
+        for cand in ranked:
+            if cand not in selected:
+                selected.append(cand)
+                if len(selected) >= top_k:
+                    break
+    return selected
 
 
 # ──────────────────────────────────────────────────────────────────────────────

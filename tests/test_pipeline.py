@@ -3574,6 +3574,150 @@ class TestPdbBuilderAndOptimizations:
         assert len(mat_with_ddg) >= 1
 
 
+def test_md_selection_no_unvalidated_rejects_and_maturation_cycle_chaining(tmp_path: Path) -> None:
+    """
+    Régression directe du run réel `camp_213753` :
+      1. `select_md_candidates` ne doit JAMAIS préférer des rejets non validés (Boltz2=N/A,
+         Allostery=N/A, ou clashes>1) aux finalistes cohérents (Boltz-2 validé, LigΔ<=4.5 Å,
+         ΔPhoto>0, clashes<=1) comme `321_seq_15`, `301_seq_08` et `321_seq_12`.
+      2. En Maturation multi-cycles (`cycle_num=2`), un mutant promu du Cycle 1
+         (`P(bind)=0.36, Photo=48.8, LigΔ=2.97 Å, ΔPhoto=+19.8`) doit être chaîné comme
+         parent du Cycle 2 au lieu de repartir sur le parent initial du Cycle 1
+         (`P(bind)=0.26, Photo=32.1, LigΔ=2.47 Å`).
+    """
+    import logging
+    from optobind_ai.modules.md_relax import select_md_candidates
+    from optobind_ai.modules.refinement import _run_boltz2_pocket_maturation_round
+    from optobind_ai.utils.config import DEFAULT_CONFIG
+    from optobind_ai.utils.io_helpers import DesignedSequence, Scaffold, ValidationResult
+
+    logger = logging.getLogger("test_camp_213753_fixes")
+    pdb_file = tmp_path / "dummy.pdb"
+    pdb_file.write_text(
+        "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 90.00           C\n"
+        "HETATM    2 CA    CA B   1       3.000   0.000   0.000  1.00 90.00          CA\n"
+        "HETATM    3  C1  LIG C   1      11.000   0.000   0.000  1.00 90.00           C\n"
+        "END\n",
+        encoding="utf-8",
+    )
+
+    def _mk_vr(
+        sc_idx: int,
+        seq_idx: int,
+        *,
+        plddt: float = 89.5,
+        rmsd: float = 0.85,
+        clashes: int = 0,
+        burial: float = 94.5,
+        photo: float = 38.0,
+        sw: float | None = 33.0,
+        dphoto: float | None = 12.0,
+        b2_cons: float | None = 60.0,
+        b2_lig: float | None = 1.5,
+        b2_rmsd: float | None = 0.6,
+        b2_prob: float | None = 0.35,
+        comp: float = 75.0,
+        dist: float = 8.8,
+        parent_root: int | None = None,
+    ) -> ValidationResult:
+        sc = Scaffold(
+            index=sc_idx,
+            pdb_path=pdb_file,
+            run_id="camp_test",
+            metadata={"root_scaffold_id": parent_root} if parent_root is not None else {},
+        )
+        seq = DesignedSequence(
+            index=seq_idx,
+            scaffold=sc,
+            sequence="DKDGDGTITTKE" + "AEKLA" * 30,
+            fasta_path=pdb_file,
+            mpnn_score=0.45,
+        )
+        return ValidationResult(
+            sequence=seq,
+            pdb_path=pdb_file,
+            plddt_mean=plddt,
+            rmsd=rmsd,
+            n_clashes=clashes,
+            n_metal_coord=5,
+            target_reporter_dist_a=dist,
+            ligand_burial_pct=burial,
+            photophysics_score=photo,
+            allosteric_switch_score=sw,
+            delta_photophysics_on_off=dphoto,
+            boltz2_consensus_score=b2_cons,
+            boltz2_ligand_shift_a=b2_lig,
+            boltz2_chai_rmsd=b2_rmsd,
+            boltz2_bind_prob=b2_prob,
+            composite_score=comp,
+            passed=False,
+        )
+
+    # 1. Test select_md_candidates : 4 champions cohérents (même lignée racine 1) + 3 rejets non validés (lignées 2, 4, 5)
+    v_321_15 = _mk_vr(321, 15, b2_cons=64.9, b2_lig=0.41, photo=37.1, sw=33.5, dphoto=8.5, b2_prob=0.30, comp=83.6, parent_root=1)
+    v_301_08 = _mk_vr(301, 8, b2_cons=57.3, b2_lig=2.97, photo=48.8, sw=32.9, dphoto=19.8, b2_prob=0.36, comp=74.9, clashes=1, parent_root=1)
+    v_321_12 = _mk_vr(321, 12, b2_cons=63.4, b2_lig=1.20, photo=39.0, sw=33.4, dphoto=19.0, b2_prob=0.35, comp=74.5, clashes=1, parent_root=1)
+    v_001_05 = _mk_vr(1, 5, b2_cons=46.1, b2_lig=2.47, photo=32.1, sw=35.3, dphoto=8.1, b2_prob=0.26, comp=72.0, clashes=1, parent_root=1)
+    # Rejets non validés (Boltz2=None, Allostery=None) sur d'autres lignées
+    v_unval_101 = _mk_vr(101, 3, b2_cons=None, b2_lig=None, b2_rmsd=None, b2_prob=None, sw=None, dphoto=None, clashes=3, comp=68.0, parent_root=4)
+    v_unval_005 = _mk_vr(5, 3, b2_cons=None, b2_lig=None, b2_rmsd=None, b2_prob=None, sw=None, dphoto=None, dist=15.1, burial=78.1, comp=65.0, parent_root=5)
+    v_unval_002 = _mk_vr(2, 3, b2_cons=None, b2_lig=None, b2_rmsd=None, b2_prob=None, sw=None, dphoto=None, plddt=81.0, rmsd=2.15, comp=60.0, parent_root=2)
+    # Switch inversé
+    v_inv_102 = _mk_vr(102, 3, b2_cons=58.2, b2_lig=0.94, photo=20.9, sw=14.9, dphoto=-63.4, b2_prob=0.41, comp=83.5, parent_root=1)
+
+    selected_md = select_md_candidates(
+        [v_321_15, v_301_08, v_321_12, v_001_05, v_unval_101, v_unval_005, v_unval_002, v_inv_102],
+        cfg={"md": {"top_k": 4, "max_eval": 6}},
+        target_pdb=pdb_file,
+    )
+    sel_names = {v.sequence.name for v in selected_md}
+    assert v_321_15.sequence.name in sel_names
+    assert v_301_08.sequence.name in sel_names
+    assert v_321_12.sequence.name in sel_names
+    assert v_unval_101.sequence.name not in sel_names
+    assert v_unval_005.sequence.name not in sel_names
+    assert v_unval_002.sequence.name not in sel_names
+    assert v_inv_102.sequence.name not in sel_names
+
+    # 2. Test chaînage Maturation Cycle 2 : 301_seq_08 (fresh, LigΔ=2.97, P=0.36, Photo=48.8) doit passer devant 001_seq_05 (déjà utilisé en Cycle 1)
+    used_parents = {v_001_05.sequence.name}
+    cfg_m = {
+        **DEFAULT_CONFIG,
+        "refinement": {
+            **DEFAULT_CONFIG["refinement"],
+            "enabled": True,
+            "boltz2_maturation": True,
+            "maturation_top_k": 1,
+            "maturation_num_seq_per_parent": 4,
+            "maturation_batch_per_parent": 2,
+            "maturation_promote_top_k": 1,
+        },
+        "boltz2": {**DEFAULT_CONFIG["boltz2"], "enabled": True},
+    }
+    lig_sdf = Path("inputs/ligands/DFHBI.sdf")
+    if not lig_sdf.is_file():
+        lig_sdf = Path("inputs/ligands/DFHBI-1T.sdf")
+    _sc_out, _seq_out, _val_out = _run_boltz2_pocket_maturation_round(
+        validation_results=[v_001_05, v_301_08],
+        scaffolds=[v_001_05.sequence.scaffold, v_301_08.sequence.scaffold],
+        sequences=[v_001_05.sequence, v_301_08.sequence],
+        target_pdb=pdb_file,
+        ligand_file=lig_sdf,
+        pdbs_dir=tmp_path / "mat_pdbs",
+        fasta_dir=tmp_path / "mat_fa",
+        resolved_contigs="30-30",
+        run_id="camp_test",
+        dry_run=True,
+        cfg=cfg_m,
+        logger=logger,
+        cycle_num=2,
+        total_cycles=2,
+        used_parent_names=used_parents,
+    )
+    assert v_301_08.sequence.name in used_parents, "Cycle 2 doit chaîner sur le gagnant frais 301_seq_08 plutôt que repartir sur 001_seq_05"
+
+
+
 
 
 

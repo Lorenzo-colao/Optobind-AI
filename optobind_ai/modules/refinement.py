@@ -1650,6 +1650,7 @@ def run_boltz2_pocket_maturation(
     ref_cfg = cfg.get("refinement", {}) or {}
     n_cycles = max(1, int(ref_cfg.get("maturation_cycles", 1)))
     cur_scaf, cur_seq, cur_val = scaffolds, sequences, validation_results
+    used_parent_names: set[str] = set()
     for cyc in range(1, n_cycles + 1):
         prev_n = len(cur_val)
         cur_scaf, cur_seq, cur_val = _run_boltz2_pocket_maturation_round(
@@ -1667,6 +1668,7 @@ def run_boltz2_pocket_maturation(
             logger=logger,
             cycle_num=cyc,
             total_cycles=n_cycles,
+            used_parent_names=used_parent_names,
         )
         if len(cur_val) <= prev_n:
             break  # Déjà assez d'élites validés ou aucun parent éligible → arrêt précoce
@@ -1689,6 +1691,7 @@ def _run_boltz2_pocket_maturation_round(
     *,
     cycle_num          : int = 1,
     total_cycles       : int = 1,
+    used_parent_names  : set[str] | None = None,
 ) -> tuple[list[Scaffold], list[DesignedSequence], list[ValidationResult]]:
     """
     **Module 3quater — Maturation d'affinité & photophysique guidée par Boltz-2** :
@@ -1816,6 +1819,8 @@ def _run_boltz2_pocket_maturation_round(
     if not eligible:
         eligible = list(pose_consensus_ok)
 
+    used_names = used_parent_names if used_parent_names is not None else set()
+
     def _has_real_switch(v: ValidationResult) -> bool:
         return (
             v.allosteric_switch_score is not None
@@ -1823,22 +1828,39 @@ def _run_boltz2_pocket_maturation_round(
             and (v.delta_photophysics_on_off is None or float(v.delta_photophysics_on_off) >= -5.0)
         )
 
-    def _mat_parent_rank(v: ValidationResult) -> tuple[int, int, int, float, float]:
-        # Priorité absolue : biosenseur couplé (<= 10,5 Å) + pose consensus serrée (LigΔ <= 2,5 Å)
-        # + vrai signal ON/OFF non inversé (Switch >= 20 et ΔPhoto >= -5) + consensus Boltz-2 & affinité
+    def _mat_parent_rank(v: ValidationResult) -> tuple[int, int, int, int, float, float]:
+        # Chaînage progressif Cycle 1 → Cycle 2 : privilégie les mutants matures frais
+        # (non encore maturés au cycle précédent) qui cumulent couplage <= 10.5 Å, pose
+        # cohérente (LigΔ <= 3.5 Å sans falaise brutale à 2.5 Å), Switch ON/OFF non inversé,
+        # affinité Boltz-2 P(bind), photophysique et consensus structural.
+        fresh = 1 if (v.sequence.name not in used_names) else 0
         dist_ok = 1 if (v.target_reporter_dist_a is None or float(v.target_reporter_dist_a) <= 10.5) else 0
-        lig_tight = 1 if (v.boltz2_ligand_shift_a is not None and float(v.boltz2_ligand_shift_a) <= 2.5) else 0
+        lig_shift = float(v.boltz2_ligand_shift_a) if v.boltz2_ligand_shift_a is not None else 3.5
+        lig_good = 1 if lig_shift <= 3.5 else 0
         sw_ok = 1 if _has_real_switch(v) else 0
         cons = float(v.boltz2_consensus_score or 0.0)
         prob = float(v.boltz2_bind_prob or 0.0)
+        photo = float(v.photophysics_score or 0.0)
         sw = float(v.allosteric_switch_score or 0.0)
+        dphoto = float(v.delta_photophysics_on_off or 0.0)
+        lig_bonus = max(0.0, 3.5 - lig_shift) * 3.0
         sw_pen = 0.0
         if is_biosensor_run and v.allosteric_switch_score is not None:
             if sw < 20.0:
                 sw_pen -= 15.0
-            if v.delta_photophysics_on_off is not None and float(v.delta_photophysics_on_off) < -5.0:
+            if v.delta_photophysics_on_off is not None and dphoto < -5.0:
                 sw_pen -= 20.0
-        return (dist_ok, lig_tight, sw_ok, round(cons + 25.0 * prob + 0.40 * sw + sw_pen, 2), float(v.plddt_mean or 0.0))
+        score = round(
+            cons
+            + 35.0 * prob
+            + 0.25 * photo
+            + 0.35 * sw
+            + 0.25 * max(0.0, dphoto)
+            + lig_bonus
+            + sw_pen,
+            2,
+        )
+        return (dist_ok, lig_good, sw_ok, fresh, score, float(v.plddt_mean or 0.0))
 
     ranked = sorted(eligible, key=_mat_parent_rank, reverse=True)
     parents: list[ValidationResult] = []
@@ -1864,6 +1886,9 @@ def _run_boltz2_pocket_maturation_round(
                 parents.append(cand)
                 if len(parents) >= top_k:
                     break
+
+    for p in parents:
+        used_names.add(p.sequence.name)
 
     pdbs_dir.mkdir(parents=True, exist_ok=True)
     fasta_dir.mkdir(parents=True, exist_ok=True)
