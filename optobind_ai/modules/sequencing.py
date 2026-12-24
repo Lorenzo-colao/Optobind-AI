@@ -848,6 +848,40 @@ def _prepare_scaffold_for_ligandmpnn(
     return complex_pdb
 
 
+_MPNN_VRAM_CACHE_GB: float | None = None
+
+
+def _detect_optimal_mpnn_batch_size(
+    num_seq: int,
+    *,
+    vram_gb_override: float | None = None,
+) -> int:
+    """Adapte le batch_size LigandMPNN / SolubleMPNN à la VRAM GPU (A100-80 Go → 32 en 1 seul forward)."""
+    global _MPNN_VRAM_CACHE_GB
+    n = max(1, int(num_seq))
+    if vram_gb_override is not None:
+        vram_gb = float(vram_gb_override)
+    else:
+        if _MPNN_VRAM_CACHE_GB is None:
+            try:
+                from optobind_ai.modules.generators import detect_gpu_vram_gb
+                free_gb, total_gb, _ = detect_gpu_vram_gb()
+                _MPNN_VRAM_CACHE_GB = free_gb if free_gb > 0.0 else total_gb
+            except Exception:
+                _MPNN_VRAM_CACHE_GB = 0.0
+        vram_gb = _MPNN_VRAM_CACHE_GB
+
+    if vram_gb >= 60.0:
+        cap = 32
+    elif vram_gb >= 30.0:
+        cap = 24
+    elif vram_gb >= 18.0:
+        cap = 16
+    else:
+        cap = 8
+    return min(n, cap)
+
+
 def _invoke_ligandmpnn_batch(
     scaffolds              : list[Scaffold],
     output_dir             : Path,
@@ -923,7 +957,7 @@ def _invoke_ligandmpnn_batch(
     fixed_json_path.write_text(json.dumps(fixed_multi, indent=2), encoding="utf-8")
 
     runner_script = (Path(__file__).resolve().parent.parent / "utils" / "runner.py").resolve()
-    batch_size = min(num_seq, 8)
+    batch_size = _detect_optimal_mpnn_batch_size(num_seq)
     number_of_batches = max(1, (num_seq + batch_size - 1) // batch_size)
 
     cmd = [
@@ -955,6 +989,9 @@ def _invoke_ligandmpnn_batch(
             cmd += ["--pack_side_chains", "1", "--checkpoint_path_sc", str(sc_weights.resolve())]
 
     env = os.environ.copy()
+    env["TORCH_ALLOW_TF32_CUBLAS_OVERRIDE"] = "1"
+    env["NVIDIA_TF32_OVERRIDE"] = "1"
+    env.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
     mpnn_root = ligand_script.parent
     current_pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = os.pathsep.join([str(mpnn_root)] + ([current_pp] if current_pp else []))
@@ -1043,7 +1080,7 @@ def _invoke_ligandmpnn(
     input_pdb = _prepare_scaffold_for_ligandmpnn(scaffold, target_pdb, tmp_dir, logger, fixed_positions=fixed_positions)
     runner_script = (Path(__file__).resolve().parent.parent / "utils" / "runner.py").resolve()
 
-    batch_size = min(num_seq, 8)
+    batch_size = _detect_optimal_mpnn_batch_size(num_seq)
     number_of_batches = max(1, (num_seq + batch_size - 1) // batch_size)
 
     chain_id = "A"
@@ -1092,6 +1129,9 @@ def _invoke_ligandmpnn(
         logger.info("  ▸ Résidus verrouillés (LigandMPNN) : %s", fixed_str)
 
     env = os.environ.copy()
+    env["TORCH_ALLOW_TF32_CUBLAS_OVERRIDE"] = "1"
+    env["NVIDIA_TF32_OVERRIDE"] = "1"
+    env.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
     mpnn_root = ligand_script.parent
     current_pp = env.get("PYTHONPATH", "")
     paths = [str(mpnn_root)]
@@ -1164,7 +1204,7 @@ def _invoke_proteinmpnn(
         "--num_seq_per_target",  str(num_seq),
         "--sampling_temp",       str(sampling_temp),
         "--backbone_noise",      str(backbone_noise),
-        "--batch_size",          str(min(num_seq, 8)),
+        "--batch_size",          str(_detect_optimal_mpnn_batch_size(num_seq)),
         "--seed",                str(seed),
     ]
     if omit_aa:
@@ -1374,7 +1414,7 @@ def run_solublempnn_surface_polish(
                     chain_id = line[21].strip() or "A"
                     break
 
-        batch_size = min(num_seq, 8)
+        batch_size = _detect_optimal_mpnn_batch_size(num_seq)
         number_of_batches = max(1, (num_seq + batch_size - 1) // batch_size)
         cmd = [
             sys.executable, str(runner_script), str(ligand_script),

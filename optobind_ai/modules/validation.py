@@ -549,14 +549,25 @@ def _detect_optimal_chai_workers(
         except Exception:
             pass
 
-    if max_seq_len <= 250:
+    if max_seq_len <= 220:
         if vram_gb >= 72.0:
-            return min(4, n_tasks)
+            # A100-80 Go / H100 : 6w sur gros lots Express/Allostérie (>=12 tâches, ~62 Go/80 Go, +45 %),
+            # 4w sur petits lots (<=9 tâches) pour éviter tout surcoût de démarrage inutile.
+            return min(6, n_tasks) if n_tasks >= 12 else min(4, n_tasks)
+        if vram_gb >= 60.0:
+            return min(4, n_tasks) if n_tasks >= 12 else min(3, n_tasks)
+        if vram_gb >= 36.0:
+            return min(2, n_tasks)
+    elif max_seq_len <= 250:
+        if vram_gb >= 72.0:
+            return min(5, n_tasks) if n_tasks >= 10 else min(4, n_tasks)
         if vram_gb >= 60.0:
             return min(3, n_tasks)
         if vram_gb >= 36.0:
             return min(2, n_tasks)
     elif max_seq_len <= 350:
+        if vram_gb >= 72.0 and n_tasks >= 12:
+            return min(4, n_tasks)
         if vram_gb >= 60.0:
             return min(3, n_tasks)
         if vram_gb >= 36.0:
@@ -609,6 +620,8 @@ from contextlib import contextmanager
 
 os.environ["MPLBACKEND"] = "Agg"
 os.environ["DISABLE_PANDERA_IMPORT_WARNING"] = "True"
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 try:
     import matplotlib
     matplotlib.use("Agg")
@@ -1094,6 +1107,8 @@ import shutil
 # Forcer le backend non interactif pour éviter le conflit matplotlib_inline sous Jupyter/Colab
 os.environ["MPLBACKEND"] = "Agg"
 os.environ["DISABLE_PANDERA_IMPORT_WARNING"] = "True"
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 try:
     import matplotlib
     matplotlib.use("Agg")

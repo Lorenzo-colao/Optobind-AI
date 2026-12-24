@@ -1507,10 +1507,17 @@ def detect_optimal_boltzgen_parallelism(
     if avail_gb <= 0.0 and manual_w is None and manual_b is None:
         return 1, 1
 
-    # 1. Palier VRAM de base (1 worker BoltzGen design ≈ 2,8–4 Go selon batch_size)
+    # 1. Palier VRAM de base (1 worker BoltzGen design ≈ 3–5 Go selon batch_size et longueur)
     if avail_gb >= 65.0:        # A100 80 Go / H100 80 Go
-        auto_w = 6 if (n_des >= 24 and max_seq_len <= 180) else 4
-        auto_b = 4 if n_des >= 24 else 3
+        if n_des >= 60 and max_seq_len <= 220:
+            auto_w = 8          # 8w × b=4 ≈ 34–42 Go / 80 Go (~×1,8–2 plus rapide sur 60 designs 155–190 AA)
+            auto_b = 4
+        elif n_des >= 24 and max_seq_len <= 220:
+            auto_w = 6          # 6w × b=4 ≈ 26–32 Go / 80 Go (inclut 155–190 AA)
+            auto_b = 4
+        else:
+            auto_w = 4
+            auto_b = 4 if n_des >= 16 else 3
     elif avail_gb >= 34.0:      # A100 40 Go (4 workers × batch=3 évite 2m07s contention startup de 6w)
         auto_w = 4
         auto_b = 3 if n_des >= 20 else 2
@@ -1665,6 +1672,7 @@ def run_boltzgen(
     base_env["NVIDIA_TF32_OVERRIDE"] = "1"
     base_env.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
     base_env.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
+    base_env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     threads_per_w = max(1, min(8, (os.cpu_count() or 4) // max(1, n_bg_workers)))
     base_env["OMP_NUM_THREADS"] = str(threads_per_w)
     base_env["MKL_NUM_THREADS"] = str(threads_per_w)
