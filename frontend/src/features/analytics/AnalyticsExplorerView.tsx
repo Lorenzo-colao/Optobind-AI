@@ -4,19 +4,16 @@ import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   BarChart3,
-  Box,
   ChevronDown,
-  Columns2,
   Download,
   FileSpreadsheet,
   FolderArchive,
+  ListOrdered,
   RefreshCw,
   RotateCcw,
-  ScatterChart,
   Search,
   SlidersHorizontal,
   Table2,
-  Trophy,
   X,
 } from "lucide-react";
 import {
@@ -49,9 +46,8 @@ export interface AnalyticsExplorerViewProps {
   inspectorSlot: (props: InspectorSlotProps) => React.ReactNode;
 }
 
-type LayoutMode = "balanced" | "focus3d" | "focusData" | "table";
+type LayoutMode = "ranking" | "charts" | "table";
 type FunnelStage = "all" | "validated" | "allostery" | "boltz2" | "md" | "passed";
-type ChartTab = "scatter" | "distributions";
 
 interface ThresholdFieldProps {
   label: string;
@@ -143,22 +139,11 @@ const LAYOUT_OPTIONS: Array<{
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   hLayout: [number, number];
-  vLayout: [number, number];
 }> = [
-  { id: "balanced", label: "Équilibré", icon: Columns2, hLayout: [56, 44], vLayout: [47, 53] },
-  { id: "focus3d", label: "Focus 3D", icon: Box, hLayout: [34, 66], vLayout: [0, 100] },
-  { id: "focusData", label: "Analytics", icon: BarChart3, hLayout: [62, 38], vLayout: [52, 48] },
-  { id: "table", label: "Tableau", icon: Table2, hLayout: [100, 0], vLayout: [0, 100] },
+  { id: "ranking", label: "Classement", icon: ListOrdered, hLayout: [46, 54] },
+  { id: "charts", label: "Graphiques", icon: BarChart3, hLayout: [56, 44] },
+  { id: "table", label: "Tableau", icon: Table2, hLayout: [100, 0] },
 ];
-
-function shortVariantLabel(variantName: string, runId?: string | null): string {
-  if (runId && variantName.startsWith(`${runId}_`)) {
-    return variantName.slice(runId.length + 1);
-  }
-  const idx = variantName.indexOf("scaffold_");
-  if (idx > 0) return variantName.slice(idx);
-  return variantName;
-}
 
 export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewProps) {
   const currentRunId = useStudioStore((s) => s.currentRunId);
@@ -170,12 +155,11 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
   const resetFilters = useStudioStore((s) => s.resetFilters);
   const mockMode = useStudioStore((s) => s.mockMode);
 
-  const [layoutMode, setLayoutMode] = React.useState<LayoutMode>("balanced");
+  const [layoutMode, setLayoutMode] = React.useState<LayoutMode>("ranking");
+  const [expanded3D, setExpanded3D] = React.useState(false);
   const [funnelStage, setFunnelStage] = React.useState<FunnelStage>("all");
-  const [chartTab, setChartTab] = React.useState<ChartTab>("scatter");
 
   const hGroupRef = React.useRef<ImperativePanelGroupHandle | null>(null);
-  const vGroupRef = React.useRef<ImperativePanelGroupHandle | null>(null);
   const searchInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const runsQuery = useQuery({
@@ -305,19 +289,34 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
 
   const applyLayoutMode = React.useCallback((mode: LayoutMode) => {
     setLayoutMode(mode);
+    setExpanded3D(false);
     const preset = LAYOUT_OPTIONS.find((o) => o.id === mode);
     if (!preset) return;
     if (mode !== "table") {
       window.requestAnimationFrame(() => {
         try {
           hGroupRef.current?.setLayout(preset.hLayout);
-          vGroupRef.current?.setLayout(preset.vLayout);
         } catch {
           /* ignore if panel group not mounted yet */
         }
       });
     }
   }, []);
+
+  const toggleExpand3D = React.useCallback(() => {
+    setExpanded3D((prev) => {
+      const next = !prev;
+      const preset = LAYOUT_OPTIONS.find((o) => o.id === layoutMode);
+      window.requestAnimationFrame(() => {
+        try {
+          hGroupRef.current?.setLayout(next ? [32, 68] : (preset?.hLayout ?? [46, 54]));
+        } catch {
+          /* ignore */
+        }
+      });
+      return next;
+    });
+  }, [layoutMode]);
 
   const handleFunnelClick = (stage: FunnelStage) => {
     setFunnelStage(stage);
@@ -822,32 +821,9 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
           )}
         </div>
 
-        {/* Right: Top #1 Spotlight Pill + Animated Counter */}
+        {/* Right: Clean Animated Counter */}
         <div className="flex shrink-0 items-center gap-2 text-[12px]">
-          {topCandidate && (
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedVariantId(topCandidate.variant_name);
-                if (layoutMode === "table") applyLayoutMode("balanced");
-              }}
-              title="Inspecter le meilleur candidat du run"
-              className="hidden cursor-pointer items-center gap-1.5 rounded-full bg-[var(--status-warn-soft)] px-2.5 py-1 text-[11.5px] font-medium transition-opacity hover:opacity-85 2xl:inline-flex"
-            >
-              <Trophy className="h-3.5 w-3.5 text-[var(--status-warn)]" />
-              <span
-                className="font-mono-num max-w-[145px] truncate text-[var(--text-primary)]"
-                title={topCandidate.variant_name}
-              >
-                {shortVariantLabel(topCandidate.variant_name, currentRunId)}
-              </span>
-              <span className="font-mono-num font-semibold text-[var(--accent)]">
-                {parseNum(topCandidate.composite_score)?.toFixed(1) ?? "—"}
-              </span>
-            </button>
-          )}
-
-          <div className="flex items-center gap-1.5 rounded-full bg-[var(--bg-subtle)] px-3 py-1">
+          <div className="flex items-center gap-1 rounded-full bg-[var(--bg-track)] px-3 py-1 border border-[var(--border)]">
             <AnimatePresence mode="popLayout" initial={false}>
               <motion.span
                 key={filteredRows.length}
@@ -865,14 +841,11 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
         </div>
       </div>
 
-      {/* Main Content Floating Bento Split Panes */}
+      {/* Main Content — Calm 2-Zone Master-Detail Split (Full-height Ranking OR Full-height Analytics + Hero 3D) */}
       <div className="min-h-0 flex-1 overflow-hidden px-6 pb-5">
         {runsQuery.isLoading || (currentRunId && detailQuery.isLoading) ? (
-          <div className="grid h-full grid-cols-1 gap-4 lg:grid-cols-3">
-            <div className="flex flex-col gap-4 lg:col-span-2">
-              <Skeleton className="h-[300px] w-full rounded-[14px]" />
-              <Skeleton className="h-[260px] w-full rounded-[14px]" />
-            </div>
+          <div className="grid h-full grid-cols-1 gap-4 lg:grid-cols-2">
+            <Skeleton className="h-full w-full rounded-[14px]" />
             <Skeleton className="h-full w-full rounded-[14px]" />
           </div>
         ) : detailQuery.isError ? (
@@ -906,87 +879,37 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
             <VirtualizedVariantTable
               runId={currentRunId}
               rows={filteredRows}
-              onRowDoubleClick={() => applyLayoutMode("balanced")}
+              onRowDoubleClick={() => applyLayoutMode("ranking")}
             />
           </div>
         ) : (
           <PanelGroup
             ref={hGroupRef}
             direction="horizontal"
-            autoSaveId="optobind-explorer-h-v4"
+            autoSaveId="optobind-explorer-h-v5"
           >
-            {/* Left Pane: Focus 3D gives 100% height to the variant table; Balanced & Analytics split Charts / Table cleanly */}
-            <Panel defaultSize={56} minSize={26}>
-              {layoutMode === "focus3d" ? (
+            {/* Left Pane: 100% Full-Height Classement Table OR 100% Full-Height Analytics (Scatter + Distributions) */}
+            <Panel defaultSize={46} minSize={28}>
+              {layoutMode === "ranking" ? (
                 <div className="bento-card h-full min-h-0 overflow-hidden">
-                  <VirtualizedVariantTable
-                    runId={currentRunId}
-                    rows={filteredRows}
-                    onRowDoubleClick={() => applyLayoutMode("balanced")}
-                  />
+                  <VirtualizedVariantTable runId={currentRunId} rows={filteredRows} />
                 </div>
               ) : (
-                <PanelGroup
-                  ref={vGroupRef}
-                  direction="vertical"
-                  autoSaveId="optobind-explorer-v-v4"
-                >
-                  <Panel defaultSize={47} minSize={26}>
-                    <div className="bento-card flex h-full min-h-0 flex-col overflow-hidden">
-                      {/* Clean segmented header: Scatter Pareto OR Distributions — NEVER stacked overlapping */}
-                      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-1.5">
-                        <div className="seg-track">
-                          <button
-                            type="button"
-                            data-active={chartTab === "scatter"}
-                            onClick={() => setChartTab("scatter")}
-                            className="seg-item"
-                          >
-                            <ScatterChart className={cn("h-3.5 w-3.5", chartTab === "scatter" && "text-[var(--accent)]")} />
-                            <span>Nuage Pareto</span>
-                          </button>
-                          <button
-                            type="button"
-                            data-active={chartTab === "distributions"}
-                            onClick={() => setChartTab("distributions")}
-                            className="seg-item"
-                          >
-                            <BarChart3 className={cn("h-3.5 w-3.5", chartTab === "distributions" && "text-[var(--accent)]")} />
-                            <span>Distributions</span>
-                          </button>
-                        </div>
-                        <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
-                          {chartTab === "scatter"
-                            ? "Clic : inspecter · Double-clic : comparer"
-                            : "pLDDT · mRMSD · Score / Switch / B2 / MD"}
-                        </span>
-                      </div>
-
-                      <div className="min-h-0 flex-1 overflow-hidden">
-                        {chartTab === "scatter" ? (
-                          <ScatterParetoChart allRows={allRows} filteredRows={filteredRows} />
-                        ) : (
-                          <DistributionHistograms allRows={allRows} filteredRows={filteredRows} />
-                        )}
-                      </div>
-                    </div>
-                  </Panel>
-
-                  <PanelResizeHandle />
-
-                  <Panel defaultSize={53} minSize={24}>
-                    <div className="bento-card h-full min-h-0 overflow-hidden">
-                      <VirtualizedVariantTable runId={currentRunId} rows={filteredRows} />
-                    </div>
-                  </Panel>
-                </PanelGroup>
+                <div className="flex h-full min-h-0 flex-col gap-3 overflow-hidden">
+                  <div className="bento-card min-h-0 flex-[1.35] overflow-hidden">
+                    <ScatterParetoChart allRows={allRows} filteredRows={filteredRows} />
+                  </div>
+                  <div className="bento-card min-h-[195px] flex-1 overflow-hidden">
+                    <DistributionHistograms allRows={allRows} filteredRows={filteredRows} />
+                  </div>
+                </div>
               )}
             </Panel>
 
             <PanelResizeHandle />
 
-            {/* Right Pane: Synced Variant Inspector */}
-            <Panel defaultSize={44} minSize={26}>
+            {/* Right Pane: Serene Hero 3D Variant Inspector */}
+            <Panel defaultSize={54} minSize={30}>
               <div className="bento-card h-full min-h-0 overflow-hidden">
                 {inspectorSlot({
                   runId: currentRunId,
@@ -995,9 +918,8 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
                   totalCount: filteredRows.length,
                   onPrevVariant: handleSelectPrev,
                   onNextVariant: handleSelectNext,
-                  isFocus3D: layoutMode === "focus3d",
-                  onToggleFocus3D: () =>
-                    applyLayoutMode(layoutMode === "focus3d" ? "balanced" : "focus3d"),
+                  isFocus3D: expanded3D,
+                  onToggleFocus3D: toggleExpand3D,
                 })}
               </div>
             </Panel>

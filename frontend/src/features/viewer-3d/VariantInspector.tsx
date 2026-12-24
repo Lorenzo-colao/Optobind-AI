@@ -1,4 +1,5 @@
 import * as React from "react";
+import * as Popover from "@radix-ui/react-popover";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { motion } from "framer-motion";
 import {
@@ -6,6 +7,7 @@ import {
   AlertCircle,
   Box,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
@@ -102,8 +104,8 @@ const STRUCTURE_LABELS: Array<{ kind: StructureKind; label: string; title: strin
   { kind: "predicted", label: "Holo", title: "Chai-1 Holo" },
   { kind: "boltz2", label: "B2", title: "Boltz-2" },
   { kind: "apo", label: "Apo", title: "Chai-1 Apo (sans cible)" },
-  { kind: "md_holo", label: "MD Holo", title: "OpenMM MD Holo 310 K" },
-  { kind: "md_apo", label: "MD Apo", title: "OpenMM MD Apo 310 K" },
+  { kind: "md_holo", label: "MD H", title: "OpenMM MD Holo 310 K" },
+  { kind: "md_apo", label: "MD A", title: "OpenMM MD Apo 310 K" },
   { kind: "scaffold", label: "Scaf", title: "Backbone BoltzGen initial" },
 ];
 
@@ -251,12 +253,15 @@ export function VariantInspector({
   const [tab, setTab] = React.useState<InspectorTab>("structure");
   const [colorMode, setColorMode] = React.useState<"plddt" | "chain" | "spectrum" | "illustrative">("plddt");
   const [reprMode, setReprMode] = React.useState<"cartoon" | "sticks">("cartoon");
+  const [showBonds, setShowBonds] = React.useState(true);
+  const [showSurface, setShowSurface] = React.useState(false);
+  const [spinScene, setSpinScene] = React.useState(false);
   const [superposePair, setSuperposePair] = React.useState<SuperposePairId | null>(null);
   const [pairVisible, setPairVisible] = React.useState<{ ref: boolean; mob: boolean }>({
     ref: true,
     mob: true,
   });
-  const [ribbonOpen, setRibbonOpen] = React.useState(true);
+  const [ribbonOpen, setRibbonOpen] = React.useState(false);
   const [copiedSeq, setCopiedSeq] = React.useState(false);
 
   // DNA Synthesis state
@@ -639,15 +644,15 @@ export function VariantInspector({
           </div>
         </div>
 
-        {/* Instant 5-KPI Scientific Summary Strip */}
-        <div className="grid grid-cols-5 gap-1.5">
-          <div className="rounded-[9px] bg-[var(--bg-subtle)] px-2.5 py-1.5">
+        {/* Compact 5-KPI inline strip (airy, zero heavy boxes) */}
+        <div className="grid grid-cols-5 divide-x divide-[var(--border)] rounded-[10px] border border-[var(--border)] bg-[var(--bg-track)]/70 py-1.5">
+          <div className="px-2.5">
             <div className="text-[10px] font-medium text-[var(--text-muted)]">Score</div>
             <div className="font-mono-num text-[13px] font-semibold text-[var(--accent)]">
               {fmtMetric(variant.composite_score, 1)}
             </div>
           </div>
-          <div className="rounded-[9px] bg-[var(--bg-subtle)] px-2.5 py-1.5">
+          <div className="px-2.5">
             <div className="text-[10px] font-medium text-[var(--text-muted)]">pLDDT</div>
             <div className="font-mono-num flex items-center gap-1.5 text-[13px] font-semibold text-[var(--text-primary)]">
               {plddtVal !== null && (
@@ -659,7 +664,7 @@ export function VariantInspector({
               <span>{plddtVal !== null ? plddtVal.toFixed(1) : "—"}</span>
             </div>
           </div>
-          <div className="rounded-[9px] bg-[var(--bg-subtle)] px-2.5 py-1.5">
+          <div className="px-2.5">
             <div className="text-[10px] font-medium text-[var(--text-muted)]">mRMSD</div>
             <div
               className={cn(
@@ -674,7 +679,7 @@ export function VariantInspector({
               {mrmsdVal !== null && mrmsdVal < 90 ? `${mrmsdVal.toFixed(2)}Å` : "—"}
             </div>
           </div>
-          <div className="rounded-[9px] bg-[var(--bg-subtle)] px-2.5 py-1.5">
+          <div className="px-2.5">
             <div className="text-[10px] font-medium text-[var(--text-muted)]">Switch</div>
             <div
               className={cn(
@@ -689,7 +694,7 @@ export function VariantInspector({
               {switchVal !== null ? switchVal.toFixed(1) : "—"}
             </div>
           </div>
-          <div className="rounded-[9px] bg-[var(--bg-subtle)] px-2.5 py-1.5">
+          <div className="px-2.5">
             <div className="text-[10px] font-medium text-[var(--text-muted)]">
               {mdLigVal !== null ? "MD Lig" : "P(bind)"}
             </div>
@@ -759,94 +764,177 @@ export function VariantInspector({
 
       {/* Inspector Body */}
       {tab === "structure" ? (
-        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2.5">
-          {/* Structure states (unified segmented track) + sleek superposition toggles + controls */}
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <div className="seg-track">
-                {STRUCTURE_LABELS.filter((item) => availableKinds.includes(item.kind)).map((item) => {
-                  const isActive = !activePair && activeKind === item.kind;
-                  return (
-                    <button
-                      key={item.kind}
-                      type="button"
-                      title={item.title}
-                      data-active={isActive}
-                      onClick={() => {
-                        setSuperposePair(null);
-                        setSelectedStructureKind(item.kind);
-                      }}
-                      className="seg-item h-[24px] px-2 text-[11px]"
-                    >
-                      {item.label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {availablePairs.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1">
-                  {availablePairs.map((pair) => {
-                    const isActive = activePair?.id === pair.id;
-                    return (
-                      <button
-                        key={pair.id}
-                        type="button"
-                        data-active={isActive}
-                        onClick={() => {
-                          setSuperposePair(isActive ? null : pair.id);
-                          setPairVisible({ ref: true, mob: true });
-                        }}
-                        title={`Superposer ${pair.refLabel} et ${pair.mobLabel} (alignement Kabsch Cα)`}
-                        className="pill-toggle h-[30px] px-2.5 text-[11px]"
-                      >
-                        <Layers2 className="h-3 w-3" />
-                        <span>{pair.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+        <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden p-3">
+          {/* SINGLE sleek control bar above the 3D scene (replaces 3 stacked toolbars!) */}
+          <div className="flex shrink-0 items-center justify-between gap-2">
+            <div className="seg-track min-w-0 overflow-x-auto">
+              {STRUCTURE_LABELS.filter((item) => availableKinds.includes(item.kind)).map((item) => {
+                const isActive = !activePair && activeKind === item.kind;
+                return (
+                  <button
+                    key={item.kind}
+                    type="button"
+                    title={item.title}
+                    data-active={isActive}
+                    onClick={() => {
+                      setSuperposePair(null);
+                      setSelectedStructureKind(item.kind);
+                    }}
+                    className="seg-item h-[24px] px-2 text-[11px]"
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
             </div>
 
-            <div className="flex items-center gap-1.5">
-              {!activePair && (
-                <>
-                  <select
-                    aria-label="Coloration 3D"
-                    value={colorMode}
-                    onChange={(e) =>
-                      setColorMode(e.target.value as "plddt" | "chain" | "spectrum" | "illustrative")
-                    }
-                    className="ui-select h-[30px] pl-2.5 text-[11px]"
-                  >
-                    <option value="plddt">pLDDT</option>
-                    <option value="chain">Chaîne</option>
-                    <option value="spectrum">Spectre N→C</option>
-                    <option value="illustrative">Illustratif</option>
-                  </select>
-                  <select
-                    aria-label="Représentation 3D"
-                    value={reprMode}
-                    onChange={(e) => setReprMode(e.target.value as "cartoon" | "sticks")}
-                    className="ui-select h-[30px] pl-2.5 text-[11px]"
-                  >
-                    <option value="cartoon">Cartoon</option>
-                    <option value="sticks">Sticks</option>
-                  </select>
-                </>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {/* Compact Superposition Popover (Holo↔Apo, MD H↔A, Chai↔B2) */}
+              {availablePairs.length > 0 && (
+                <Popover.Root>
+                  <Popover.Trigger asChild>
+                    <button
+                      type="button"
+                      data-active={Boolean(activePair)}
+                      className="pill-toggle h-[30px] px-2.5 text-[11px]"
+                      title="Superposer deux états 3D (alignement Kabsch Cα)"
+                    >
+                      <Layers2 className="h-3.5 w-3.5" />
+                      <span>{activePair ? activePair.label : "Superposer"}</span>
+                      <ChevronDown className="h-3 w-3 opacity-70" />
+                    </button>
+                  </Popover.Trigger>
+                  <Popover.Portal>
+                    <Popover.Content
+                      align="end"
+                      sideOffset={6}
+                      className="z-50 w-[210px] rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5 text-[12px] text-[var(--text-primary)]"
+                      style={{ boxShadow: "var(--shadow-popover)" }}
+                    >
+                      <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
+                        Superposition Kabsch Cα
+                      </div>
+                      {availablePairs.map((pair) => {
+                        const isActive = activePair?.id === pair.id;
+                        return (
+                          <button
+                            key={pair.id}
+                            type="button"
+                            onClick={() => {
+                              setSuperposePair(isActive ? null : pair.id);
+                              setPairVisible({ ref: true, mob: true });
+                            }}
+                            className={cn(
+                              "flex w-full cursor-pointer items-center justify-between rounded-[7px] px-2.5 py-1.5 text-left text-[11.5px] transition-colors",
+                              isActive
+                                ? "bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
+                                : "hover:bg-[var(--bg-hover)]",
+                            )}
+                          >
+                            <span>{pair.label}</span>
+                            {isActive && <Check className="h-3.5 w-3.5" />}
+                          </button>
+                        );
+                      })}
+                      {activePair && (
+                        <button
+                          type="button"
+                          onClick={() => setSuperposePair(null)}
+                          className="mt-1 flex w-full cursor-pointer items-center justify-center rounded-[7px] border-t border-[var(--border)] px-2.5 pt-2 pb-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        >
+                          Revenir en vue simple
+                        </button>
+                      )}
+                    </Popover.Content>
+                  </Popover.Portal>
+                </Popover.Root>
               )}
-              <Button
-                variant="secondary"
-                size="icon"
-                onClick={handleDownloadActivePdb}
-                disabled={!(activePair ? pairRefQuery.data?.pdb_text : structureQuery.data?.pdb_text)}
-                title="Télécharger la structure affichée (PDB/CIF)"
-                aria-label="Télécharger PDB"
-                className="h-[30px] w-[30px]"
-              >
-                <Download className="h-3.5 w-3.5" />
-              </Button>
+
+              {/* Compact 3D Display & Download Popover (Color, Style, Bonds, Surface, Spin, PDB) */}
+              <Popover.Root>
+                <Popover.Trigger asChild>
+                  <button
+                    type="button"
+                    className="pill-toggle h-[30px] px-2.5 text-[11px]"
+                    title="Style 3D, coloration, surface et export PDB"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    <span>3D</span>
+                    <ChevronDown className="h-3 w-3 opacity-70" />
+                  </button>
+                </Popover.Trigger>
+                <Popover.Portal>
+                  <Popover.Content
+                    align="end"
+                    sideOffset={6}
+                    className="z-50 w-[235px] space-y-3 rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 text-[12px] text-[var(--text-primary)]"
+                    style={{ boxShadow: "var(--shadow-popover)" }}
+                  >
+                    {!activePair && (
+                      <div className="space-y-2">
+                        <label className="block space-y-1">
+                          <span className="text-[11px] font-medium text-[var(--text-muted)]">Coloration</span>
+                          <select
+                            aria-label="Coloration 3D"
+                            value={colorMode}
+                            onChange={(e) =>
+                              setColorMode(e.target.value as "plddt" | "chain" | "spectrum" | "illustrative")
+                            }
+                            className="ui-select h-8 w-full pl-2.5 text-[12px]"
+                          >
+                            <option value="plddt">Confiance pLDDT</option>
+                            <option value="chain">Par chaîne</option>
+                            <option value="spectrum">Spectre N→C</option>
+                            <option value="illustrative">Illustratif</option>
+                          </select>
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-[11px] font-medium text-[var(--text-muted)]">Représentation</span>
+                          <select
+                            aria-label="Représentation 3D"
+                            value={reprMode}
+                            onChange={(e) => setReprMode(e.target.value as "cartoon" | "sticks")}
+                            className="ui-select h-8 w-full pl-2.5 text-[12px]"
+                          >
+                            <option value="cartoon">Ruban (Cartoon)</option>
+                            <option value="sticks">Bâtonnets (Sticks)</option>
+                          </select>
+                        </label>
+                      </div>
+                    )}
+
+                    <div className="space-y-2 border-t border-[var(--border)] pt-2.5">
+                      {!activePair && (
+                        <div className="flex items-center justify-between text-[12px]">
+                          <span className="text-[var(--text-secondary)]">Liaisons non covalentes</span>
+                          <Switch checked={showBonds} onCheckedChange={setShowBonds} />
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between text-[12px]">
+                        <span className="text-[var(--text-secondary)]">Surface translucide</span>
+                        <Switch checked={showSurface} onCheckedChange={setShowSurface} />
+                      </div>
+                      <div className="flex items-center justify-between text-[12px]">
+                        <span className="text-[var(--text-secondary)]">Rotation continue</span>
+                        <Switch checked={spinScene} onCheckedChange={setSpinScene} />
+                      </div>
+                    </div>
+
+                    <div className="border-t border-[var(--border)] pt-2.5">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        className="w-full"
+                        onClick={handleDownloadActivePdb}
+                        disabled={!(activePair ? pairRefQuery.data?.pdb_text : structureQuery.data?.pdb_text)}
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>Télécharger le PDB affiché</span>
+                      </Button>
+                    </div>
+                  </Popover.Content>
+                </Popover.Portal>
+              </Popover.Root>
             </div>
           </div>
 
@@ -939,7 +1027,7 @@ export function VariantInspector({
             </div>
           )}
 
-          {/* Full-Height Responsive Mol* 3D Viewport */}
+          {/* Full-Height Hero Mol* 3D Viewport */}
           <div className="min-h-0 flex-1 overflow-hidden">
             <MolstarViewport
               pdbText={activePair ? undefined : (structureQuery.data?.pdb_text ?? null)}
@@ -948,6 +1036,10 @@ export function VariantInspector({
               structures={activePair ? superposedStructures : undefined}
               colorMode={colorMode}
               reprMode={reprMode}
+              showBonds={showBonds}
+              surface={showSurface}
+              spin={spinScene}
+              compactToolbar
               highlightedResidue={highlightedResidue}
               className="h-full w-full"
               emptyMessage={
@@ -960,7 +1052,7 @@ export function VariantInspector({
             />
           </div>
 
-          {/* Collapsible Synchronized Sequence Ribbon */}
+          {/* Sleek Collapsible Sequence Ribbon (1-line calm summary by default -> HUGE 3D viewport!) */}
           <div className="shrink-0">
             {ribbonOpen ? (
               <SequenceRibbon
@@ -974,16 +1066,51 @@ export function VariantInspector({
                 onCollapse={() => setRibbonOpen(false)}
               />
             ) : (
-              <button
-                type="button"
-                onClick={() => setRibbonOpen(true)}
-                className="flex w-full cursor-pointer items-center justify-between rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              >
-                <span className="font-mono-num">
-                  Ruban de séquence ({sequence.length} AA) — cliquer pour afficher
-                </span>
-                <ChevronUp className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-              </button>
+              <div className="flex items-center justify-between gap-2 rounded-[10px] border border-[var(--border)] bg-[var(--bg-track)]/75 px-3 py-1.5 text-[11.5px]">
+                <button
+                  type="button"
+                  onClick={() => setRibbonOpen(true)}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 overflow-hidden text-left text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <span className="font-mono-num shrink-0 whitespace-nowrap font-semibold text-[var(--text-primary)]">
+                    Séquence · {sequence.length} AA
+                  </span>
+                  <span className="hidden items-center gap-2 whitespace-nowrap text-[11px] text-[var(--text-muted)] xl:inline-flex">
+                    <span className="inline-flex items-center gap-1">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                      Motif {(diagnosticsQuery.data?.motif_positions ?? []).length}
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-pass)]" />
+                      Poche {(diagnosticsQuery.data?.pocket_positions ?? []).length}
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-fail)]" />
+                      Liab. {(diagnosticsQuery.data?.liability_positions ?? []).length}
+                    </span>
+                  </span>
+                </button>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleCopySequence}
+                    disabled={!sequence}
+                    className="pill-toggle h-6 px-2 text-[11px]"
+                  >
+                    {copiedSeq ? <Check className="h-3 w-3 text-[var(--status-pass)]" /> : <Copy className="h-3 w-3" />}
+                    <span>{copiedSeq ? "Copié" : "Copier"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRibbonOpen(true)}
+                    className="pill-toggle h-6 px-2 text-[11px]"
+                    title="Ouvrir le ruban interactif résidu par résidu"
+                  >
+                    <span>Ruban</span>
+                    <ChevronUp className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
             )}
           </div>
         </div>

@@ -550,10 +550,6 @@ export function VirtualizedVariantTable({
             })}
           </div>
 
-          <span className="font-mono-num whitespace-nowrap text-[11px] text-[var(--text-muted)]">
-            {tableRows.length}
-          </span>
-
           {compareSelection.length > 0 && (
             <div className="flex shrink-0 items-center gap-1 rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] py-0.5 pr-1 pl-2 text-[11px] text-[var(--accent)]">
               <GitCompareArrows className="h-3 w-3" />

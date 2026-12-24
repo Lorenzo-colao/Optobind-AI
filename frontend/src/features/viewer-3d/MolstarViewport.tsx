@@ -51,6 +51,7 @@ export interface MolstarViewportProps {
   surface?: boolean;
   showBonds?: boolean;
   spin?: boolean;
+  compactToolbar?: boolean;
   highlightedResidue?: number | null;
   focusTarget?: MolstarFocusTarget | null;
   structures?: SuperposedStructure[];
@@ -205,6 +206,7 @@ export function MolstarViewport({
   surface: surfaceProp = false,
   showBonds: showBondsProp = true,
   spin: spinProp = false,
+  compactToolbar = false,
   highlightedResidue = null,
   focusTarget = null,
   structures,
@@ -245,17 +247,27 @@ export function MolstarViewport({
   });
   const [retryKey, setRetryKey] = React.useState(0);
 
-  // Sync controlled props into local toolbar toggles
+  // Sync controlled props into local toolbar toggles & live Mol* scene
+  const didMountPropsRef = React.useRef(false);
   React.useEffect(() => {
     setLocalBonds(showBondsProp);
+    if (didMountPropsRef.current && viewerRef.current) void syncBonds(showBondsProp);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showBondsProp]);
   React.useEffect(() => {
     setLocalSurface(surfaceProp);
+    if (didMountPropsRef.current && viewerRef.current) void syncSurface(surfaceProp);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [surfaceProp]);
   React.useEffect(() => {
     setLocalSpin(spinProp);
     spinningRef.current = spinProp;
+    if (didMountPropsRef.current && viewerRef.current) setSpinInternal(spinProp);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spinProp]);
+  React.useEffect(() => {
+    didMountPropsRef.current = true;
+  }, []);
 
   const setSpinInternal = React.useCallback((active: boolean) => {
     spinningRef.current = active;
@@ -859,52 +871,64 @@ export function MolstarViewport({
                 Ligand
               </button>
             )}
-          </div>
-
-          {/* Representation toggles */}
-          <div className="seg-track bg-[var(--bg-track)]/90 shadow-md backdrop-blur-md">
-            {!isSuperposeMode && (
+            {compactToolbar && (
               <button
                 type="button"
-                data-active={localBonds}
-                onClick={handleToggleBonds}
-                title="Afficher / masquer les liaisons non covalentes"
+                onClick={handleFocusAll}
+                title="Recentrer la caméra"
                 className="seg-item h-[24px] px-2 text-[11px]"
               >
-                <Link2 className={cn("h-3 w-3", localBonds && "text-[var(--accent)]")} />
-                <span>Liaisons</span>
+                <Crosshair className="h-3 w-3" />
               </button>
             )}
-            <button
-              type="button"
-              data-active={localSurface}
-              onClick={handleToggleSurface}
-              title="Surface moléculaire translucide"
-              className="seg-item h-[24px] px-2 text-[11px]"
-            >
-              <Layers className={cn("h-3 w-3", localSurface && "text-[var(--accent)]")} />
-              <span>Surface</span>
-            </button>
-            <button
-              type="button"
-              data-active={localSpin}
-              onClick={handleToggleSpin}
-              title="Rotation continue"
-              className="seg-item h-[24px] px-2 text-[11px]"
-            >
-              <RotateCw className={cn("h-3 w-3", localSpin && "animate-spin text-[var(--accent)]")} />
-              <span>Spin</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleFocusAll}
-              title="Recentrer la caméra"
-              className="seg-item h-[24px] px-2 text-[11px]"
-            >
-              <Crosshair className="h-3 w-3" />
-              <span>Centrer</span>
-            </button>
           </div>
+
+          {/* Representation toggles (hidden in compactToolbar when parent provides Affichage popover) */}
+          {!compactToolbar && (
+            <div className="seg-track bg-[var(--bg-track)]/90 shadow-md backdrop-blur-md">
+              {!isSuperposeMode && (
+                <button
+                  type="button"
+                  data-active={localBonds}
+                  onClick={handleToggleBonds}
+                  title="Afficher / masquer les liaisons non covalentes"
+                  className="seg-item h-[24px] px-2 text-[11px]"
+                >
+                  <Link2 className={cn("h-3 w-3", localBonds && "text-[var(--accent)]")} />
+                  <span>Liaisons</span>
+                </button>
+              )}
+              <button
+                type="button"
+                data-active={localSurface}
+                onClick={handleToggleSurface}
+                title="Surface moléculaire translucide"
+                className="seg-item h-[24px] px-2 text-[11px]"
+              >
+                <Layers className={cn("h-3 w-3", localSurface && "text-[var(--accent)]")} />
+                <span>Surface</span>
+              </button>
+              <button
+                type="button"
+                data-active={localSpin}
+                onClick={handleToggleSpin}
+                title="Rotation continue"
+                className="seg-item h-[24px] px-2 text-[11px]"
+              >
+                <RotateCw className={cn("h-3 w-3", localSpin && "animate-spin text-[var(--accent)]")} />
+                <span>Spin</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleFocusAll}
+                title="Recentrer la caméra"
+                className="seg-item h-[24px] px-2 text-[11px]"
+              >
+                <Crosshair className="h-3 w-3" />
+                <span>Centrer</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 
