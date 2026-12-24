@@ -247,6 +247,7 @@ export interface DetectedEntity {
   auth_comp_id: string;
   auth_asym_id: string;
   auth_seq_id?: number;
+  element?: string;
 }
 
 export interface DetectedEntities {
@@ -288,6 +289,7 @@ export function detectEntitiesFromText(
               auth_comp_id: resn,
               auth_asym_id: chain,
               auth_seq_id: Number.isFinite(seqId) ? seqId : undefined,
+              element: METAL_SET.has(elem) ? elem : resn,
             });
           }
         } else if (!seenLig.has(key)) {
@@ -320,6 +322,7 @@ export function detectEntitiesFromText(
               auth_comp_id: resn,
               auth_asym_id: chain,
               auth_seq_id: Number.isFinite(seqId) ? seqId : undefined,
+              element: METAL_SET.has(elem) ? elem : resn,
             });
           }
         } else if (!seenLig.has(key)) {

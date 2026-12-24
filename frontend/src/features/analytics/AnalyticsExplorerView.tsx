@@ -1,7 +1,7 @@
 import * as React from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { useQuery } from "@tanstack/react-query";
-import { AnimatePresence, motion } from "framer-motion";
+import { motion } from "framer-motion";
 import {
   BarChart3,
   ChevronDown,
@@ -9,6 +9,7 @@ import {
   FileSpreadsheet,
   FolderArchive,
   ListOrdered,
+  Loader2,
   RefreshCw,
   RotateCcw,
   Search,
@@ -23,7 +24,7 @@ import {
   type ImperativePanelGroupHandle,
 } from "react-resizable-panels";
 import { api, isApiMockMode } from "@/api/client";
-import type { VariantRow } from "@/api/types";
+import type { ExportFormat, VariantRow } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
 import { Badge, Button, PanelHeader, Skeleton, cn } from "@/ui/design-system";
 import { DistributionHistograms } from "./DistributionHistograms";
@@ -140,9 +141,9 @@ const LAYOUT_OPTIONS: Array<{
   icon: React.ComponentType<{ className?: string }>;
   hLayout: [number, number];
 }> = [
-  { id: "ranking", label: "Classement", icon: ListOrdered, hLayout: [46, 54] },
+  { id: "ranking", label: "Liste", icon: ListOrdered, hLayout: [46, 54] },
   { id: "charts", label: "Graphiques", icon: BarChart3, hLayout: [56, 44] },
-  { id: "table", label: "Tableau", icon: Table2, hLayout: [100, 0] },
+  { id: "table", label: "Tableur", icon: Table2, hLayout: [100, 0] },
 ];
 
 export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewProps) {
@@ -155,9 +156,11 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
   const resetFilters = useStudioStore((s) => s.resetFilters);
   const mockMode = useStudioStore((s) => s.mockMode);
 
+  const compareSelection = useStudioStore((s) => s.compareSelection);
   const [layoutMode, setLayoutMode] = React.useState<LayoutMode>("ranking");
   const [expanded3D, setExpanded3D] = React.useState(false);
   const [funnelStage, setFunnelStage] = React.useState<FunnelStage>("all");
+  const [exportingSubset, setExportingSubset] = React.useState<ExportFormat | null>(null);
 
   const hGroupRef = React.useRef<ImperativePanelGroupHandle | null>(null);
   const searchInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -357,6 +360,39 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
     if (currentRunId) detailQuery.refetch();
   };
 
+  const subsetExportTargets = React.useMemo(() => {
+    if (compareSelection.length > 0) return compareSelection;
+    return filteredRows.map((r) => r.variant_name);
+  }, [compareSelection, filteredRows]);
+
+  const handleExportSubset = async (format: ExportFormat) => {
+    if (!currentRunId || subsetExportTargets.length === 0) return;
+    setExportingSubset(format);
+    try {
+      const blob = await api.exportVariants(currentRunId, subsetExportTargets, format);
+      const ext = format === "pdb_zip" ? "pdb.zip" : format;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${currentRunId}_${subsetExportTargets.length}variants.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } finally {
+      setExportingSubset(null);
+    }
+  };
+
+  const STAGE_LABELS: Record<FunnelStage, string> = {
+    all: "Tous",
+    validated: "Validés 3D",
+    allostery: "Allostérie",
+    boltz2: "Boltz-2",
+    md: "MD 310 K",
+    passed: "PASS",
+  };
+
   // Active scientific lens helpers
   const isLensHighConf = activeFilters.minPlddt === 90 && activeFilters.maxMrmsd === 1.0;
   const isLensSwitch = activeFilters.minSwitch === 20;
@@ -486,12 +522,16 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
               />
             </Button>
 
-            {/* Compact Export Popover */}
+            {/* Unified Single Export Popover (filtered/selected variants + full run report) */}
             <Popover.Root>
               <Popover.Trigger asChild>
                 <Button size="sm" variant="secondary" disabled={!currentRunId} className="h-[var(--control-height)]">
-                  <Download className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Export run</span>
+                  {exportingSubset ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
+                  <span className="hidden sm:inline">Exporter</span>
                   <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
                 </Button>
               </Popover.Trigger>
@@ -499,13 +539,41 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
                 <Popover.Content
                   align="end"
                   sideOffset={6}
-                  className="z-50 w-[200px] rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 text-[12px] text-[var(--text-primary)]"
+                  className="z-50 w-[235px] rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5 text-[12px] text-[var(--text-primary)]"
                   style={{ boxShadow: "var(--shadow-popover)" }}
                 >
+                  <div className="px-2 py-1 text-[10.5px] font-semibold text-[var(--text-muted)]">
+                    {compareSelection.length > 0
+                      ? `Sélection (${compareSelection.length} designs)`
+                      : `Liste filtrée (${filteredRows.length} designs)`}
+                  </div>
+                  {(
+                    [
+                      ["fasta", "Séquences FASTA (.fasta)"],
+                      ["csv", "Tableau CSV filtré (.csv)"],
+                      ["pdb_zip", "Structures PDB (.zip)"],
+                    ] as Array<[ExportFormat, string]>
+                  ).map(([fmt, label]) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      disabled={exportingSubset !== null || subsetExportTargets.length === 0}
+                      onClick={() => handleExportSubset(fmt)}
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[11.5px] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                    >
+                      <span>{label}</span>
+                      {exportingSubset === fmt && <Loader2 className="h-3 w-3 animate-spin" />}
+                    </button>
+                  ))}
+
+                  <div className="my-1.5 border-t border-[var(--border)]" />
+                  <div className="px-2 py-1 text-[10.5px] font-semibold text-[var(--text-muted)]">
+                    Rapport complet du run
+                  </div>
                   <button
                     type="button"
                     onClick={() => currentRunId && triggerRunDownload(currentRunId, "csv")}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[11.5px] hover:bg-[var(--bg-hover)]"
                   >
                     <Download className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                     <span>Rapport CSV complet</span>
@@ -513,7 +581,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
                   <button
                     type="button"
                     onClick={() => currentRunId && triggerRunDownload(currentRunId, "xlsx")}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[11.5px] hover:bg-[var(--bg-hover)]"
                   >
                     <FileSpreadsheet className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                     <span>Classeur Excel (.xlsx)</span>
@@ -521,7 +589,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
                   <button
                     type="button"
                     onClick={() => currentRunId && triggerRunDownload(currentRunId, "zip")}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[11.5px] hover:bg-[var(--bg-hover)]"
                   >
                     <FolderArchive className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                     <span>Archive ZIP complète</span>
@@ -533,399 +601,375 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
         }
       />
 
-      {/* Unified Airy Bento Command & Filter Bar (fits 1 crisp row at 1280px+) */}
-      <div className="mx-6 mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2 bento-card px-3 py-1.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {/* Funnel stage segmented bar */}
-          {allRows.length > 0 && (
-            <div className="seg-track flex-wrap">
-              {(
-                [
-                  { id: "all", label: "Tous", count: funnelCounts.all, tone: "neutral" },
-                  { id: "validated", label: "Validés", count: funnelCounts.validated, tone: "neutral" },
-                  { id: "allostery", label: "Allostérie", count: funnelCounts.allostery, tone: "neutral" },
-                  { id: "boltz2", label: "Boltz-2", count: funnelCounts.boltz2, tone: "neutral" },
-                  { id: "md", label: "MD", count: funnelCounts.md, tone: "neutral" },
-                  { id: "passed", label: "PASS", count: funnelCounts.passed, tone: "pass" },
-                ] as const
-              ).map((step) => {
-                const active =
-                  funnelStage === step.id ||
-                  (funnelStage === "all" && step.id === activeFilters.status);
-                const disabled = step.count === 0 && step.id !== "all";
-                return (
-                  <button
-                    key={step.id}
-                    type="button"
-                    disabled={disabled}
-                    data-active={active}
-                    data-tone={step.tone}
-                    onClick={() => handleFunnelClick(step.id)}
-                    className="seg-item px-2"
-                  >
-                    <span>{step.label}</span>
-                    <span
-                      className={cn(
-                        "font-mono-num text-[10.5px]",
-                        active
-                          ? step.tone === "pass"
-                            ? "text-[var(--status-pass)]"
-                            : "text-[var(--accent)]"
-                          : "opacity-70",
-                      )}
-                    >
-                      {step.count}
-                    </span>
-                  </button>
-                );
-              })}
+      {/* Reusable crisp single-row Search + Unified Filter Popover (lives INSIDE the left pane — no extra stacked bar!) */}
+      {(() => {
+        const inlineFilterControls = (
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <div className="relative min-w-0 flex-1 max-w-[200px]">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={activeFilters.search}
+                onChange={(e) => updateFilters({ search: e.target.value })}
+                placeholder="Chercher…"
+                className="h-8 w-full rounded-[8px] border border-[var(--border)] bg-[var(--bg-track)] pr-7 pl-8 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none transition-colors focus:border-[var(--accent)] focus:bg-[var(--bg-surface)]"
+              />
+              {activeFilters.search && (
+                <button
+                  type="button"
+                  onClick={() => updateFilters({ search: "" })}
+                  className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  aria-label="Effacer la recherche"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
-          )}
 
-          {/* Search input */}
-          <div className="relative">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-            <input
-              ref={searchInputRef}
-              type="text"
-              value={activeFilters.search}
-              onChange={(e) => updateFilters({ search: e.target.value })}
-              placeholder="Rechercher…  (/)"
-              className="h-8 w-[150px] xl:w-[185px] rounded-[9px] border border-[var(--border)] bg-[var(--bg-track)] pr-7 pl-8 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none transition-colors focus:border-[var(--accent)] focus:bg-[var(--bg-surface)]"
-            />
-            {activeFilters.search && (
+            {/* Unified Filter Popover: Stage + Quick Lenses + Numeric Thresholds */}
+            <Popover.Root>
+              <Popover.Trigger asChild>
+                <button
+                  type="button"
+                  data-active={funnelStage !== "all" || activeThresholdCount > 0}
+                  className="pill-toggle h-8 px-2.5 text-[11.5px]"
+                  title="Filtrer les designs par étape du pipeline ou seuils numériques"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <span className="text-[var(--text-muted)]">Filtre :</span>
+                  <span className="font-medium text-[var(--text-primary)]">
+                    {STAGE_LABELS[funnelStage]}
+                  </span>
+                  <span className="font-mono-num text-[11px] text-[var(--accent)]">
+                    ({filteredRows.length})
+                  </span>
+                  {activeThresholdCount > 0 && (
+                    <span className="font-mono-num rounded-full bg-[var(--accent-solid)] px-1.5 py-0.5 text-[10px] leading-none font-semibold text-white">
+                      +{activeThresholdCount}
+                    </span>
+                  )}
+                  <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
+                </button>
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Content
+                  align="start"
+                  sideOffset={8}
+                  className="z-50 w-[340px] space-y-3 rounded-[14px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3.5 text-[var(--text-primary)]"
+                  style={{ boxShadow: "var(--shadow-popover)" }}
+                >
+                  {/* Step 1: Pipeline Stage */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11.5px] font-semibold text-[var(--text-secondary)]">
+                        Filtrer par étape du pipeline
+                      </span>
+                      {totalActiveFilterCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleResetAllFilters}
+                          className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-[var(--accent)] hover:underline"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          Tout réinitialiser
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { id: "all", label: "Tous", count: funnelCounts.all },
+                          { id: "validated", label: "Validés 3D", count: funnelCounts.validated },
+                          { id: "allostery", label: "Allostérie", count: funnelCounts.allostery },
+                          { id: "boltz2", label: "Boltz-2", count: funnelCounts.boltz2 },
+                          { id: "md", label: "MD 310 K", count: funnelCounts.md },
+                          { id: "passed", label: "PASS", count: funnelCounts.passed },
+                        ] as const
+                      ).map((step) => {
+                        const active = funnelStage === step.id;
+                        const disabled = step.count === 0 && step.id !== "all";
+                        return (
+                          <button
+                            key={step.id}
+                            type="button"
+                            disabled={disabled}
+                            data-active={active}
+                            onClick={() => handleFunnelClick(step.id)}
+                            className="pill-toggle h-7 justify-between px-2 text-[11px] disabled:opacity-35"
+                          >
+                            <span className="truncate">{step.label}</span>
+                            <span className="font-mono-num text-[10.5px] opacity-80">{step.count}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Step 2: Scientific Shortcuts */}
+                  <div className="space-y-1.5 border-t border-[var(--border)] pt-2.5">
+                    <div className="text-[11.5px] font-semibold text-[var(--text-secondary)]">
+                      Raccourcis scientifiques
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        data-active={isLensHighConf}
+                        onClick={() =>
+                          updateFilters(
+                            isLensHighConf
+                              ? { minPlddt: null, maxMrmsd: null }
+                              : { minPlddt: 90, maxMrmsd: 1.0 },
+                          )
+                        }
+                        className="pill-toggle h-7 px-2.5 text-[11px]"
+                      >
+                        pLDDT ≥ 90 &amp; mRMSD ≤ 1
+                      </button>
+                      {funnelCounts.allostery > 0 && (
+                        <button
+                          type="button"
+                          data-active={isLensSwitch}
+                          onClick={() => updateFilters({ minSwitch: isLensSwitch ? null : 20 })}
+                          className="pill-toggle h-7 px-2.5 text-[11px]"
+                        >
+                          Switch ≥ 20
+                        </button>
+                      )}
+                      {funnelCounts.boltz2 > 0 && (
+                        <button
+                          type="button"
+                          data-active={isLensBoltz2}
+                          onClick={() => updateFilters({ minBindProb: isLensBoltz2 ? null : 0.45 })}
+                          className="pill-toggle h-7 px-2.5 text-[11px]"
+                        >
+                          P(bind) ≥ 0.45
+                        </button>
+                      )}
+                      {funnelCounts.md > 0 && (
+                        <button
+                          type="button"
+                          data-active={isLensMd}
+                          onClick={() => updateFilters({ maxMdLig: isLensMd ? null : 3.5 })}
+                          className="pill-toggle h-7 px-2.5 text-[11px]"
+                        >
+                          MD Lig ≤ 3.5 Å
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Step 3: Exact Numeric Thresholds */}
+                  <div className="border-t border-[var(--border)] pt-2.5">
+                    <div className="mb-2 text-[11.5px] font-semibold text-[var(--text-secondary)]">
+                      Seuils numériques précis
+                    </div>
+                    <div className="grid grid-cols-1 gap-1.5">
+                      <ThresholdField
+                        label="pLDDT moyen ≥"
+                        value={activeFilters.minPlddt}
+                        placeholder="85"
+                        step="1"
+                        onChange={(v) => updateFilters({ minPlddt: v })}
+                      />
+                      <ThresholdField
+                        label="mRMSD motif ≤"
+                        value={activeFilters.maxMrmsd}
+                        placeholder="1.5"
+                        step="0.1"
+                        unit="Å"
+                        onChange={(v) => updateFilters({ maxMrmsd: v })}
+                      />
+                      <ThresholdField
+                        label="RMSD global ≤"
+                        value={activeFilters.maxRmsd}
+                        placeholder="2.0"
+                        step="0.1"
+                        unit="Å"
+                        onChange={(v) => updateFilters({ maxRmsd: v })}
+                      />
+                      <ThresholdField
+                        label="ipTM interface ≥"
+                        value={activeFilters.minIptm}
+                        placeholder="0.50"
+                        step="0.05"
+                        onChange={(v) => updateFilters({ minIptm: v })}
+                      />
+                      <ThresholdField
+                        label="Switch ON/OFF ≥"
+                        value={activeFilters.minSwitch}
+                        placeholder="20"
+                        step="1"
+                        onChange={(v) => updateFilters({ minSwitch: v })}
+                      />
+                      <ThresholdField
+                        label="Boltz-2 P(bind) ≥"
+                        value={activeFilters.minBindProb}
+                        placeholder="0.45"
+                        step="0.05"
+                        onChange={(v) => updateFilters({ minBindProb: v })}
+                      />
+                      <ThresholdField
+                        label="MD Holo Lig ≤"
+                        value={activeFilters.maxMdLig}
+                        placeholder="3.5"
+                        step="0.2"
+                        unit="Å"
+                        onChange={(v) => updateFilters({ maxMdLig: v })}
+                      />
+                    </div>
+                  </div>
+                </Popover.Content>
+              </Popover.Portal>
+            </Popover.Root>
+
+            {totalActiveFilterCount > 0 && (
               <button
                 type="button"
-                onClick={() => updateFilters({ search: "" })}
-                className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                aria-label="Effacer la recherche"
+                onClick={handleResetAllFilters}
+                title="Réinitialiser tous les filtres"
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[7px] px-2 text-[11px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
-                <X className="h-3.5 w-3.5" />
+                <RotateCcw className="h-3 w-3" />
+                <span>Reset</span>
               </button>
             )}
           </div>
+        );
 
-          {/* Unified Filters & Quick Lenses Popover */}
-          <Popover.Root>
-            <Popover.Trigger asChild>
-              <button
-                type="button"
-                data-active={activeThresholdCount > 0}
-                className="pill-toggle h-8 px-3 text-[12px]"
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-                <span>Filtres</span>
-                {activeThresholdCount > 0 && (
-                  <span className="font-mono-num rounded-full bg-[var(--accent-solid)] px-1.5 py-0.5 text-[10px] leading-none font-semibold text-white">
-                    {activeThresholdCount}
-                  </span>
-                )}
-              </button>
-            </Popover.Trigger>
-            <Popover.Portal>
-              <Popover.Content
-                align="start"
-                sideOffset={8}
-                className="z-50 w-[330px] space-y-3 rounded-[14px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3.5 text-[var(--text-primary)]"
-                style={{ boxShadow: "var(--shadow-popover)" }}
-              >
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[12px] font-semibold">Raccourcis scientifiques</span>
-                    {activeThresholdCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateFilters({
-                            minPlddt: null,
-                            maxMrmsd: null,
-                            maxRmsd: null,
-                            minIptm: null,
-                            minSwitch: null,
-                            minBindProb: null,
-                            maxMdLig: null,
-                          })
-                        }
-                        className="cursor-pointer text-[11.5px] font-medium text-[var(--accent)] hover:underline"
-                      >
-                        Effacer tout
-                      </button>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateFilters(
-                          isLensHighConf
-                            ? { minPlddt: null, maxMrmsd: null }
-                            : { minPlddt: 90, maxMrmsd: 1.0 },
-                        )
-                      }
-                      className={cn(
-                        "h-7 cursor-pointer rounded-full border px-2.5 text-[11.5px] font-medium transition-colors",
-                        isLensHighConf
-                          ? "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
-                          : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-                      )}
-                    >
-                      pLDDT ≥ 90 &amp; mRMSD ≤ 1
-                    </button>
-                    {funnelCounts.allostery > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => updateFilters({ minSwitch: isLensSwitch ? null : 20 })}
-                        className={cn(
-                          "h-7 cursor-pointer rounded-full border px-2.5 text-[11.5px] font-medium transition-colors",
-                          isLensSwitch
-                            ? "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
-                            : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-                        )}
-                      >
-                        Switch ≥ 20
-                      </button>
-                    )}
-                    {funnelCounts.boltz2 > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => updateFilters({ minBindProb: isLensBoltz2 ? null : 0.45 })}
-                        className={cn(
-                          "h-7 cursor-pointer rounded-full border px-2.5 text-[11.5px] font-medium transition-colors",
-                          isLensBoltz2
-                            ? "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
-                            : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-                        )}
-                      >
-                        P(bind) ≥ 0.45
-                      </button>
-                    )}
-                    {funnelCounts.md > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => updateFilters({ maxMdLig: isLensMd ? null : 3.5 })}
-                        className={cn(
-                          "h-7 cursor-pointer rounded-full border px-2.5 text-[11.5px] font-medium transition-colors",
-                          isLensMd
-                            ? "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
-                            : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-                        )}
-                      >
-                        MD Lig ≤ 3.5 Å
-                      </button>
-                    )}
-                  </div>
+        const activeChipsRow =
+          activeThresholdChips.length > 0 ||
+          (activeFilters.brushedVariantNames && activeFilters.brushedVariantNames.length > 0) ? (
+            <div className="mx-6 mb-2.5 flex shrink-0 flex-wrap items-center gap-1.5">
+              {activeThresholdChips.map((chip) => (
+                <Badge key={chip.label} tone="accent" mono>
+                  {chip.label}
+                  <button
+                    type="button"
+                    onClick={chip.onClear}
+                    className="ml-0.5 cursor-pointer hover:text-[var(--text-primary)]"
+                    aria-label={`Retirer ${chip.label}`}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </Badge>
+              ))}
+              {activeFilters.brushedVariantNames && activeFilters.brushedVariantNames.length > 0 && (
+                <Badge tone="accent" mono>
+                  Zone sélectionnée : {activeFilters.brushedVariantNames.length}
+                  <button
+                    type="button"
+                    onClick={() => updateFilters({ brushedVariantNames: null })}
+                    className="ml-0.5 cursor-pointer hover:text-[var(--text-primary)]"
+                    aria-label="Effacer la sélection graphique"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </Badge>
+              )}
+            </div>
+          ) : null;
+
+        return (
+          <>
+            {activeChipsRow}
+
+            {/* Main Content — Calm 2-Zone Master-Detail Split */}
+            <div className="min-h-0 flex-1 overflow-hidden px-6 pb-5">
+              {runsQuery.isLoading || (currentRunId && detailQuery.isLoading) ? (
+                <div className="grid h-full grid-cols-1 gap-4 lg:grid-cols-2">
+                  <Skeleton className="h-full w-full rounded-[14px]" />
+                  <Skeleton className="h-full w-full rounded-[14px]" />
                 </div>
-
-                <div className="border-t border-[var(--border)] pt-2.5">
-                  <div className="mb-2 text-[11.5px] font-semibold text-[var(--text-secondary)]">
-                    Seuils numériques précis
-                  </div>
-                  <div className="grid grid-cols-1 gap-1.5">
-                    <ThresholdField
-                      label="pLDDT moyen ≥"
-                      value={activeFilters.minPlddt}
-                      placeholder="85"
-                      step="1"
-                      onChange={(v) => updateFilters({ minPlddt: v })}
-                    />
-                    <ThresholdField
-                      label="mRMSD motif ≤"
-                      value={activeFilters.maxMrmsd}
-                      placeholder="1.5"
-                      step="0.1"
-                      unit="Å"
-                      onChange={(v) => updateFilters({ maxMrmsd: v })}
-                    />
-                    <ThresholdField
-                      label="RMSD global ≤"
-                      value={activeFilters.maxRmsd}
-                      placeholder="2.0"
-                      step="0.1"
-                      unit="Å"
-                      onChange={(v) => updateFilters({ maxRmsd: v })}
-                    />
-                    <ThresholdField
-                      label="ipTM interface ≥"
-                      value={activeFilters.minIptm}
-                      placeholder="0.50"
-                      step="0.05"
-                      onChange={(v) => updateFilters({ minIptm: v })}
-                    />
-                    <ThresholdField
-                      label="Switch ON/OFF ≥"
-                      value={activeFilters.minSwitch}
-                      placeholder="20"
-                      step="1"
-                      onChange={(v) => updateFilters({ minSwitch: v })}
-                    />
-                    <ThresholdField
-                      label="Boltz-2 P(bind) ≥"
-                      value={activeFilters.minBindProb}
-                      placeholder="0.45"
-                      step="0.05"
-                      onChange={(v) => updateFilters({ minBindProb: v })}
-                    />
-                    <ThresholdField
-                      label="MD Holo Lig ≤"
-                      value={activeFilters.maxMdLig}
-                      placeholder="3.5"
-                      step="0.2"
-                      unit="Å"
-                      onChange={(v) => updateFilters({ maxMdLig: v })}
-                    />
-                  </div>
+              ) : detailQuery.isError ? (
+                <div className="bento-card flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
+                  <p className="text-[13.5px] font-medium text-[var(--status-fail)]">
+                    Impossible de charger les données de la campagne.
+                  </p>
+                  <p className="max-w-md text-[12px] text-[var(--text-muted)]">
+                    {detailQuery.error instanceof Error
+                      ? detailQuery.error.message
+                      : "Erreur inconnue."}
+                  </p>
+                  <Button size="sm" onClick={handleRefresh}>
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Réessayer
+                  </Button>
                 </div>
-              </Popover.Content>
-            </Popover.Portal>
-          </Popover.Root>
-
-          {/* Active threshold chips (only shown when active) */}
-          {activeThresholdChips.map((chip) => (
-            <Badge key={chip.label} tone="accent" mono>
-              {chip.label}
-              <button
-                type="button"
-                onClick={chip.onClear}
-                className="ml-0.5 cursor-pointer hover:text-[var(--text-primary)]"
-                aria-label={`Retirer ${chip.label}`}
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </Badge>
-          ))}
-
-          {activeFilters.brushedVariantNames && activeFilters.brushedVariantNames.length > 0 && (
-            <Badge tone="accent" mono>
-              Brush: {activeFilters.brushedVariantNames.length}
-              <button
-                type="button"
-                onClick={() => updateFilters({ brushedVariantNames: null })}
-                className="ml-0.5 cursor-pointer hover:text-[var(--text-primary)]"
-                aria-label="Effacer le filtre brush"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </Badge>
-          )}
-
-          {totalActiveFilterCount > 0 && (
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-7 px-2 text-[11.5px] text-[var(--text-muted)]"
-              onClick={handleResetAllFilters}
-            >
-              <RotateCcw className="h-3 w-3" />
-              Reset
-            </Button>
-          )}
-        </div>
-
-        {/* Right: Clean Animated Counter */}
-        <div className="flex shrink-0 items-center gap-2 text-[12px]">
-          <div className="flex items-center gap-1 rounded-full bg-[var(--bg-track)] px-3 py-1 border border-[var(--border)]">
-            <AnimatePresence mode="popLayout" initial={false}>
-              <motion.span
-                key={filteredRows.length}
-                initial={{ opacity: 0, y: -4 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: 4 }}
-                transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                className="font-mono-num font-semibold text-[var(--accent)]"
-              >
-                {filteredRows.length}
-              </motion.span>
-            </AnimatePresence>
-            <span className="font-mono-num text-[var(--text-muted)]">/ {allRows.length}</span>
-          </div>
-        </div>
-      </div>
-
-      {/* Main Content — Calm 2-Zone Master-Detail Split (Full-height Ranking OR Full-height Analytics + Hero 3D) */}
-      <div className="min-h-0 flex-1 overflow-hidden px-6 pb-5">
-        {runsQuery.isLoading || (currentRunId && detailQuery.isLoading) ? (
-          <div className="grid h-full grid-cols-1 gap-4 lg:grid-cols-2">
-            <Skeleton className="h-full w-full rounded-[14px]" />
-            <Skeleton className="h-full w-full rounded-[14px]" />
-          </div>
-        ) : detailQuery.isError ? (
-          <div className="bento-card flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
-            <p className="text-[13.5px] font-medium text-[var(--status-fail)]">
-              Impossible de charger les données de la campagne.
-            </p>
-            <p className="max-w-md text-[12px] text-[var(--text-muted)]">
-              {detailQuery.error instanceof Error
-                ? detailQuery.error.message
-                : "Erreur inconnue."}
-            </p>
-            <Button size="sm" onClick={handleRefresh}>
-              <RefreshCw className="h-3.5 w-3.5" />
-              Réessayer
-            </Button>
-          </div>
-        ) : !currentRunId || runs.length === 0 ? (
-          <div className="bento-card flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
-            <BarChart3 className="h-8 w-8 text-[var(--text-muted)]" />
-            <p className="text-[14.5px] font-semibold text-[var(--text-primary)]">
-              Aucune campagne disponible
-            </p>
-            <p className="max-w-md text-[12.5px] text-[var(--text-muted)]">
-              Lancez un pipeline dans Pipeline Studio ou activez le mode démo pour explorer un jeu de
-              520 designs réalistes.
-            </p>
-          </div>
-        ) : layoutMode === "table" ? (
-          <div className="bento-card h-full overflow-hidden">
-            <VirtualizedVariantTable
-              runId={currentRunId}
-              rows={filteredRows}
-              onRowDoubleClick={() => applyLayoutMode("ranking")}
-            />
-          </div>
-        ) : (
-          <PanelGroup
-            ref={hGroupRef}
-            direction="horizontal"
-            autoSaveId="optobind-explorer-h-v5"
-          >
-            {/* Left Pane: 100% Full-Height Classement Table OR 100% Full-Height Analytics (Scatter + Distributions) */}
-            <Panel defaultSize={46} minSize={28}>
-              {layoutMode === "ranking" ? (
-                <div className="bento-card h-full min-h-0 overflow-hidden">
-                  <VirtualizedVariantTable runId={currentRunId} rows={filteredRows} />
+              ) : !currentRunId || runs.length === 0 ? (
+                <div className="bento-card flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
+                  <BarChart3 className="h-8 w-8 text-[var(--text-muted)]" />
+                  <p className="text-[14.5px] font-semibold text-[var(--text-primary)]">
+                    Aucune campagne disponible
+                  </p>
+                  <p className="max-w-md text-[12.5px] text-[var(--text-muted)]">
+                    Lancez un pipeline dans Pipeline Studio ou activez le mode démo pour explorer un jeu de
+                    520 designs réalistes.
+                  </p>
+                </div>
+              ) : layoutMode === "table" ? (
+                <div className="bento-card h-full overflow-hidden">
+                  <VirtualizedVariantTable
+                    runId={currentRunId}
+                    rows={filteredRows}
+                    toolbarLeft={inlineFilterControls}
+                    onRowDoubleClick={() => applyLayoutMode("ranking")}
+                  />
                 </div>
               ) : (
-                <div className="flex h-full min-h-0 flex-col gap-3 overflow-hidden">
-                  <div className="bento-card min-h-0 flex-[1.35] overflow-hidden">
-                    <ScatterParetoChart allRows={allRows} filteredRows={filteredRows} />
-                  </div>
-                  <div className="bento-card min-h-[195px] flex-1 overflow-hidden">
-                    <DistributionHistograms allRows={allRows} filteredRows={filteredRows} />
-                  </div>
-                </div>
+                <PanelGroup
+                  ref={hGroupRef}
+                  direction="horizontal"
+                  autoSaveId="optobind-explorer-h-v6"
+                >
+                  {/* Left Pane: Full-height Liste OR Full-height Graphiques */}
+                  <Panel defaultSize={46} minSize={30}>
+                    {layoutMode === "ranking" ? (
+                      <div className="bento-card h-full min-h-0 overflow-hidden">
+                        <VirtualizedVariantTable
+                          runId={currentRunId}
+                          rows={filteredRows}
+                          toolbarLeft={inlineFilterControls}
+                        />
+                      </div>
+                    ) : (
+                      <div className="flex h-full min-h-0 flex-col gap-3 overflow-hidden">
+                        <div className="bento-card flex shrink-0 items-center justify-between gap-2 px-3 py-2">
+                          {inlineFilterControls}
+                        </div>
+                        <div className="bento-card min-h-0 flex-[1.35] overflow-hidden">
+                          <ScatterParetoChart allRows={allRows} filteredRows={filteredRows} />
+                        </div>
+                        <div className="bento-card min-h-[190px] flex-1 overflow-hidden">
+                          <DistributionHistograms allRows={allRows} filteredRows={filteredRows} />
+                        </div>
+                      </div>
+                    )}
+                  </Panel>
+
+                  <PanelResizeHandle />
+
+                  {/* Right Pane: Serene Hero 3D Variant Inspector */}
+                  <Panel defaultSize={54} minSize={32}>
+                    <div className="bento-card h-full min-h-0 overflow-hidden">
+                      {inspectorSlot({
+                        runId: currentRunId,
+                        variant: selectedVariant,
+                        rankIndex: selectedRankIndex,
+                        totalCount: filteredRows.length,
+                        onPrevVariant: handleSelectPrev,
+                        onNextVariant: handleSelectNext,
+                        isFocus3D: expanded3D,
+                        onToggleFocus3D: toggleExpand3D,
+                      })}
+                    </div>
+                  </Panel>
+                </PanelGroup>
               )}
-            </Panel>
-
-            <PanelResizeHandle />
-
-            {/* Right Pane: Serene Hero 3D Variant Inspector */}
-            <Panel defaultSize={54} minSize={30}>
-              <div className="bento-card h-full min-h-0 overflow-hidden">
-                {inspectorSlot({
-                  runId: currentRunId,
-                  variant: selectedVariant,
-                  rankIndex: selectedRankIndex,
-                  totalCount: filteredRows.length,
-                  onPrevVariant: handleSelectPrev,
-                  onNextVariant: handleSelectNext,
-                  isFocus3D: expanded3D,
-                  onToggleFocus3D: toggleExpand3D,
-                })}
-              </div>
-            </Panel>
-          </PanelGroup>
-        )}
-      </div>
+            </div>
+          </>
+        );
+      })()}
     </div>
   );
 }

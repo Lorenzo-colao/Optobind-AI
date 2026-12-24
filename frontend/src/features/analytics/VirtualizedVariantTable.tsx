@@ -17,17 +17,14 @@ import {
   ArrowUpDown,
   ChevronDown,
   Columns3,
-  Download,
   GitCompareArrows,
-  Loader2,
   Search,
   X,
 } from "lucide-react";
-import type { ExportFormat, VariantRow } from "@/api/types";
-import { api } from "@/api/client";
+import type { VariantRow } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
 import { plddtColor } from "@/features/viewer-3d/molstarLoader";
-import { Badge, Button, cn } from "@/ui/design-system";
+import { Badge, cn } from "@/ui/design-system";
 import {
   COMPARE_TINTS,
   DEFAULT_VISIBLE_COLUMNS,
@@ -45,6 +42,8 @@ export interface VirtualizedVariantTableProps {
   rows: VariantRow[];
   className?: string;
   onRowDoubleClick?: (variant: VariantRow) => void;
+  /** Optional left-side controls injected into the single unified table header (e.g. search & filters) */
+  toolbarLeft?: React.ReactNode;
 }
 
 type ColumnPresetId = "essential" | "switch" | "boltz2" | "md" | "biophysics" | "custom";
@@ -129,17 +128,6 @@ function buildVisibilityFromList(cols: string[]): VisibilityState {
 
 const DEFAULT_VISIBILITY: VisibilityState = buildVisibilityFromList(DEFAULT_VISIBLE_COLUMNS);
 
-function downloadBlob(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 function shortVariantLabel(variantName: string, runId?: string): string {
   if (runId && variantName.startsWith(`${runId}_`)) {
     return variantName.slice(runId.length + 1);
@@ -166,6 +154,7 @@ export function VirtualizedVariantTable({
   rows,
   className,
   onRowDoubleClick,
+  toolbarLeft,
 }: VirtualizedVariantTableProps) {
   const density = useStudioStore((s) => s.density);
   const setActiveView = useStudioStore((s) => s.setActiveView);
@@ -182,8 +171,6 @@ export function VirtualizedVariantTable({
   const [columnVisibility, setColumnVisibility] =
     React.useState<VisibilityState>(DEFAULT_VISIBILITY);
   const [colSearch, setColSearch] = React.useState("");
-  const [exporting, setExporting] = React.useState<ExportFormat | null>(null);
-  const [exportError, setExportError] = React.useState<string | null>(null);
 
   const scrollParentRef = React.useRef<HTMLDivElement | null>(null);
 
@@ -507,48 +494,12 @@ export function VirtualizedVariantTable({
     })).filter((g) => g.items.length > 0);
   }, [colSearch]);
 
-  const exportTargets = React.useMemo(() => {
-    if (compareSelection.length > 0) return compareSelection;
-    return tableRows.map((r) => r.original.variant_name);
-  }, [compareSelection, tableRows]);
-
-  const handleExport = async (format: ExportFormat) => {
-    if (exportTargets.length === 0) return;
-    setExporting(format);
-    setExportError(null);
-    try {
-      const blob = await api.exportVariants(runId, exportTargets, format);
-      const ext = format === "pdb_zip" ? "pdb.zip" : format;
-      downloadBlob(blob, `${runId}_${exportTargets.length}variants.${ext}`);
-    } catch (err) {
-      setExportError(err instanceof Error ? err.message : "Export échoué.");
-    } finally {
-      setExporting(null);
-    }
-  };
-
   return (
     <div className={cn("flex h-full min-h-0 flex-col bg-[var(--bg-surface)]", className)}>
-      {/* Clean single-row table toolbar: Scrollable Presets on left, Pinned Export & Columns on right */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-1.5">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
-          {/* Column view presets */}
-          <div className="seg-track">
-            {COLUMN_PRESETS.map((p) => {
-              const active = activePreset === p.id;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  data-active={active}
-                  onClick={() => applyPreset(p.id)}
-                  className="seg-item h-[24px] px-2 text-[11px]"
-                >
-                  {p.label}
-                </button>
-              );
-            })}
-          </div>
+      {/* ONE unified, self-explanatory table header: Search/Filters on left + "Colonnes : Essentiel ▾" on right */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          {toolbarLeft}
 
           {compareSelection.length > 0 && (
             <div className="flex shrink-0 items-center gap-1 rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] py-0.5 pr-1 pl-2 text-[11px] text-[var(--accent)]">
@@ -560,7 +511,7 @@ export function VirtualizedVariantTable({
                   onClick={() => setActiveView("compare")}
                   className="ml-0.5 inline-flex cursor-pointer items-center gap-0.5 rounded-full bg-[var(--accent)] px-1.5 py-0 text-[10px] font-medium text-white hover:bg-[var(--accent-hover)]"
                 >
-                  Ouvrir
+                  Comparer
                   <ArrowRight className="h-2.5 w-2.5" />
                 </button>
               )}
@@ -575,116 +526,89 @@ export function VirtualizedVariantTable({
               </button>
             </div>
           )}
-
-          {exportError && (
-            <span className="text-[11px] text-[var(--status-fail)]">{exportError}</span>
-          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          {/* Compact Selective Export Popover */}
+          {/* Unified Columns & Presets Menu — crystal clear label "Colonnes : Essentiel ▾" */}
           <Popover.Root>
             <Popover.Trigger asChild>
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={exporting !== null || exportTargets.length === 0}
-                className="h-7 px-2 text-[11px]"
-                title="Exporter les variants affichés ou sélectionnés"
+              <button
+                type="button"
+                className="pill-toggle h-8 px-2.5 text-[11.5px]"
+                title="Choisir les colonnes affichées dans le tableau"
               >
-                {exporting ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : (
-                  <Download className="h-3 w-3" />
-                )}
-                <span className="font-mono-num">{exportTargets.length}</span>
-                <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
-              </Button>
-            </Popover.Trigger>
-            <Popover.Portal>
-              <Popover.Content
-                align="end"
-                sideOffset={6}
-                className="z-50 w-[195px] rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 text-[12px] text-[var(--text-primary)]"
-                style={{ boxShadow: "var(--shadow-popover)" }}
-              >
-                <div className="px-2.5 py-1.5 text-[10.5px] font-medium text-[var(--text-muted)]">
-                  Exporter {exportTargets.length} variant{exportTargets.length > 1 ? "s" : ""}
-                  {compareSelection.length > 0 ? " (sélection)" : ""}
-                </div>
-                {(
-                  [
-                    ["fasta", "Séquences FASTA (.fasta)"],
-                    ["csv", "Tableau CSV (.csv)"],
-                    ["json", "Données JSON (.json)"],
-                    ["pdb_zip", "Structures PDB (.zip)"],
-                  ] as Array<[ExportFormat, string]>
-                ).map(([fmt, label]) => (
-                  <button
-                    key={fmt}
-                    type="button"
-                    disabled={exporting !== null}
-                    onClick={() => handleExport(fmt)}
-                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[11.5px] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                  >
-                    <span>{label}</span>
-                    {exporting === fmt && <Loader2 className="h-3 w-3 animate-spin" />}
-                  </button>
-                ))}
-              </Popover.Content>
-            </Popover.Portal>
-          </Popover.Root>
-
-          {/* Column Visibility Popover covering ALL 74+ CSV + MD columns */}
-          <Popover.Root>
-            <Popover.Trigger asChild>
-              <Button size="sm" variant="secondary" className="h-7 px-2 text-[11px]">
-                <Columns3 className="h-3 w-3" />
-                <span className="font-mono-num">
-                  {visibleCount}/{METRIC_CATALOG.length}
+                <Columns3 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                <span className="text-[var(--text-muted)]">Colonnes :</span>
+                <span className="font-medium text-[var(--text-primary)]">
+                  {activePreset === "custom"
+                    ? `${visibleCount} choisies`
+                    : COLUMN_PRESETS.find((p) => p.id === activePreset)?.label ?? "Essentiel"}
                 </span>
-              </Button>
+                <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
+              </button>
             </Popover.Trigger>
             <Popover.Portal>
               <Popover.Content
                 align="end"
                 sideOffset={6}
-                className="z-50 flex max-h-[440px] w-[300px] flex-col rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+                className="z-50 flex max-h-[460px] w-[310px] flex-col rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]"
                 style={{ boxShadow: "var(--shadow-popover)" }}
               >
-                <div className="border-b border-[var(--border)] p-2">
-                  <div className="relative">
-                    <Search className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                <div className="space-y-2 border-b border-[var(--border)] p-2.5">
+                  <div className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                    Jeux de colonnes rapides
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {COLUMN_PRESETS.map((p) => {
+                      const active = activePreset === p.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          data-active={active}
+                          onClick={() => applyPreset(p.id)}
+                          className="pill-toggle h-6 px-2 text-[11px]"
+                        >
+                          {p.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="relative pt-1">
+                    <Search className="pointer-events-none absolute top-[13px] left-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
                     <input
                       type="text"
                       value={colSearch}
                       onChange={(e) => setColSearch(e.target.value)}
-                      placeholder="Rechercher une colonne..."
-                      className="h-7 w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] pr-2 pl-7 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
+                      placeholder="Rechercher parmi les 80 colonnes…"
+                      className="h-7 w-full rounded-[8px] border border-[var(--border)] bg-[var(--bg-track)] pr-2 pl-8 text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
                     />
                   </div>
-                  <div className="mt-2 flex items-center gap-1.5">
-                    <Button
-                      size="sm"
-                      variant="subtle"
-                      className="h-6 flex-1 text-[11px]"
-                      onClick={() => applyPreset("essential")}
-                    >
-                      Défaut (10)
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="subtle"
-                      className="h-6 flex-1 text-[11px]"
-                      onClick={() => {
-                        setActivePreset("custom");
-                        setColumnVisibility(
-                          Object.fromEntries(METRIC_CATALOG.map((m) => [m.key, true])),
-                        );
-                      }}
-                    >
-                      Tout afficher
-                    </Button>
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-mono-num text-[var(--text-muted)]">
+                      {visibleCount} / {METRIC_CATALOG.length} visibles
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => applyPreset("essential")}
+                        className="cursor-pointer text-[var(--accent)] hover:underline"
+                      >
+                        Défaut
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActivePreset("custom");
+                          setColumnVisibility(
+                            Object.fromEntries(METRIC_CATALOG.map((m) => [m.key, true])),
+                          );
+                        }}
+                        className="cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      >
+                        Tout afficher
+                      </button>
+                    </div>
                   </div>
                 </div>
 

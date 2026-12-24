@@ -101,12 +101,12 @@ const SUPERPOSE_PAIRS: SuperposePairDef[] = [
 ];
 
 const STRUCTURE_LABELS: Array<{ kind: StructureKind; label: string; title: string }> = [
-  { kind: "predicted", label: "Holo", title: "Chai-1 Holo" },
-  { kind: "boltz2", label: "B2", title: "Boltz-2" },
-  { kind: "apo", label: "Apo", title: "Chai-1 Apo (sans cible)" },
-  { kind: "md_holo", label: "MD H", title: "OpenMM MD Holo 310 K" },
-  { kind: "md_apo", label: "MD A", title: "OpenMM MD Apo 310 K" },
-  { kind: "scaffold", label: "Scaf", title: "Backbone BoltzGen initial" },
+  { kind: "predicted", label: "Chai-1 Holo", title: "Structure prédite Chai-1 avec cible (Holo)" },
+  { kind: "boltz2", label: "Boltz-2", title: "Validation croisée Boltz-2" },
+  { kind: "apo", label: "Chai-1 Apo (sans cible)", title: "État sans cible (Apo)" },
+  { kind: "md_holo", label: "MD Holo (310 K)", title: "Simulation dynamique OpenMM Holo 310 K" },
+  { kind: "md_apo", label: "MD Apo (310 K)", title: "Simulation dynamique OpenMM Apo 310 K" },
+  { kind: "scaffold", label: "Backbone initial", title: "Squelette généré initialement" },
 ];
 
 function shortVariantLabel(variantName: string, runId?: string): string {
@@ -124,9 +124,9 @@ const INSPECTOR_TABS: Array<{
   title: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: "structure", label: "3D & Séq", title: "Structure 3D & séquence", icon: Box },
-  { id: "pae", label: "PAE", title: "Matrice PAE & profil pLDDT", icon: Activity },
-  { id: "biophysics", label: "Biophys.", title: "Biophysique & métriques", icon: SlidersHorizontal },
+  { id: "structure", label: "Structure 3D", title: "Structure 3D & séquence", icon: Box },
+  { id: "pae", label: "PAE & pLDDT", title: "Matrice PAE & profil pLDDT", icon: Activity },
+  { id: "biophysics", label: "Biophysique", title: "Biophysique & métriques", icon: SlidersHorizontal },
   { id: "dna", label: "ADN", title: "Synthèse ADN & codons", icon: Dna },
 ];
 
@@ -564,7 +564,7 @@ export function VariantInspector({
   return (
     <div className={cn("flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)]", className)}>
       {/* Inspector Header */}
-      <div className="shrink-0 space-y-2.5 border-b border-[var(--border)] px-4 py-3">
+      <div className="shrink-0 space-y-2.5 border-b border-[var(--border)] px-4 pt-3 pb-0">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5">
             {rankIndex !== null && totalCount > 0 && (
@@ -729,8 +729,8 @@ export function VariantInspector({
           </div>
         )}
 
-        {/* 4 sub-tabs with elevated tactile pill */}
-        <div className="seg-track flex w-full">
+        {/* Crisp Underline Navigation Tabs — visually unmistakable as section tabs (not another pill bar!) */}
+        <div className="flex items-center gap-1 -mb-px">
           {INSPECTOR_TABS.map((t) => {
             const Icon = t.icon;
             const active = tab === t.id;
@@ -741,21 +741,21 @@ export function VariantInspector({
                 title={t.title}
                 onClick={() => setTab(t.id)}
                 className={cn(
-                  "relative inline-flex h-[26px] min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-[7px] px-2 text-[11.5px] font-medium transition-colors",
+                  "relative inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap px-2.5 pt-1.5 pb-2.5 text-[12px] font-medium transition-colors",
                   active
                     ? "text-[var(--text-primary)]"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
+                    : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]",
                 )}
               >
+                <Icon className={cn("h-3.5 w-3.5", active && "text-[var(--accent)]")} />
+                <span>{t.label}</span>
                 {active && (
                   <motion.span
-                    layoutId="inspector-subtab-indicator"
+                    layoutId="inspector-subtab-underline"
                     transition={{ type: "spring", stiffness: 420, damping: 34, mass: 0.9 }}
-                    className="absolute inset-0 rounded-[7px] bg-[var(--bg-pill-active)] shadow-[var(--shadow-pill-active)]"
+                    className="absolute right-1 bottom-0 left-1 h-[2px] rounded-full bg-[var(--accent)]"
                   />
                 )}
-                <Icon className={cn("relative z-10 h-3.5 w-3.5", active && "text-[var(--accent)]")} />
-                <span className="relative z-10">{t.label}</span>
               </button>
             );
           })}
@@ -765,28 +765,31 @@ export function VariantInspector({
       {/* Inspector Body */}
       {tab === "structure" ? (
         <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden p-3">
-          {/* SINGLE sleek control bar above the 3D scene (replaces 3 stacked toolbars!) */}
+          {/* ONE crystal-clear labeled 3D bar: "Structure : [Chai-1 Holo ▾]" · "Superposer ▾" · "Options 3D ▾" */}
           <div className="flex shrink-0 items-center justify-between gap-2">
-            <div className="seg-track min-w-0 overflow-x-auto">
-              {STRUCTURE_LABELS.filter((item) => availableKinds.includes(item.kind)).map((item) => {
-                const isActive = !activePair && activeKind === item.kind;
-                return (
-                  <button
-                    key={item.kind}
-                    type="button"
-                    title={item.title}
-                    data-active={isActive}
-                    onClick={() => {
-                      setSuperposePair(null);
-                      setSelectedStructureKind(item.kind);
-                    }}
-                    className="seg-item h-[24px] px-2 text-[11px]"
-                  >
+            <label className="flex min-w-0 items-center gap-2 text-[11.5px]">
+              <span className="shrink-0 font-medium text-[var(--text-muted)]">Structure</span>
+              <select
+                aria-label="Choisir la structure 3D à afficher"
+                value={activePair ? "__pair__" : activeKind}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === "__pair__") return;
+                  setSuperposePair(null);
+                  setSelectedStructureKind(val as StructureKind);
+                }}
+                className="ui-select h-8 min-w-[155px] pl-2.5 text-[12px] font-medium"
+              >
+                {activePair && (
+                  <option value="__pair__">Superposition : {activePair.label}</option>
+                )}
+                {STRUCTURE_LABELS.filter((item) => availableKinds.includes(item.kind)).map((item) => (
+                  <option key={item.kind} value={item.kind}>
                     {item.label}
-                  </button>
-                );
-              })}
-            </div>
+                  </option>
+                ))}
+              </select>
+            </label>
 
             <div className="flex shrink-0 items-center gap-1.5">
               {/* Compact Superposition Popover (Holo↔Apo, MD H↔A, Chai↔B2) */}
@@ -796,7 +799,7 @@ export function VariantInspector({
                     <button
                       type="button"
                       data-active={Boolean(activePair)}
-                      className="pill-toggle h-[30px] px-2.5 text-[11px]"
+                      className="pill-toggle h-8 px-2.5 text-[11.5px]"
                       title="Superposer deux états 3D (alignement Kabsch Cα)"
                     >
                       <Layers2 className="h-3.5 w-3.5" />
@@ -850,16 +853,16 @@ export function VariantInspector({
                 </Popover.Root>
               )}
 
-              {/* Compact 3D Display & Download Popover (Color, Style, Bonds, Surface, Spin, PDB) */}
+              {/* Crystal-clear "Options 3D" Popover */}
               <Popover.Root>
                 <Popover.Trigger asChild>
                   <button
                     type="button"
-                    className="pill-toggle h-[30px] px-2.5 text-[11px]"
-                    title="Style 3D, coloration, surface et export PDB"
+                    className="pill-toggle h-8 px-2.5 text-[11.5px]"
+                    title="Coloration, style, surface, rotation et téléchargement PDB"
                   >
                     <SlidersHorizontal className="h-3.5 w-3.5" />
-                    <span>3D</span>
+                    <span>Options 3D</span>
                     <ChevronDown className="h-3 w-3 opacity-70" />
                   </button>
                 </Popover.Trigger>

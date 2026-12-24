@@ -771,7 +771,10 @@ export function MolstarViewport({
     : Boolean(pdbText);
 
   const metalLabel = entities.metals[0]
-    ? METAL_DISPLAY[entities.metals[0].auth_comp_id] || entities.metals[0].auth_comp_id
+    ? METAL_DISPLAY[entities.metals[0].element ?? ""] ||
+      METAL_DISPLAY[entities.metals[0].auth_comp_id] ||
+      entities.metals[0].element ||
+      entities.metals[0].auth_comp_id
     : "Métal";
 
   return (
@@ -843,9 +846,9 @@ export function MolstarViewport({
               data-active={activeFocus === "all"}
               onClick={handleFocusAll}
               className="seg-item h-[24px] px-2 text-[11px]"
-              title="Vue globale"
+              title="Recentrer sur toute la protéine"
             >
-              Tout
+              Vue globale
             </button>
             {entities.metals.length > 0 && (
               <button
