@@ -724,8 +724,8 @@ export function VariantInspector({
           </div>
         )}
 
-        {/* 4 sub-tabs with Framer Motion layoutId */}
-        <div className="flex items-center gap-0.5 rounded-[10px] bg-[var(--bg-subtle)] p-1">
+        {/* 4 sub-tabs with elevated tactile pill */}
+        <div className="seg-track flex w-full">
           {INSPECTOR_TABS.map((t) => {
             const Icon = t.icon;
             const active = tab === t.id;
@@ -736,9 +736,9 @@ export function VariantInspector({
                 title={t.title}
                 onClick={() => setTab(t.id)}
                 className={cn(
-                  "relative inline-flex min-w-0 flex-1 cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-[7px] px-2 py-1 text-[11.5px] font-medium transition-colors",
+                  "relative inline-flex h-[26px] min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-[7px] px-2 text-[11.5px] font-medium transition-colors",
                   active
-                    ? "text-[var(--accent)]"
+                    ? "text-[var(--text-primary)]"
                     : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
                 )}
               >
@@ -746,7 +746,7 @@ export function VariantInspector({
                   <motion.span
                     layoutId="inspector-subtab-indicator"
                     transition={{ type: "spring", stiffness: 420, damping: 34, mass: 0.9 }}
-                    className="absolute inset-0 rounded-[7px] bg-[var(--bg-surface)] shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
+                    className="absolute inset-0 rounded-[7px] bg-[var(--bg-pill-active)] shadow-[var(--shadow-pill-active)]"
                   />
                 )}
                 <Icon className={cn("relative z-10 h-3.5 w-3.5", active && "text-[var(--accent)]")} />
@@ -760,63 +760,56 @@ export function VariantInspector({
       {/* Inspector Body */}
       {tab === "structure" ? (
         <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2.5">
-          {/* Structure states + 1-click Holo↔Apo superposition controls */}
+          {/* Structure states (unified segmented track) + sleek superposition toggles + controls */}
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5">
-            <div className="flex flex-wrap items-center gap-1">
-              {STRUCTURE_LABELS.filter((item) => availableKinds.includes(item.kind)).map((item) => {
-                const isActive = !activePair && activeKind === item.kind;
-                return (
-                  <button
-                    key={item.kind}
-                    type="button"
-                    title={item.title}
-                    onClick={() => {
-                      setSuperposePair(null);
-                      setSelectedStructureKind(item.kind);
-                    }}
-                    className={cn(
-                      "cursor-pointer rounded-[var(--radius-sm)] border px-1.5 py-0.5 text-[11px] font-medium transition-colors",
-                      isActive
-                        ? "border-[var(--accent)]/45 bg-[var(--accent-soft)] text-[var(--accent)]"
-                        : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-                    )}
-                  >
-                    {item.label}
-                  </button>
-                );
-              })}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="seg-track">
+                {STRUCTURE_LABELS.filter((item) => availableKinds.includes(item.kind)).map((item) => {
+                  const isActive = !activePair && activeKind === item.kind;
+                  return (
+                    <button
+                      key={item.kind}
+                      type="button"
+                      title={item.title}
+                      data-active={isActive}
+                      onClick={() => {
+                        setSuperposePair(null);
+                        setSelectedStructureKind(item.kind);
+                      }}
+                      className="seg-item h-[24px] px-2 text-[11px]"
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
 
               {availablePairs.length > 0 && (
-                <>
-                  <span className="mx-0.5 h-4 w-px bg-[var(--border-strong)]" aria-hidden="true" />
+                <div className="flex flex-wrap items-center gap-1">
                   {availablePairs.map((pair) => {
                     const isActive = activePair?.id === pair.id;
                     return (
                       <button
                         key={pair.id}
                         type="button"
+                        data-active={isActive}
                         onClick={() => {
                           setSuperposePair(isActive ? null : pair.id);
                           setPairVisible({ ref: true, mob: true });
                         }}
                         title={`Superposer ${pair.refLabel} et ${pair.mobLabel} (alignement Kabsch Cα)`}
-                        className={cn(
-                          "inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] border px-2 py-0.5 text-[11px] font-medium transition-colors",
-                          isActive
-                            ? "border-[var(--accent)] bg-[var(--accent)] text-white"
-                            : "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--accent)]/60 hover:bg-[var(--accent-soft)]",
-                        )}
+                        className="pill-toggle h-[30px] px-2.5 text-[11px]"
                       >
                         <Layers2 className="h-3 w-3" />
                         <span>{pair.label}</span>
                       </button>
                     );
                   })}
-                </>
+                </div>
               )}
             </div>
 
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1.5">
               {!activePair && (
                 <>
                   <select
@@ -825,7 +818,7 @@ export function VariantInspector({
                     onChange={(e) =>
                       setColorMode(e.target.value as "plddt" | "chain" | "spectrum" | "illustrative")
                     }
-                    className="h-6 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                    className="ui-select h-[30px] pl-2.5 text-[11px]"
                   >
                     <option value="plddt">pLDDT</option>
                     <option value="chain">Chaîne</option>
@@ -836,23 +829,24 @@ export function VariantInspector({
                     aria-label="Représentation 3D"
                     value={reprMode}
                     onChange={(e) => setReprMode(e.target.value as "cartoon" | "sticks")}
-                    className="h-6 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                    className="ui-select h-[30px] pl-2.5 text-[11px]"
                   >
                     <option value="cartoon">Cartoon</option>
                     <option value="sticks">Sticks</option>
                   </select>
                 </>
               )}
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="icon"
                 onClick={handleDownloadActivePdb}
                 disabled={!(activePair ? pairRefQuery.data?.pdb_text : structureQuery.data?.pdb_text)}
                 title="Télécharger la structure affichée (PDB/CIF)"
                 aria-label="Télécharger PDB"
-                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                className="h-[30px] w-[30px]"
               >
-                <Download className="h-3 w-3" />
-              </button>
+                <Download className="h-3.5 w-3.5" />
+              </Button>
             </div>
           </div>
 

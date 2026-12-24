@@ -331,28 +331,20 @@ function SequenceAlignmentDiff({
       {/* Crisp 1-row Sub-toolbar */}
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-1.5 text-[11px]">
         <div className="flex min-w-0 items-center gap-2 overflow-x-auto">
-          <div className="flex shrink-0 items-center rounded-[8px] bg-[var(--bg-subtle)] p-0.5">
+          <div className="seg-track shrink-0">
             <button
               type="button"
+              data-active={viewMode === "mutations"}
               onClick={() => setViewMode("mutations")}
-              className={cn(
-                "h-6 cursor-pointer whitespace-nowrap rounded-[6px] px-2 text-[11px] font-medium transition-colors",
-                viewMode === "mutations"
-                  ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.1)]"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
-              )}
+              className="seg-item h-[24px] px-2 text-[11px]"
             >
               Mutations ({mutatedPositions.length})
             </button>
             <button
               type="button"
+              data-active={viewMode === "full"}
               onClick={() => setViewMode("full")}
-              className={cn(
-                "h-6 cursor-pointer whitespace-nowrap rounded-[6px] px-2 text-[11px] font-medium transition-colors",
-                viewMode === "full"
-                  ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.1)]"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
-              )}
+              className="seg-item h-[24px] px-2 text-[11px]"
             >
               MSA ({maxLen} AA)
             </button>
@@ -657,13 +649,9 @@ function ComparativeMetricsMatrix({
 
         <button
           type="button"
+          data-active={onlyDiffs}
           onClick={() => setOnlyDiffs((v) => !v)}
-          className={cn(
-            "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[7px] border px-2 text-[11px] font-medium transition-colors",
-            onlyDiffs
-              ? "border-[var(--accent)]/45 bg-[var(--accent-soft)] text-[var(--accent)]"
-              : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-          )}
+          className="pill-toggle h-7 shrink-0 px-2.5 text-[11px]"
         >
           <Filter className="h-3 w-3" />
           <span>Écarts seuls</span>
@@ -1072,7 +1060,7 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
               value={currentRunId ?? ""}
               onChange={(e) => setCurrentRunId(e.target.value || null)}
               aria-label="Run pour comparaison"
-              className="font-mono-num h-[var(--control-height)] max-w-[195px] truncate whitespace-nowrap rounded-[10px] border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 text-[12px] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.04)] outline-none focus:border-[var(--accent)]"
+              className="ui-select font-mono-num h-[var(--control-height)] max-w-[195px] truncate whitespace-nowrap pl-3 text-[12px]"
             >
               {runs.length === 0 && <option value="">Aucun run</option>}
               {runs.map((r) => (
@@ -1403,7 +1391,7 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
                   <span className="text-[11.5px] font-semibold text-[var(--text-secondary)]">
                     Superposition 3D
                   </span>
-                  <div className="flex items-center gap-0.5 rounded-[8px] bg-[var(--bg-subtle)] p-0.5">
+                  <div className="seg-track">
                     {STATE_OPTIONS.map((opt) => {
                       const active = stateKind === opt.kind;
                       return (
@@ -1411,13 +1399,9 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
                           key={opt.kind}
                           type="button"
                           title={opt.title}
+                          data-active={active}
                           onClick={() => setStateKind(opt.kind)}
-                          className={cn(
-                            "h-6 cursor-pointer whitespace-nowrap rounded-[6px] px-2 text-[11px] font-medium transition-all",
-                            active
-                              ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
-                              : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
-                          )}
+                          className="seg-item h-[24px] px-2 text-[11px]"
                         >
                           {opt.label}
                         </button>
@@ -1441,7 +1425,7 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
             <Panel defaultSize={58} minSize={36}>
               <div className="bento-card flex h-full min-h-0 flex-col overflow-hidden">
                 <div className="flex shrink-0 items-center justify-between border-b border-[var(--border)] px-3 py-2">
-                  <div className="flex items-center gap-0.5 rounded-[9px] bg-[var(--bg-subtle)] p-0.5">
+                  <div className="seg-track">
                     {(
                       [
                         { id: "matrix", label: "Matrice", icon: Table2 },
@@ -1457,9 +1441,9 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
                           type="button"
                           onClick={() => setRightTab(t.id)}
                           className={cn(
-                            "relative inline-flex h-6 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[7px] px-2.5 text-[11.5px] font-medium transition-colors",
+                            "relative inline-flex h-[26px] cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[7px] px-2.5 text-[11.5px] font-medium transition-colors",
                             active
-                              ? "text-[var(--accent)]"
+                              ? "text-[var(--text-primary)]"
                               : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
                           )}
                         >
@@ -1467,7 +1451,7 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
                             <motion.span
                               layoutId="compare-right-tab"
                               transition={{ type: "spring", stiffness: 420, damping: 34, mass: 0.9 }}
-                              className="absolute inset-0 rounded-[7px] bg-[var(--bg-surface)] shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
+                              className="absolute inset-0 rounded-[7px] bg-[var(--bg-pill-active)] shadow-[var(--shadow-pill-active)]"
                             />
                           )}
                           <Icon

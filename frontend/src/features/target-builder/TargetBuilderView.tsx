@@ -698,7 +698,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
           <section className="bento-card flex h-full min-h-0 w-[470px] shrink-0 flex-col overflow-hidden">
             {/* 3-Step Segmented Stepper Header */}
             <div className="shrink-0 border-b border-[var(--border)] px-4 py-3">
-              <div className="grid grid-cols-3 gap-1 rounded-[10px] bg-[var(--bg-subtle)] p-1">
+              <div className="seg-track grid w-full grid-cols-3">
                 {WIZARD_STEPS.map((s) => {
                   const active = step === s.id;
                   const done =
@@ -713,7 +713,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                       className={cn(
                         "relative flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-[7px] px-2 text-[12px] font-medium transition-colors",
                         active
-                          ? "text-[var(--accent)]"
+                          ? "text-[var(--text-primary)]"
                           : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
                       )}
                     >
@@ -721,7 +721,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                         <motion.span
                           layoutId="target-wizard-step"
                           transition={SPRING}
-                          className="absolute inset-0 rounded-[7px] bg-[var(--bg-surface)] shadow-[0_1px_2px_rgba(15,23,42,0.12)]"
+                          className="absolute inset-0 rounded-[7px] bg-[var(--bg-pill-active)] shadow-[var(--shadow-pill-active)]"
                         />
                       )}
                       {done && !active && (
@@ -1514,7 +1514,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
             )}
           >
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2">
-              <div className="flex items-center gap-1 rounded-[9px] bg-[var(--bg-subtle)] p-0.5">
+              <div className="seg-track">
                 {(
                   [
                     { id: "coordination", label: `Coordination (${allCoordBonds.length})`, icon: Atom },
@@ -1528,18 +1528,14 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                     <button
                       key={t.id}
                       type="button"
+                      data-active={active}
                       onClick={() => {
                         setGeomTab(t.id);
                         setAuditOpen(true);
                       }}
-                      className={cn(
-                        "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[7px] px-2.5 text-[11.5px] font-medium transition-colors",
-                        active
-                          ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
-                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
-                      )}
+                      className="seg-item"
                     >
-                      <Icon className="h-3.5 w-3.5" />
+                      <Icon className={cn("h-3.5 w-3.5", active && "text-[var(--accent)]")} />
                       <span>{t.label}</span>
                     </button>
                   );

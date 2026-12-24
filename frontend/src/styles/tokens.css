@@ -12,19 +12,30 @@
   --bg-hover: #1d2538;
   --bg-elevated: #151b29;
 
-  --border: rgba(125, 155, 210, 0.14);
-  --border-strong: rgba(125, 155, 210, 0.26);
+  /* Tactile control hierarchy (recessed tracks < cards < raised buttons/active pills) */
+  --bg-track: #0b0f18;
+  --bg-pill-active: #1f283c;
+  --bg-control: #171f30;
+  --bg-control-hover: #202a40;
+
+  --border: rgba(135, 165, 220, 0.13);
+  --border-strong: rgba(135, 165, 220, 0.25);
 
   --text-primary: #f1f5ff;
   --text-secondary: #cbd5e8;
   --text-muted: #8292b0;
 
   /* Luminous Cobalt / Sapphire Blue accent (matched to dark screenshot) */
-  --accent: #68a0ff;
+  --accent: #6da3ff;
   --accent-solid: #3b6ef5;
   --accent-hover: #4e7ef7;
-  --accent-soft: rgba(59, 110, 245, 0.17);
+  --accent-soft: rgba(59, 110, 245, 0.18);
   --accent-ink: #ffffff;
+
+  /* Tactile shadows & subtle top specular highlights */
+  --shadow-btn-primary: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 2px rgba(0, 0, 0, 0.45), 0 6px 16px -6px rgba(59, 110, 245, 0.55);
+  --shadow-btn-secondary: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-pill-active: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 1px 3px rgba(0, 0, 0, 0.48);
 
   /* Crisp semantic statuses (Mint-Aqua PASS, Warm Gold WARN, Coral-Rose FAIL) */
   --status-pass: #38d9c0;
@@ -58,6 +69,12 @@
   --bg-hover: #eef2f8;
   --bg-elevated: #ffffff;
 
+  /* Tactile control hierarchy in light mode */
+  --bg-track: #edf0f7;
+  --bg-pill-active: #ffffff;
+  --bg-control: #ffffff;
+  --bg-control-hover: #f8fafd;
+
   --border: #e5e9f2;
   --border-strong: #cfd7e6;
 
@@ -71,6 +88,10 @@
   --accent-hover: #2d5ce0;
   --accent-soft: rgba(59, 110, 245, 0.10);
   --accent-ink: #ffffff;
+
+  --shadow-btn-primary: inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 1px 2px rgba(15, 23, 42, 0.14), 0 6px 14px -6px rgba(59, 110, 245, 0.45);
+  --shadow-btn-secondary: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-pill-active: 0 1px 3px rgba(15, 23, 42, 0.10), 0 1px 1px rgba(15, 23, 42, 0.04);
 
   --status-pass: #059669;
   --status-pass-soft: rgba(5, 150, 105, 0.10);
@@ -104,7 +125,7 @@
   --font-display: "Plus Jakarta Sans Variable", "Inter Variable", system-ui, -apple-system, sans-serif;
   --font-sans: "Inter Variable", "Inter", system-ui, -apple-system, sans-serif;
   --font-mono: "Geist Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
-  --radius-sm: 8px;
+  --radius-sm: 9px;
   --radius-md: 14px;
   --radius-lg: 18px;
 }

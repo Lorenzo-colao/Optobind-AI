@@ -425,7 +425,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
               value={currentRunId ?? ""}
               onChange={(e) => setCurrentRunId(e.target.value || null)}
               aria-label="Sélectionner un run"
-              className="font-mono-num h-[var(--control-height)] max-w-[250px] truncate whitespace-nowrap rounded-[10px] border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-[12px] leading-none text-[var(--text-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.04)] outline-none focus:border-[var(--accent)]"
+              className="ui-select font-mono-num h-[var(--control-height)] max-w-[250px] truncate whitespace-nowrap pl-3 text-[12px] leading-none"
             >
               {runs.length === 0 && <option value="">Aucun run disponible</option>}
               {runs.map((r) => (
@@ -439,7 +439,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
             <div
               role="group"
               aria-label="Disposition de l’explorateur"
-              className="hidden items-center rounded-[10px] bg-[var(--bg-surface)] p-1 shadow-[0_1px_2px_rgba(15,23,42,0.04)] border border-[var(--border)] md:flex"
+              className="seg-track hidden md:inline-flex"
             >
               {LAYOUT_OPTIONS.map((opt) => {
                 const Icon = opt.icon;
@@ -452,7 +452,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
                     className={cn(
                       "relative inline-flex h-[26px] cursor-pointer items-center gap-1.5 rounded-[7px] px-2.5 text-[11.5px] font-medium transition-colors",
                       active
-                        ? "text-[var(--accent)]"
+                        ? "text-[var(--text-primary)]"
                         : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
                     )}
                     title={`Vue ${opt.label}`}
@@ -461,7 +461,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
                       <motion.span
                         layoutId="explorer-layout-pill"
                         transition={{ type: "spring", stiffness: 420, damping: 34, mass: 0.9 }}
-                        className="absolute inset-0 rounded-[7px] bg-[var(--accent-soft)]"
+                        className="absolute inset-0 rounded-[7px] bg-[var(--bg-pill-active)] shadow-[var(--shadow-pill-active)]"
                       />
                     )}
                     <Icon className={cn("relative z-10 h-3.5 w-3.5", active && "text-[var(--accent)]")} />
@@ -539,7 +539,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
         <div className="flex flex-wrap items-center gap-1.5">
           {/* Funnel stage segmented bar */}
           {allRows.length > 0 && (
-            <div className="flex flex-wrap items-center gap-0.5 rounded-[9px] bg-[var(--bg-subtle)] p-0.5">
+            <div className="seg-track flex-wrap">
               {(
                 [
                   { id: "all", label: "Tous", count: funnelCounts.all, tone: "neutral" },
@@ -559,18 +559,24 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
                     key={step.id}
                     type="button"
                     disabled={disabled}
+                    data-active={active}
+                    data-tone={step.tone}
                     onClick={() => handleFunnelClick(step.id)}
-                    className={cn(
-                      "inline-flex h-7 cursor-pointer items-center gap-1 rounded-[7px] px-2 text-[11.5px] font-medium transition-all disabled:cursor-not-allowed disabled:opacity-35",
-                      active
-                        ? step.tone === "pass"
-                          ? "bg-[var(--bg-surface)] text-[var(--status-pass)] shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
-                          : "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
-                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-                    )}
+                    className="seg-item px-2"
                   >
                     <span>{step.label}</span>
-                    <span className="font-mono-num text-[11px] opacity-80">{step.count}</span>
+                    <span
+                      className={cn(
+                        "font-mono-num text-[10.5px]",
+                        active
+                          ? step.tone === "pass"
+                            ? "text-[var(--status-pass)]"
+                            : "text-[var(--accent)]"
+                          : "opacity-70",
+                      )}
+                    >
+                      {step.count}
+                    </span>
                   </button>
                 );
               })}
@@ -586,7 +592,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
               value={activeFilters.search}
               onChange={(e) => updateFilters({ search: e.target.value })}
               placeholder="Rechercher…  (/)"
-              className="h-8 w-[150px] xl:w-[185px] rounded-[9px] border border-[var(--border)] bg-[var(--bg-subtle)] pr-7 pl-8 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none transition-colors focus:border-[var(--accent)] focus:bg-[var(--bg-surface)]"
+              className="h-8 w-[150px] xl:w-[185px] rounded-[9px] border border-[var(--border)] bg-[var(--bg-track)] pr-7 pl-8 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none transition-colors focus:border-[var(--accent)] focus:bg-[var(--bg-surface)]"
             />
             {activeFilters.search && (
               <button
@@ -605,17 +611,13 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
             <Popover.Trigger asChild>
               <button
                 type="button"
-                className={cn(
-                  "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[9px] border px-3 text-[12px] font-medium transition-colors",
-                  activeThresholdCount > 0
-                    ? "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
-                    : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
-                )}
+                data-active={activeThresholdCount > 0}
+                className="pill-toggle h-8 px-3 text-[12px]"
               >
                 <SlidersHorizontal className="h-3.5 w-3.5" />
                 <span>Filtres</span>
                 {activeThresholdCount > 0 && (
-                  <span className="font-mono-num rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[10px] leading-none font-semibold text-white">
+                  <span className="font-mono-num rounded-full bg-[var(--accent-solid)] px-1.5 py-0.5 text-[10px] leading-none font-semibold text-white">
                     {activeThresholdCount}
                   </span>
                 )}
@@ -932,32 +934,24 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
                   <Panel defaultSize={47} minSize={26}>
                     <div className="bento-card flex h-full min-h-0 flex-col overflow-hidden">
                       {/* Clean segmented header: Scatter Pareto OR Distributions — NEVER stacked overlapping */}
-                      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-subtle)]/40 px-3 py-1.5">
-                        <div className="inline-flex items-center gap-0.5 rounded-[8px] bg-[var(--bg-subtle)] p-0.5">
+                      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-1.5">
+                        <div className="seg-track">
                           <button
                             type="button"
+                            data-active={chartTab === "scatter"}
                             onClick={() => setChartTab("scatter")}
-                            className={cn(
-                              "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[6px] px-2.5 text-[11.5px] font-medium transition-colors",
-                              chartTab === "scatter"
-                                ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.1)]"
-                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
-                            )}
+                            className="seg-item"
                           >
-                            <ScatterChart className="h-3.5 w-3.5" />
+                            <ScatterChart className={cn("h-3.5 w-3.5", chartTab === "scatter" && "text-[var(--accent)]")} />
                             <span>Nuage Pareto</span>
                           </button>
                           <button
                             type="button"
+                            data-active={chartTab === "distributions"}
                             onClick={() => setChartTab("distributions")}
-                            className={cn(
-                              "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[6px] px-2.5 text-[11.5px] font-medium transition-colors",
-                              chartTab === "distributions"
-                                ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.1)]"
-                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
-                            )}
+                            className="seg-item"
                           >
-                            <BarChart3 className="h-3.5 w-3.5" />
+                            <BarChart3 className={cn("h-3.5 w-3.5", chartTab === "distributions" && "text-[var(--accent)]")} />
                             <span>Distributions</span>
                           </button>
                         </div>

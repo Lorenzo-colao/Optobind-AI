@@ -4,7 +4,7 @@ import * as echarts from "echarts";
 import { ArrowLeftRight, BoxSelect, SlidersHorizontal, TrendingUp, X } from "lucide-react";
 import type { VariantRow } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
-import { Button, cn } from "@/ui/design-system";
+import { cn } from "@/ui/design-system";
 import {
   AXIS_CANDIDATES,
   COMPARE_TINTS,
@@ -657,11 +657,11 @@ export function ScatterParetoChart({
 
   return (
     <div className={cn("flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)]", className)}>
-      {/* Crisp single-row toolbar: presets + compact Axes popover + Pareto/Brush */}
+      {/* Crisp single-row toolbar: presets + compact Axes popover + matched Pareto/Brush pills */}
       <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-[var(--border)]/70 px-3 py-1.5">
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-2">
           {/* 1-Click Scientific View Presets */}
-          <div className="flex items-center gap-0.5 rounded-[8px] bg-[var(--bg-subtle)] p-0.5">
+          <div className="seg-track">
             {SCATTER_PRESETS.map((preset) => {
               const active = xKey === preset.xKey && yKey === preset.yKey;
               const available = presetAvailability[preset.id];
@@ -670,17 +670,13 @@ export function ScatterParetoChart({
                   key={preset.id}
                   type="button"
                   disabled={!available}
+                  data-active={active}
                   onClick={() => {
                     setXKey(preset.xKey);
                     setYKey(preset.yKey);
                     setColorKey(preset.colorKey);
                   }}
-                  className={cn(
-                    "h-6 cursor-pointer whitespace-nowrap rounded-[6px] px-2 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-35",
-                    active
-                      ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.1)]"
-                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
-                  )}
+                  className="seg-item h-[24px] px-2 text-[11px]"
                 >
                   {preset.label}
                 </button>
@@ -688,13 +684,13 @@ export function ScatterParetoChart({
             })}
           </div>
 
-          {/* Compact Axes & Color Popover (never wraps toolbar onto 3 rows!) */}
+          {/* Compact Axes & Color Popover */}
           <Popover.Root>
             <Popover.Trigger asChild>
               <button
                 type="button"
                 title="Choisir les axes X, Y et la couleur des points"
-                className="inline-flex h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="pill-toggle h-[30px] px-2.5 text-[11px]"
               >
                 <SlidersHorizontal className="h-3 w-3 text-[var(--text-muted)]" />
                 <span>
@@ -714,7 +710,7 @@ export function ScatterParetoChart({
                   <button
                     type="button"
                     onClick={handleSwapAxes}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-[6px] bg-[var(--bg-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    className="pill-toggle h-6 px-2 text-[11px]"
                   >
                     <ArrowLeftRight className="h-3 w-3" />
                     Inverser X/Y
@@ -765,42 +761,36 @@ export function ScatterParetoChart({
 
         <div className="flex shrink-0 items-center gap-1.5">
           {brushedVariantNames && brushedVariantNames.length > 0 && (
-            <Button
-              size="sm"
-              variant="subtle"
-              className="h-7 border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2 text-[11px] text-[var(--accent)]"
+            <button
+              type="button"
+              data-active="true"
+              className="pill-toggle h-[30px] px-2 text-[11px]"
               onClick={handleClearBrush}
             >
               <X className="h-3 w-3" />
               Brush ({brushedVariantNames.length})
-            </Button>
+            </button>
           )}
-          <Button
-            size="sm"
-            variant={showPareto ? "secondary" : "ghost"}
-            className={cn(
-              "h-7 px-2 text-[11px]",
-              showPareto && "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]",
-            )}
+          <button
+            type="button"
+            data-active={showPareto}
             onClick={() => setShowPareto((v) => !v)}
             title="Afficher la frontière de Pareto"
+            className="pill-toggle h-[30px] px-2.5 text-[11px]"
           >
             <TrendingUp className="h-3 w-3" />
             Pareto
-          </Button>
-          <Button
-            size="sm"
-            variant={brushMode ? "secondary" : "ghost"}
-            className={cn(
-              "h-7 px-2 text-[11px]",
-              brushMode && "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]",
-            )}
+          </button>
+          <button
+            type="button"
+            data-active={brushMode}
             onClick={() => setBrushMode((v) => !v)}
             title="Sélection rectangulaire (brush)"
+            className="pill-toggle h-[30px] px-2.5 text-[11px]"
           >
             <BoxSelect className="h-3 w-3" />
             Brush
-          </Button>
+          </button>
         </div>
       </div>
 

@@ -821,20 +821,16 @@ export function MolstarViewport({
         </div>
       )}
 
-      {/* Floating minimal toolbar */}
+      {/* Floating minimal toolbar — unified recessed glass tracks */}
       {hasData && !contextLost && !error && (
         <div className="absolute top-2.5 left-2.5 z-20 flex flex-wrap items-center gap-1.5">
           {/* Focus group */}
-          <div className="inline-flex items-center rounded-[10px] border border-[var(--border)] bg-[var(--bg-surface)]/92 p-0.5 shadow-sm backdrop-blur-sm">
+          <div className="seg-track bg-[var(--bg-track)]/90 shadow-md backdrop-blur-md">
             <button
               type="button"
+              data-active={activeFocus === "all"}
               onClick={handleFocusAll}
-              className={cn(
-                "px-2 py-1 text-[11px] font-medium rounded-[4px] transition-colors cursor-pointer",
-                activeFocus === "all"
-                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]",
-              )}
+              className="seg-item h-[24px] px-2 text-[11px]"
               title="Vue globale"
             >
               Tout
@@ -842,88 +838,68 @@ export function MolstarViewport({
             {entities.metals.length > 0 && (
               <button
                 type="button"
+                data-active={activeFocus === "metal"}
                 onClick={handleFocusMetal}
-                className={cn(
-                  "inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-[4px] transition-colors cursor-pointer",
-                  activeFocus === "metal"
-                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]",
-                )}
+                className="seg-item h-[24px] px-2 text-[11px]"
                 title={`Centrer sur ${metalLabel}`}
               >
-                <Atom className="h-3 w-3" />
+                <Atom className={cn("h-3 w-3", activeFocus === "metal" && "text-[var(--accent)]")} />
                 {metalLabel}
               </button>
             )}
             {entities.ligands.length > 0 && (
               <button
                 type="button"
+                data-active={activeFocus === "ligand"}
                 onClick={handleFocusLigand}
-                className={cn(
-                  "inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-[4px] transition-colors cursor-pointer",
-                  activeFocus === "ligand"
-                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]",
-                )}
+                className="seg-item h-[24px] px-2 text-[11px]"
                 title="Centrer sur le ligand"
               >
-                <Sparkles className="h-3 w-3" />
+                <Sparkles className={cn("h-3 w-3", activeFocus === "ligand" && "text-[var(--accent)]")} />
                 Ligand
               </button>
             )}
           </div>
 
           {/* Representation toggles */}
-          <div className="inline-flex items-center rounded-[10px] border border-[var(--border)] bg-[var(--bg-surface)]/92 p-0.5 shadow-sm backdrop-blur-sm">
+          <div className="seg-track bg-[var(--bg-track)]/90 shadow-md backdrop-blur-md">
             {!isSuperposeMode && (
               <button
                 type="button"
+                data-active={localBonds}
                 onClick={handleToggleBonds}
                 title="Afficher / masquer les liaisons non covalentes"
-                className={cn(
-                  "inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-[4px] transition-colors cursor-pointer",
-                  localBonds
-                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]",
-                )}
+                className="seg-item h-[24px] px-2 text-[11px]"
               >
-                <Link2 className="h-3 w-3" />
+                <Link2 className={cn("h-3 w-3", localBonds && "text-[var(--accent)]")} />
                 <span>Liaisons</span>
               </button>
             )}
             <button
               type="button"
+              data-active={localSurface}
               onClick={handleToggleSurface}
               title="Surface moléculaire translucide"
-              className={cn(
-                "inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-[4px] transition-colors cursor-pointer",
-                localSurface
-                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]",
-              )}
+              className="seg-item h-[24px] px-2 text-[11px]"
             >
-              <Layers className="h-3 w-3" />
+              <Layers className={cn("h-3 w-3", localSurface && "text-[var(--accent)]")} />
               <span>Surface</span>
             </button>
             <button
               type="button"
+              data-active={localSpin}
               onClick={handleToggleSpin}
               title="Rotation continue"
-              className={cn(
-                "inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-[4px] transition-colors cursor-pointer",
-                localSpin
-                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]",
-              )}
+              className="seg-item h-[24px] px-2 text-[11px]"
             >
-              <RotateCw className={cn("h-3 w-3", localSpin && "animate-spin")} />
+              <RotateCw className={cn("h-3 w-3", localSpin && "animate-spin text-[var(--accent)]")} />
               <span>Spin</span>
             </button>
             <button
               type="button"
               onClick={handleFocusAll}
               title="Recentrer la caméra"
-              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-[4px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+              className="seg-item h-[24px] px-2 text-[11px]"
             >
               <Crosshair className="h-3 w-3" />
               <span>Centrer</span>

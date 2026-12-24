@@ -147,7 +147,7 @@ export function SequenceRibbon({
               onClick={onCollapse}
               title="Réduire le ruban de séquence pour agrandir la vue 3D"
               aria-label="Réduire le ruban de séquence"
-              className="inline-flex h-6 w-6 items-center justify-center rounded-[4px] border border-[var(--border)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+              className="pill-toggle h-6 w-6 px-0"
             >
               <ChevronDown className="h-3.5 w-3.5" />
             </button>
@@ -155,7 +155,7 @@ export function SequenceRibbon({
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--border)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+            className="pill-toggle h-6 px-2 text-[11px]"
           >
             {copied ? (
               <>

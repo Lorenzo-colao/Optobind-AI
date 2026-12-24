@@ -533,20 +533,16 @@ export function VirtualizedVariantTable({
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-1.5">
         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
           {/* Column view presets */}
-          <div className="flex items-center gap-0.5 rounded-[8px] bg-[var(--bg-subtle)] p-0.5">
+          <div className="seg-track">
             {COLUMN_PRESETS.map((p) => {
               const active = activePreset === p.id;
               return (
                 <button
                   key={p.id}
                   type="button"
+                  data-active={active}
                   onClick={() => applyPreset(p.id)}
-                  className={cn(
-                    "h-6 cursor-pointer whitespace-nowrap rounded-[6px] px-2 text-[11px] font-medium transition-colors",
-                    active
-                      ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.1)]"
-                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
-                  )}
+                  className="seg-item h-[24px] px-2 text-[11px]"
                 >
                   {p.label}
                 </button>
