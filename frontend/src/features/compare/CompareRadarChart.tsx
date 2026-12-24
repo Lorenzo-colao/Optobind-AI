@@ -84,7 +84,12 @@ function shortLabel(name: string, runId?: string | null): string {
   if (runId && name.startsWith(`${runId}_`)) return name.slice(runId.length + 1);
   const idx = name.indexOf("scaffold_");
   if (idx > 0) return name.slice(idx);
-  return name.length > 24 ? `…${name.slice(-22)}` : name;
+  return name.length > 22 ? `…${name.slice(-20)}` : name;
+}
+
+function compactTag(name: string, runId?: string | null): string {
+  const s = shortLabel(name, runId);
+  return s.replace(/^scaffold_/i, "");
 }
 
 function getValidRaw(row: VariantRow, axis: RadarAxisDef): number | null {
@@ -117,7 +122,9 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
         return rv !== null ? Number(ax.normalize(rv).toFixed(1)) : 0;
       });
       return {
+        index: idx + 1,
         name: shortLabel(cand.variant_name, runId),
+        compact: compactTag(cand.variant_name, runId),
         fullName: cand.variant_name,
         tint,
         rawValues,
@@ -145,20 +152,51 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
         axis: ax,
         winnerIdx: bestIdx,
         winnerName: bestIdx >= 0 ? seriesPayload[bestIdx].name : null,
+        winnerCompact: bestIdx >= 0 ? `#${bestIdx + 1} ${seriesPayload[bestIdx].compact}` : null,
         winnerTint: bestIdx >= 0 ? seriesPayload[bestIdx].tint : null,
         winnerVal: bestVal as number | null,
       };
     });
   }, [seriesPayload]);
 
+  const overallLeader = React.useMemo(() => {
+    const counts = new Map<number, number>();
+    let validAxes = 0;
+    for (const w of objectiveWinners) {
+      if (w.winnerIdx >= 0) {
+        validAxes++;
+        counts.set(w.winnerIdx, (counts.get(w.winnerIdx) ?? 0) + 1);
+      }
+    }
+    let topIdx = -1;
+    let topCount = 0;
+    counts.forEach((cnt, idx) => {
+      if (cnt > topCount) {
+        topCount = cnt;
+        topIdx = idx;
+      }
+    });
+    if (topIdx < 0 || !seriesPayload[topIdx]) return null;
+    return {
+      item: seriesPayload[topIdx],
+      wins: topCount,
+      total: validAxes,
+    };
+  }, [objectiveWinners, seriesPayload]);
+
   React.useEffect(() => {
     const el = chartElRef.current;
     if (!el) return;
     const chart = echarts.init(el, undefined, { renderer: "canvas" });
     chartRef.current = chart;
-    const ro = new ResizeObserver(() => chart.resize());
+    let rafId = 0;
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => chartRef.current?.resize());
+    });
     ro.observe(el);
     return () => {
+      cancelAnimationFrame(rafId);
       ro.disconnect();
       chart.dispose();
       chartRef.current = null;
@@ -206,21 +244,21 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
           return `<div style="min-width:190px;">
             <div style="display:flex;align-items:center;gap:6px;margin-bottom:5px;">
               <span style="display:inline-block;width:8px;height:8px;border-radius:999px;background:${item.tint};"></span>
-              <span style="font-weight:600;font-family:var(--font-mono);font-size:11px;">${escapeHtml(item.name)}</span>
+              <span style="font-weight:600;font-family:var(--font-mono);font-size:11px;">#${item.index} ${escapeHtml(item.name)}</span>
             </div>
             ${lines}
           </div>`;
         },
       },
       radar: {
-        radius: "64%",
+        radius: "66%",
         center: ["50%", "52%"],
         splitNumber: 4,
-        axisNameGap: 12,
+        axisNameGap: 10,
         indicator: RADAR_AXES.map((ax) => ({ name: ax.label, max: 100 })),
         axisName: {
           color: c.textSecondary,
-          fontSize: 11.5,
+          fontSize: 11,
           fontWeight: 500,
           fontFamily: chartFont,
         },
@@ -234,7 +272,7 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
           symbol: "circle",
           symbolSize: 5,
           data: seriesPayload.map((item) => ({
-            name: item.name,
+            name: `#${item.index} ${item.compact}`,
             value: item.normValues,
             lineStyle: { color: item.tint, width: 2 },
             itemStyle: { color: item.tint },
@@ -248,29 +286,36 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
   }, [seriesPayload, theme]);
 
   return (
-    <div className={cn("flex h-full min-h-0 flex-col bg-[var(--bg-surface)]", className)}>
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-1.5 text-[11px]">
-        <span className="font-medium text-[var(--text-secondary)]">
-          Empreinte multi-objectifs (normalisée 0–100, bord externe = optimal)
+    <div className={cn("flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)]", className)}>
+      {/* Crisp 1-row Verdict Bar */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-1.5 text-[11px]">
+        <span className="truncate text-[var(--text-muted)]">
+          Normalisé 0–100 (bord externe = optimal)
         </span>
-        <div className="flex flex-wrap items-center gap-3">
-          {seriesPayload.map((s) => (
-            <span key={s.fullName} className="font-mono-num inline-flex items-center gap-1.5 text-[11px] text-[var(--text-primary)]">
-              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: s.tint }} />
-              {s.name}
+        {overallLeader && (
+          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--status-pass-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--status-pass)]">
+            <span
+              className="h-2 w-2 rounded-full"
+              style={{ backgroundColor: overallLeader.item.tint }}
+            />
+            <span className="font-mono-num">
+              #{overallLeader.item.index} {overallLeader.item.compact}
             </span>
-          ))}
-        </div>
+            <span className="font-mono-num opacity-85">
+              ({overallLeader.wins}/{overallLeader.total})
+            </span>
+          </span>
+        )}
       </div>
 
       {/* ECharts Canvas 2D Radar */}
-      <div className="min-h-[240px] flex-1 p-2">
+      <div className="min-h-0 flex-1 overflow-hidden p-2">
         <div ref={chartElRef} className="h-full w-full" />
       </div>
 
-      {/* Objective Leaders Summary Grid */}
-      <div className="shrink-0 border-t border-[var(--border)] bg-[var(--bg-subtle)]/55 p-3">
-        <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-secondary)]">
+      {/* Objective Leaders Summary Grid — zero truncation with compact IDs */}
+      <div className="shrink-0 border-t border-[var(--border)] bg-[var(--bg-subtle)]/45 p-2.5">
+        <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-secondary)]">
           <Award className="h-3.5 w-3.5 text-[var(--accent)]" />
           <span>Meilleur candidat par critère</span>
         </div>
@@ -278,18 +323,19 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
           {objectiveWinners.map((w) => (
             <div
               key={w.axis.id}
-              className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+              title={w.winnerName ? `${w.axis.label} : ${w.winnerName}` : w.axis.label}
+              className="rounded-[8px] border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-1.5"
             >
-              <div className="text-[10px] text-[var(--text-muted)]">{w.axis.label}</div>
-              {w.winnerName && w.winnerVal !== null ? (
+              <div className="truncate text-[10px] text-[var(--text-muted)]">{w.axis.label}</div>
+              {w.winnerCompact && w.winnerVal !== null ? (
                 <div className="mt-0.5 flex items-baseline justify-between gap-1.5">
                   <span className="inline-flex min-w-0 items-center gap-1">
                     <span
-                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      className="h-2 w-2 shrink-0 rounded-full"
                       style={{ backgroundColor: w.winnerTint ?? undefined }}
                     />
                     <span className="font-mono-num truncate text-[11px] font-medium text-[var(--text-primary)]">
-                      {w.winnerName}
+                      {w.winnerCompact}
                     </span>
                   </span>
                   <span className="font-mono-num shrink-0 text-[11px] font-semibold text-[var(--status-pass)]">

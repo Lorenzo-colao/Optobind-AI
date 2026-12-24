@@ -3,6 +3,7 @@ import * as Popover from "@radix-ui/react-popover";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { motion } from "framer-motion";
 import {
+  AlertTriangle,
   Check,
   ChevronDown,
   Copy,
@@ -56,9 +57,9 @@ type RightTab = "matrix" | "radar" | "alignment";
 const STATE_OPTIONS: Array<{ kind: StructureKind; label: string; title: string }> = [
   { kind: "predicted", label: "Holo", title: "Chai-1 Holo" },
   { kind: "apo", label: "Apo", title: "Chai-1 Apo (sans cible)" },
-  { kind: "boltz2", label: "Boltz-2", title: "Boltz-2" },
-  { kind: "md_holo", label: "MD Holo", title: "OpenMM MD Holo 310 K" },
-  { kind: "md_apo", label: "MD Apo", title: "OpenMM MD Apo 310 K" },
+  { kind: "boltz2", label: "B2", title: "Boltz-2" },
+  { kind: "md_holo", label: "MD H", title: "OpenMM MD Holo 310 K" },
+  { kind: "md_apo", label: "MD A", title: "OpenMM MD Apo 310 K" },
   { kind: "scaffold", label: "Scaf", title: "Backbone BoltzGen initial" },
 ];
 
@@ -152,6 +153,11 @@ function shortVariantLabel(name: string, runId?: string | null): string {
   return name.length > 24 ? `…${name.slice(-22)}` : name;
 }
 
+function compactVariantLabel(name: string, runId?: string | null): string {
+  const s = shortVariantLabel(name, runId);
+  return s.replace(/^scaffold_/i, "");
+}
+
 function computeBestValue(values: Array<number | null>, direction?: "higher" | "lower"): number | null {
   if (!direction) return null;
   const valid = values.filter((v): v is number => v !== null);
@@ -239,13 +245,33 @@ function SequenceAlignmentDiff({
   runId: string | null;
 }) {
   const [viewMode, setViewMode] = React.useState<"mutations" | "full">("mutations");
-  const [copiedMuts, setCopiedMuts] = React.useState(false);
+  const [copiedAction, setCopiedAction] = React.useState(false);
 
   const refSeq = candidates[0]?.sequence ?? "";
   const maxLen = React.useMemo(
     () => Math.max(...candidates.map((c) => (c.sequence ?? "").length), 0),
     [candidates],
   );
+
+  const pairwiseStats = React.useMemo(() => {
+    return candidates.slice(1).map((c, idx) => {
+      const seq = c.sequence ?? "";
+      let muts = 0;
+      for (let i = 0; i < maxLen; i++) {
+        if ((seq[i] ?? "-") !== (refSeq[i] ?? "-")) muts++;
+      }
+      const idPct = maxLen > 0 ? ((maxLen - muts) / maxLen) * 100 : 100;
+      return {
+        variant: c,
+        num: idx + 2,
+        muts,
+        idPct,
+        tint: COMPARE_TINTS[(idx + 1) % COMPARE_TINTS.length].css,
+      };
+    });
+  }, [candidates, maxLen, refSeq]);
+
+  const hasLowIdentity = pairwiseStats.some((s) => s.idPct < 50);
 
   const mutatedPositions = React.useMemo(() => {
     const out: number[] = [];
@@ -257,21 +283,29 @@ function SequenceAlignmentDiff({
     return out;
   }, [candidates, maxLen, refSeq]);
 
-  const handleCopyMutations = async () => {
-    const lines = candidates.slice(1).map((c, idx) => {
-      const seq = c.sequence ?? "";
-      const muts: string[] = [];
-      for (let i = 0; i < maxLen; i++) {
-        const a = refSeq[i] ?? "-";
-        const b = seq[i] ?? "-";
-        if (a !== b) muts.push(`${a}${i + 1}${b}`);
-      }
-      return `#${idx + 2} ${shortVariantLabel(c.variant_name, runId)} (${muts.length}): ${muts.join(", ") || "identique"}`;
-    });
+  const handleCopy = async () => {
+    const text =
+      viewMode === "full"
+        ? candidates
+            .map((c) => `>${c.variant_name}\n${c.sequence ?? ""}`)
+            .join("\n")
+        : candidates
+            .slice(1)
+            .map((c, idx) => {
+              const seq = c.sequence ?? "";
+              const muts: string[] = [];
+              for (let i = 0; i < maxLen; i++) {
+                const a = refSeq[i] ?? "-";
+                const b = seq[i] ?? "-";
+                if (a !== b) muts.push(`${a}${i + 1}${b}`);
+              }
+              return `#${idx + 2} ${shortVariantLabel(c.variant_name, runId)} (${muts.length}): ${muts.join(", ") || "identique"}`;
+            })
+            .join("\n");
     try {
-      await navigator.clipboard.writeText(lines.join("\n"));
-      setCopiedMuts(true);
-      window.setTimeout(() => setCopiedMuts(false), 1600);
+      await navigator.clipboard.writeText(text);
+      setCopiedAction(true);
+      window.setTimeout(() => setCopiedAction(false), 1600);
     } catch {
       /* ignore */
     }
@@ -285,21 +319,26 @@ function SequenceAlignmentDiff({
     );
   }
 
-  const positions = Array.from({ length: maxLen }, (_, i) => i);
+  // Wrapped MSA blocks (30 AA per block) so full sequence fits 100% with zero horizontal scroll even at 1280px!
+  const BLOCK_SIZE = 30;
+  const blocks: Array<{ start: number; end: number }> = [];
+  for (let start = 0; start < maxLen; start += BLOCK_SIZE) {
+    blocks.push({ start, end: Math.min(maxLen, start + BLOCK_SIZE) });
+  }
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[var(--bg-surface)]">
-      {/* Sub-toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-1.5 text-[11px]">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-0.5">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)]">
+      {/* Crisp 1-row Sub-toolbar */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-1.5 text-[11px]">
+        <div className="flex min-w-0 items-center gap-2 overflow-x-auto">
+          <div className="flex shrink-0 items-center rounded-[8px] bg-[var(--bg-subtle)] p-0.5">
             <button
               type="button"
               onClick={() => setViewMode("mutations")}
               className={cn(
-                "h-5 cursor-pointer rounded-[3px] px-2 text-[10.5px] font-medium transition-colors",
+                "h-6 cursor-pointer whitespace-nowrap rounded-[6px] px-2 text-[11px] font-medium transition-colors",
                 viewMode === "mutations"
-                  ? "border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--accent)]"
+                  ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.1)]"
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
               )}
             >
@@ -309,46 +348,37 @@ function SequenceAlignmentDiff({
               type="button"
               onClick={() => setViewMode("full")}
               className={cn(
-                "h-5 cursor-pointer rounded-[3px] px-2 text-[10.5px] font-medium transition-colors",
+                "h-6 cursor-pointer whitespace-nowrap rounded-[6px] px-2 text-[11px] font-medium transition-colors",
                 viewMode === "full"
-                  ? "border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--accent)]"
+                  ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.1)]"
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
               )}
             >
-              Séquence complète ({maxLen} AA)
+              MSA ({maxLen} AA)
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            {candidates.slice(1).map((c, idx) => {
-              const seq = c.sequence ?? "";
-              let muts = 0;
-              for (let i = 0; i < maxLen; i++) {
-                if ((seq[i] ?? "-") !== (refSeq[i] ?? "-")) muts++;
-              }
-              const idPct = maxLen > 0 ? ((maxLen - muts) / maxLen) * 100 : 100;
-              const tint = COMPARE_TINTS[(idx + 1) % COMPARE_TINTS.length].css;
-              return (
-                <span
-                  key={c.variant_name}
-                  className="font-mono-num flex items-center gap-1 text-[11px]"
-                >
-                  <span className="h-2 w-2 rounded-full" style={{ backgroundColor: tint }} />
-                  <span className="text-[var(--text-muted)]">#{idx + 2}</span>
-                  <span className="text-[var(--status-warn)]">{muts} mut.</span>
-                  <span className="text-[var(--text-muted)]">({idPct.toFixed(1)}%)</span>
-                </span>
-              );
-            })}
+          <div className="flex shrink-0 items-center gap-2">
+            {pairwiseStats.map((s) => (
+              <span
+                key={s.variant.variant_name}
+                title={`#${s.num} ${shortVariantLabel(s.variant.variant_name, runId)} : ${s.muts} différences (${s.idPct.toFixed(1)}% identité vs #1)`}
+                className="font-mono-num inline-flex items-center gap-1 whitespace-nowrap text-[11px]"
+              >
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: s.tint }} />
+                <span className="text-[var(--text-muted)]">#{s.num}</span>
+                <span className="font-medium text-[var(--text-primary)]">{s.idPct.toFixed(0)}%</span>
+              </span>
+            ))}
           </div>
         </div>
 
         <button
           type="button"
-          onClick={handleCopyMutations}
-          className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2 text-[10.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          onClick={handleCopy}
+          className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--border)] bg-[var(--bg-subtle)] px-2 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
-          {copiedMuts ? (
+          {copiedAction ? (
             <>
               <Check className="h-3 w-3 text-[var(--status-pass)]" />
               <span>Copié</span>
@@ -356,13 +386,23 @@ function SequenceAlignmentDiff({
           ) : (
             <>
               <Copy className="h-3 w-3" />
-              <span>Copier mutations</span>
+              <span>{viewMode === "full" ? "FASTA" : "Copier"}</span>
             </>
           )}
         </button>
       </div>
 
-      {/* Body: Compact Mutations Table OR Full Alignment Ribbon */}
+      {/* Lineage / Low-identity Scientific Notice */}
+      {hasLowIdentity && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-[var(--status-warn)]/25 bg-[var(--status-warn-soft)]/60 px-3 py-1.5 text-[11px] text-[var(--status-warn)]">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">
+            Lignées / squelettes différents (&lt; 50 % d&apos;identité) — comparaison position par position indicative.
+          </span>
+        </div>
+      )}
+
+      {/* Body: Compact Mutations Table OR Wrapped 40-AA Benchling-Style MSA Blocks */}
       {viewMode === "mutations" ? (
         <div className="min-h-0 flex-1 overflow-auto">
           {mutatedPositions.length === 0 ? (
@@ -370,19 +410,22 @@ function SequenceAlignmentDiff({
               Séquences 100 % identiques entre tous les candidats sélectionnés.
             </div>
           ) : (
-            <table className="w-full border-collapse text-[12px]">
+            <table className="w-full table-fixed border-collapse text-[12px]">
               <thead className="sticky top-0 z-10 bg-[var(--bg-subtle)]">
                 <tr className="border-b border-[var(--border)] text-[11px] text-[var(--text-muted)]">
-                  <th className="w-[68px] px-3 py-1.5 text-left font-medium">Pos.</th>
+                  <th className="w-[52px] px-2.5 py-1.5 text-left font-medium">Pos.</th>
                   {candidates.map((c, idx) => (
-                    <th key={c.variant_name} className="px-2.5 py-1.5 text-left font-medium">
-                      <span className="inline-flex items-center gap-1.5">
+                    <th key={c.variant_name} className="px-2 py-1.5 text-left font-medium">
+                      <span
+                        className="inline-flex max-w-full items-center gap-1.5"
+                        title={c.variant_name}
+                      >
                         <span
-                          className="h-2 w-2 rounded-full"
+                          className="h-2 w-2 shrink-0 rounded-full"
                           style={{ backgroundColor: COMPARE_TINTS[idx % COMPARE_TINTS.length].css }}
                         />
-                        <span className="font-mono-num text-[var(--text-primary)]">
-                          #{idx + 1} {shortVariantLabel(c.variant_name, runId)}
+                        <span className="font-mono-num truncate text-[var(--text-primary)]">
+                          #{idx + 1} {compactVariantLabel(c.variant_name, runId)}
                         </span>
                       </span>
                     </th>
@@ -399,7 +442,7 @@ function SequenceAlignmentDiff({
                       key={pos}
                       className="border-b border-[var(--border)]/60 hover:bg-[var(--bg-hover)]/45"
                     >
-                      <td className="font-mono-num px-3 py-1.5 text-[11.5px] font-semibold text-[var(--text-muted)]">
+                      <td className="font-mono-num px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-muted)]">
                         {pos}
                       </td>
                       {candidates.map((c, idx) => {
@@ -407,34 +450,34 @@ function SequenceAlignmentDiff({
                         const mutated = idx > 0 && aa !== refAa;
                         const meta = AA_CLASS[aa];
                         return (
-                          <td key={c.variant_name} className="px-2.5 py-1.5">
+                          <td key={c.variant_name} className="truncate px-2 py-1.5">
                             {idx === 0 ? (
                               <span className="inline-flex items-center gap-1.5">
-                                <span className="font-mono-num inline-flex h-5 w-5 items-center justify-center rounded bg-[var(--bg-subtle)] text-[11.5px] font-semibold text-[var(--text-primary)]">
+                                <span className="font-mono-num inline-flex h-5 w-5 shrink-0 items-center justify-center rounded bg-[var(--bg-subtle)] text-[11px] font-semibold text-[var(--text-primary)]">
                                   {refAa}
                                 </span>
                                 {refMeta && (
-                                  <span className={cn("text-[10.5px]", refMeta.tone)}>
+                                  <span className={cn("truncate text-[10.5px]", refMeta.tone)}>
                                     {refMeta.label}
                                   </span>
                                 )}
                               </span>
                             ) : mutated ? (
                               <span className="inline-flex items-center gap-1.5">
-                                <span className="font-mono-num rounded bg-[var(--status-warn-soft)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--status-warn)] ring-1 ring-[var(--status-warn)]/35">
+                                <span className="font-mono-num shrink-0 rounded bg-[var(--status-warn-soft)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--status-warn)] ring-1 ring-[var(--status-warn)]/35">
                                   {refAa}
                                   {pos}
                                   {aa}
                                 </span>
                                 {meta && (
-                                  <span className={cn("text-[10.5px]", meta.tone)}>
+                                  <span className={cn("hidden truncate text-[10.5px] xl:inline", meta.tone)}>
                                     {meta.label}
                                   </span>
                                 )}
                               </span>
                             ) : (
                               <span className="font-mono-num text-[11px] text-[var(--text-muted)]/60">
-                                · ({aa})
+                                {aa}
                               </span>
                             )}
                           </td>
@@ -448,97 +491,84 @@ function SequenceAlignmentDiff({
           )}
         </div>
       ) : (
-        <div className="min-h-0 flex-1 overflow-auto p-3">
-          <div className="inline-block min-w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-2.5">
-            {/* Ruler row */}
-            <div className="mb-1 flex items-center">
-              <div className="sticky left-0 z-10 w-[148px] shrink-0 bg-[var(--bg-subtle)] pr-2 text-[10px] font-medium text-[var(--text-muted)]">
-                Position
-              </div>
-              <div className="font-mono-num flex text-[10px] leading-none text-[var(--text-muted)]">
-                {positions.map((i) => {
-                  const pos = i + 1;
-                  const showTick = pos === 1 || pos % 10 === 0;
-                  return (
-                    <span
-                      key={pos}
-                      className="inline-flex w-[11px] shrink-0 flex-col items-center select-none"
-                    >
-                      <span className="relative h-3 w-0">
-                        {showTick && (
-                          <span className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap">
-                            {pos}
-                          </span>
-                        )}
-                      </span>
-                      <span
-                        className={cn(
-                          "h-1.5 w-px",
-                          pos % 10 === 0
-                            ? "bg-[var(--border-strong)]"
-                            : pos % 5 === 0
-                              ? "bg-[var(--border)]"
-                              : "bg-transparent",
-                        )}
-                      />
-                    </span>
-                  );
-                })}
-              </div>
-            </div>
+        <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3">
+          {blocks.map(({ start, end }) => {
+            const cols = Array.from({ length: end - start }, (_, k) => start + k);
+            return (
+              <div
+                key={start}
+                className="rounded-[10px] border border-[var(--border)] bg-[var(--bg-subtle)]/65 p-2.5"
+              >
+                {/* Block Header Range */}
+                <div className="mb-1.5 flex items-center justify-between text-[10px] font-medium text-[var(--text-muted)]">
+                  <span className="font-mono-num">
+                    Résidus {start + 1} – {end}
+                  </span>
+                  <span className="font-mono-num">
+                    {cols.filter((i) => {
+                      const r = refSeq[i] ?? "-";
+                      return candidates.slice(1).some((c) => (c.sequence?.[i] ?? "-") !== r);
+                    }).length}{" "}
+                    diff.
+                  </span>
+                </div>
 
-            {/* Candidate sequence rows */}
-            <div className="space-y-1">
-              {candidates.map((cand, idx) => {
-                const seq = cand.sequence ?? "";
-                const isRef = idx === 0;
-                const tint = COMPARE_TINTS[idx % COMPARE_TINTS.length].css;
-                return (
-                  <div key={cand.variant_name} className="flex items-center">
-                    <div className="sticky left-0 z-10 flex w-[148px] shrink-0 items-center gap-1.5 bg-[var(--bg-subtle)] pr-2">
-                      <span
-                        className="h-2 w-2 shrink-0 rounded-full"
-                        style={{ backgroundColor: tint }}
-                      />
-                      <span
-                        className="font-mono-num truncate text-[11px] font-medium text-[var(--text-primary)]"
-                        title={cand.variant_name}
-                      >
-                        {shortVariantLabel(cand.variant_name, runId)}
-                      </span>
-                    </div>
-                    <div className="font-mono-num flex text-[11px] leading-[18px]">
-                      {positions.map((i) => {
-                        const aa = seq[i] ?? "-";
-                        const refAa = refSeq[i] ?? "-";
-                        const mutated = !isRef && aa !== refAa;
-                        return (
+                {/* Candidate Aligned Rows inside Block */}
+                <div className="space-y-1 overflow-x-auto">
+                  {candidates.map((cand, idx) => {
+                    const seq = cand.sequence ?? "";
+                    const isRef = idx === 0;
+                    const tint = COMPARE_TINTS[idx % COMPARE_TINTS.length].css;
+                    return (
+                      <div key={cand.variant_name} className="flex items-center gap-2">
+                        <div
+                          className="flex w-[104px] shrink-0 items-center gap-1.5"
+                          title={cand.variant_name}
+                        >
                           <span
-                            key={i}
-                            title={
-                              mutated
-                                ? `Pos ${i + 1}: ${refAa}${i + 1}${aa}`
-                                : `Pos ${i + 1}: ${aa}`
-                            }
-                            className={cn(
-                              "inline-flex w-[11px] shrink-0 items-center justify-center rounded-[2px]",
-                              mutated
-                                ? "bg-[var(--status-warn-soft)] font-semibold text-[var(--status-warn)] ring-1 ring-[var(--status-warn)]/40"
-                                : isRef
-                                  ? "text-[var(--text-secondary)]"
-                                  : "text-[var(--text-muted)]/60",
-                            )}
-                          >
-                            {mutated || isRef ? aa : "·"}
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: tint }}
+                          />
+                          <span className="font-mono-num truncate text-[10.5px] font-medium text-[var(--text-primary)]">
+                            #{idx + 1} {compactVariantLabel(cand.variant_name, runId)}
                           </span>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+                        </div>
+                        <div className="font-code flex items-center gap-[1px] text-[11px] leading-[18px]">
+                          {cols.map((i) => {
+                            const aa = seq[i] ?? "-";
+                            const refAa = refSeq[i] ?? "-";
+                            const mutated = !isRef && aa !== refAa;
+                            const spaceAfter = (i - start + 1) % 10 === 0 && i + 1 < end;
+                            return (
+                              <span
+                                key={i}
+                                title={
+                                  mutated
+                                    ? `Pos ${i + 1}: ${refAa}${i + 1}${aa}`
+                                    : `Pos ${i + 1}: ${aa}`
+                                }
+                                className={cn(
+                                  "inline-flex w-[11px] shrink-0 items-center justify-center rounded-[2px]",
+                                  spaceAfter && "mr-1.5",
+                                  mutated
+                                    ? "bg-[var(--status-warn-soft)] font-semibold text-[var(--status-warn)]"
+                                    : isRef
+                                      ? "text-[var(--text-primary)]/90"
+                                      : "text-[var(--text-secondary)]/70",
+                                )}
+                              >
+                                {aa}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>
@@ -576,10 +606,34 @@ function ComparativeMetricsMatrix({
     }).filter((g) => g.keys.length > 0);
   }, [candidates, onlyDiffs, metricFilter]);
 
+  // Count per-candidate directional metric wins for instant executive summary
+  const winCounts = React.useMemo(() => {
+    const counts = candidates.map(() => 0);
+    for (const grp of filteredGroups) {
+      for (const key of grp.keys) {
+        const def = getMetricDef(key);
+        if (!def.direction) continue;
+        const rawNums = candidates.map((c) => {
+          const n = parseNum(c[key]);
+          if (n === null) return null;
+          if (key.includes("rmsd") && n >= 90) return null;
+          if (key === "plddt_mean" && n === 0) return null;
+          return n;
+        });
+        const best = computeBestValue(rawNums, def.direction);
+        if (best === null) continue;
+        rawNums.forEach((v, idx) => {
+          if (v !== null && Math.abs(v - best) < 1e-6) counts[idx]++;
+        });
+      }
+    }
+    return counts;
+  }, [candidates, filteredGroups]);
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-[var(--bg-surface)]">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)]">
       {/* Compact filter bar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-1.5">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-1.5">
         <div className="relative">
           <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-[var(--text-muted)]" />
           <input
@@ -587,7 +641,7 @@ function ComparativeMetricsMatrix({
             value={metricFilter}
             onChange={(e) => setMetricFilter(e.target.value)}
             placeholder="Filtrer une métrique…"
-            className="h-6 w-[180px] rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] pr-6 pl-6 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
+            className="h-6 w-[170px] rounded-[7px] border border-[var(--border)] bg-[var(--bg-subtle)] pr-6 pl-6 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
           />
           {metricFilter && (
             <button
@@ -605,30 +659,35 @@ function ComparativeMetricsMatrix({
           type="button"
           onClick={() => setOnlyDiffs((v) => !v)}
           className={cn(
-            "inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] border px-2 text-[11px] font-medium transition-colors",
+            "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[7px] border px-2 text-[11px] font-medium transition-colors",
             onlyDiffs
               ? "border-[var(--accent)]/45 bg-[var(--accent-soft)] text-[var(--accent)]"
               : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
           )}
         >
           <Filter className="h-3 w-3" />
-          <span>Écarts uniquement</span>
+          <span>Écarts seuls</span>
         </button>
       </div>
 
+      {/* Fixed-layout table so ALL 3–4 candidate columns fit cleanly with ZERO sliced numbers */}
       <div className="min-h-0 flex-1 overflow-auto">
-        <table className="w-full border-collapse text-[12px]">
+        <table className="w-full table-fixed border-collapse text-[12px]">
           <thead className="sticky top-0 z-10 bg-[var(--bg-subtle)]">
             <tr className="border-b border-[var(--border)]">
-              <th className="w-[152px] px-2.5 py-2 text-left text-[11px] font-medium text-[var(--text-muted)]">
+              <th className="w-[33%] px-2.5 py-2 text-left text-[11px] font-medium text-[var(--text-muted)]">
                 Métrique
               </th>
               {candidates.map((c, idx) => {
                 const tint = COMPARE_TINTS[idx % COMPARE_TINTS.length].css;
                 const caRmsd = rmsdByVariant[c.variant_name];
                 return (
-                  <th key={c.variant_name} className="min-w-[102px] px-2 py-2 text-right">
-                    <div className="flex items-center justify-end gap-1.5">
+                  <th
+                    key={c.variant_name}
+                    className="px-2 py-2 text-right"
+                    style={{ width: `${67 / Math.max(1, candidates.length)}%` }}
+                  >
+                    <div className="flex items-center justify-end gap-1">
                       <span
                         className="h-2 w-2 shrink-0 rounded-full"
                         style={{ backgroundColor: tint }}
@@ -637,7 +696,7 @@ function ComparativeMetricsMatrix({
                         className="font-mono-num truncate text-[11px] font-semibold text-[var(--text-primary)]"
                         title={c.variant_name}
                       >
-                        {shortVariantLabel(c.variant_name, runId)}
+                        #{idx + 1} {compactVariantLabel(c.variant_name, runId)}
                       </span>
                       {idx > 0 && (
                         <button
@@ -645,7 +704,7 @@ function ComparativeMetricsMatrix({
                           onClick={() => onPromoteRef(c.variant_name)}
                           title="Définir comme référence #1 (alignement & deltas)"
                           aria-label={`Définir ${c.variant_name} comme référence`}
-                          className="cursor-pointer rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+                          className="shrink-0 cursor-pointer rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
                         >
                           <Crown className="h-3 w-3" />
                         </button>
@@ -653,20 +712,26 @@ function ComparativeMetricsMatrix({
                     </div>
                     <div className="mt-0.5 flex items-center justify-end gap-1.5 text-[10px] font-normal text-[var(--text-muted)]">
                       {idx === 0 ? (
-                        <span className="text-[var(--accent)] font-medium">Référence #1</span>
+                        <span className="font-medium text-[var(--accent)]">Réf.</span>
                       ) : (
-                        <span className="font-mono-num">
-                          {caRmsd != null ? `Cα ${caRmsd.toFixed(2)}Å` : "Δ vs #1"}
+                        <span className="font-mono-num truncate">
+                          {caRmsd != null ? `${caRmsd.toFixed(2)}Å` : "Δ #1"}
                         </span>
                       )}
+                      <span
+                        title={`${winCounts[idx]} meilleur(s) score(s)`}
+                        className="font-mono-num rounded bg-[var(--status-pass-soft)] px-1 py-0 text-[9.5px] font-semibold text-[var(--status-pass)]"
+                      >
+                        {winCounts[idx]}✓
+                      </span>
                       {isPassed(c) ? (
-                        <Badge tone="pass" className="px-1.5 py-0 text-[9px]">
+                        <span className="rounded bg-[var(--status-pass-soft)] px-1 py-0 text-[9px] font-semibold text-[var(--status-pass)]">
                           PASS
-                        </Badge>
+                        </span>
                       ) : isValidated(c) ? (
-                        <Badge tone="fail" className="px-1.5 py-0 text-[9px]">
+                        <span className="rounded bg-[var(--status-fail-soft)] px-1 py-0 text-[9px] font-semibold text-[var(--status-fail)]">
                           FAIL
-                        </Badge>
+                        </span>
                       ) : null}
                     </div>
                   </th>
@@ -680,7 +745,7 @@ function ComparativeMetricsMatrix({
                 <tr className="border-b border-[var(--border)] bg-[var(--bg-canvas)]/70">
                   <td
                     colSpan={candidates.length + 1}
-                    className="px-3 py-1 text-[10px] font-semibold text-[var(--text-muted)]"
+                    className="px-2.5 py-1 text-[10px] font-semibold text-[var(--text-muted)]"
                   >
                     {grp.title}
                   </td>
@@ -704,11 +769,14 @@ function ComparativeMetricsMatrix({
                       className="border-b border-[var(--border)]/60 hover:bg-[var(--bg-hover)]/50"
                       style={{ height: "var(--row-height)" }}
                     >
-                      <td className="px-3 text-[12px] text-[var(--text-secondary)]">
-                        <span>{def.label}</span>
+                      <td
+                        className="truncate px-2.5 text-[11.5px] text-[var(--text-secondary)]"
+                        title={`${def.label}${def.unit ? ` (${def.unit})` : ""}`}
+                      >
+                        <span>{def.shortLabel ?? def.label}</span>
                         {def.unit && (
                           <span className="ml-1 text-[10px] text-[var(--text-muted)]">
-                            ({def.unit})
+                            {def.unit}
                           </span>
                         )}
                       </td>
@@ -734,11 +802,11 @@ function ComparativeMetricsMatrix({
                           <td
                             key={c.variant_name}
                             className={cn(
-                              "px-3 text-right",
+                              "px-2 text-right",
                               isBest && "bg-[var(--status-pass-soft)]/55",
                             )}
                           >
-                            <div className="font-mono-num flex items-baseline justify-end gap-1.5">
+                            <div className="font-mono-num flex items-baseline justify-end gap-1">
                               <span
                                 className={cn(
                                   "text-[12px]",
@@ -754,7 +822,7 @@ function ComparativeMetricsMatrix({
                               {delta !== null && delta !== "0" && (
                                 <span
                                   className={cn(
-                                    "text-[10px]",
+                                    "text-[9.5px]",
                                     deltaGood
                                       ? "text-[var(--status-pass)]"
                                       : deltaBad
@@ -883,11 +951,11 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
     candidates.forEach((c, idx) => {
       const q = structureQueries[idx];
       if (!q?.data?.pdb_text) return;
-      const short = shortVariantLabel(c.variant_name, currentRunId);
+      const compact = compactVariantLabel(c.variant_name, currentRunId);
       const rmsd = idx > 0 ? q.data.ca_rmsd_a : null;
       list.push({
         id: `${c.variant_name}:${stateKind}:${idx === 0 ? "ref" : refCandidateName ?? ""}`,
-        label: rmsd != null ? `#${idx + 1} ${short} (${rmsd.toFixed(2)}Å)` : `#${idx + 1} ${short}`,
+        label: rmsd != null ? `#${idx + 1} ${compact} (${rmsd.toFixed(1)}Å)` : `#${idx + 1} ${compact}`,
         pdbText: q.data.pdb_text,
         format: q.data.format,
         color: COMPARE_TINTS[idx % COMPARE_TINTS.length].hexNum,
@@ -997,14 +1065,14 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
     <div className="flex h-full min-h-0 flex-col bg-[var(--bg-canvas)]">
       <PanelHeader
         title="Comparateur"
-        subtitle="Superposition 3D alignée Kabsch Cα, profil radar multi-objectifs & diff de mutations (2–4 candidats)"
+        subtitle="Superposition Kabsch Cα, profil radar & alignement (2–4 candidats)"
         actions={
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2">
             <select
               value={currentRunId ?? ""}
               onChange={(e) => setCurrentRunId(e.target.value || null)}
               aria-label="Run pour comparaison"
-              className="font-mono-num h-[var(--control-height)] max-w-[240px] truncate whitespace-nowrap rounded-[10px] border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-[12px] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.04)] outline-none focus:border-[var(--accent)]"
+              className="font-mono-num h-[var(--control-height)] max-w-[195px] truncate whitespace-nowrap rounded-[10px] border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 text-[12px] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.04)] outline-none focus:border-[var(--accent)]"
             >
               {runs.length === 0 && <option value="">Aucun run</option>}
               {runs.map((r) => (
@@ -1192,10 +1260,10 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
         }
       />
 
-      {/* Selected Candidate Chips + 3D State Switcher (Floating Bento Bar) */}
+      {/* Compact Single-Row Candidate Chips Bar (État 3D now lives inside the 3D card header!) */}
       {candidates.length > 0 && (
-        <div className="bento-card mx-6 mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2.5 px-4 py-2.5">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="bento-card mx-6 mb-3 flex shrink-0 items-center justify-between gap-2 overflow-x-auto px-3 py-1.5">
+          <div className="flex shrink-0 items-center gap-1.5">
             {candidates.map((c, idx) => {
               const tint = COMPARE_TINTS[idx % COMPARE_TINTS.length].css;
               const visible = !hiddenMap[c.variant_name];
@@ -1204,12 +1272,12 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
                 <div
                   key={c.variant_name}
                   className={cn(
-                    "flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] py-1 pr-2 pl-2.5 text-[11.5px] transition-opacity",
+                    "flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] py-1 pr-1.5 pl-2.5 text-[11.5px] transition-opacity",
                     !visible && "opacity-50",
                   )}
                 >
                   <span
-                    className="h-2.5 w-2.5 shrink-0 rounded-full"
+                    className="h-2 w-2 shrink-0 rounded-full"
                     style={{ backgroundColor: tint }}
                   />
                   <span className="font-mono-num text-[10px] text-[var(--text-muted)]">
@@ -1219,7 +1287,7 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
                     className="font-mono-num font-medium text-[var(--text-primary)]"
                     title={c.variant_name}
                   >
-                    {shortVariantLabel(c.variant_name, currentRunId)}
+                    {compactVariantLabel(c.variant_name, currentRunId)}
                   </span>
                   {idx === 0 ? (
                     <span className="rounded bg-[var(--accent-soft)] px-1 text-[9.5px] font-medium text-[var(--accent)]">
@@ -1267,38 +1335,15 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
               );
             })}
             {loadingStructures && (
-              <span className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+              <span className="flex items-center gap-1.5 pl-1 text-[11px] text-[var(--text-muted)]">
                 <Loader2 className="h-3 w-3 animate-spin text-[var(--accent)]" />
-                Alignement Kabsch…
+                Kabsch…
               </span>
             )}
           </div>
-
-          {/* Conformation State Switcher for 3D Superposition */}
-          <div className="flex items-center gap-2">
-            <span className="hidden text-[11px] font-medium text-[var(--text-muted)] xl:inline">État 3D</span>
-            <div className="flex items-center gap-0.5 rounded-[10px] bg-[var(--bg-subtle)] p-1">
-              {STATE_OPTIONS.map((opt) => {
-                const active = stateKind === opt.kind;
-                return (
-                  <button
-                    key={opt.kind}
-                    type="button"
-                    title={opt.title}
-                    onClick={() => setStateKind(opt.kind)}
-                    className={cn(
-                      "h-6 cursor-pointer rounded-[7px] px-2.5 text-[11px] font-medium transition-all",
-                      active
-                        ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
-                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
-                    )}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          <Badge mono tone="neutral" className="shrink-0">
+            Kabsch Cα
+          </Badge>
         </div>
       )}
 
@@ -1350,32 +1395,58 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
             </div>
           </div>
         ) : (
-          <PanelGroup direction="horizontal" autoSaveId="optobind-compare-h-v3">
-            {/* Left: Single-Instance Mol* Kabsch-Aligned Superposition */}
-            <Panel defaultSize={46} minSize={28}>
-              <div className="bento-card relative flex h-full min-h-0 flex-col overflow-hidden p-2.5">
+          <PanelGroup direction="horizontal" autoSaveId="optobind-compare-h-v4">
+            {/* Left: Single-Instance Mol* Kabsch-Aligned Superposition + Built-In 3D State Switcher */}
+            <Panel defaultSize={42} minSize={28}>
+              <div className="bento-card relative flex h-full min-h-0 flex-col overflow-hidden">
+                <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-2">
+                  <span className="text-[11.5px] font-semibold text-[var(--text-secondary)]">
+                    Superposition 3D
+                  </span>
+                  <div className="flex items-center gap-0.5 rounded-[8px] bg-[var(--bg-subtle)] p-0.5">
+                    {STATE_OPTIONS.map((opt) => {
+                      const active = stateKind === opt.kind;
+                      return (
+                        <button
+                          key={opt.kind}
+                          type="button"
+                          title={opt.title}
+                          onClick={() => setStateKind(opt.kind)}
+                          className={cn(
+                            "h-6 cursor-pointer whitespace-nowrap rounded-[6px] px-2 text-[11px] font-medium transition-all",
+                            active
+                              ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
+                              : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
+                          )}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
                 {missingStateCount > 0 && !loadingStructures && (
-                  <div className="mb-2 shrink-0 rounded-[9px] border border-[var(--status-warn)]/35 bg-[var(--status-warn-soft)] px-3 py-1.5 text-[11.5px] text-[var(--status-warn)]">
-                    {missingStateCount} candidat(s) ne possèdent pas de fichier «{" "}
-                    {STATE_OPTIONS.find((o) => o.kind === stateKind)?.title ?? stateKind} » dans ce run.
+                  <div className="mx-2.5 mt-2 shrink-0 rounded-[8px] border border-[var(--status-warn)]/35 bg-[var(--status-warn-soft)] px-2.5 py-1.5 text-[11px] text-[var(--status-warn)]">
+                    {missingStateCount} candidat(s) sans fichier «{" "}
+                    {STATE_OPTIONS.find((o) => o.kind === stateKind)?.title ?? stateKind} ».
                   </div>
                 )}
-                <div className="min-h-0 flex-1">{superpositionSlot({ structures })}</div>
+                <div className="min-h-0 flex-1 p-2.5">{superpositionSlot({ structures })}</div>
               </div>
             </Panel>
 
             <PanelResizeHandle />
 
-            {/* Right: Matrix, Multi-Objective Radar & Mutation Alignment */}
-            <Panel defaultSize={54} minSize={32}>
+            {/* Right: Matrix, Multi-Objective Radar & Wrapped MSA Alignment */}
+            <Panel defaultSize={58} minSize={36}>
               <div className="bento-card flex h-full min-h-0 flex-col overflow-hidden">
-                <div className="flex shrink-0 items-center justify-between border-b border-[var(--border)] px-4 py-2.5">
-                  <div className="flex items-center gap-0.5 rounded-[10px] bg-[var(--bg-subtle)] p-1">
+                <div className="flex shrink-0 items-center justify-between border-b border-[var(--border)] px-3 py-2">
+                  <div className="flex items-center gap-0.5 rounded-[9px] bg-[var(--bg-subtle)] p-0.5">
                     {(
                       [
                         { id: "matrix", label: "Matrice", icon: Table2 },
                         { id: "radar", label: "Profil Radar", icon: Radar },
-                        { id: "alignment", label: "Mutations & Séq.", icon: Dna },
+                        { id: "alignment", label: "Mutations & MSA", icon: Dna },
                       ] as const
                     ).map((t) => {
                       const Icon = t.icon;
@@ -1386,7 +1457,7 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
                           type="button"
                           onClick={() => setRightTab(t.id)}
                           className={cn(
-                            "relative inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[7px] px-3 text-[12px] font-medium transition-colors",
+                            "relative inline-flex h-6 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[7px] px-2.5 text-[11.5px] font-medium transition-colors",
                             active
                               ? "text-[var(--accent)]"
                               : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
@@ -1410,7 +1481,9 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
                       );
                     })}
                   </div>
-                  <Badge mono tone="neutral">Kabsch Cα</Badge>
+                  <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
+                    {candidates.length} designs
+                  </span>
                 </div>
 
                 {rightTab === "matrix" ? (
