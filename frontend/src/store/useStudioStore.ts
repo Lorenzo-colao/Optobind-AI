@@ -4,7 +4,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { setApiMockMode } from "@/api/client";
-import type { ActiveFilters, AppView, DensityMode, StructureKind, ThemeMode } from "@/api/types";
+import type { ActiveFilters, AppView, DensityMode, ExecMode, JobStatus, StructureKind, ThemeMode } from "@/api/types";
 import { DEFAULT_PIPELINE_CONFIG, mergePipelineConfig, type PipelineConfig } from "@/schemas/pipelineConfig";
 
 export const DEFAULT_FILTERS: ActiveFilters = {
@@ -20,6 +20,15 @@ export const DEFAULT_FILTERS: ActiveFilters = {
   maxMdLig: null,
   brushedVariantNames: null,
 };
+
+export interface ActiveJobMeta {
+  runId: string;
+  execMode: ExecMode;
+  target: string;
+  ligand: string;
+  config: PipelineConfig;
+  startedAt: number;
+}
 
 export interface StudioState {
   // Navigation & UI preferences
@@ -40,9 +49,12 @@ export interface StudioState {
   highlightedResidue: number | null;
   selectedStructureKind: StructureKind;
 
-  // Pipeline builder & active job
+  // Pipeline builder & active live job
   draftConfig: PipelineConfig;
   activeJobId: string | null;
+  activeJobMeta: ActiveJobMeta | null;
+  liveJobStatus: JobStatus | null;
+  liveJobError: string | null;
 
   // Actions
   setActiveView: (view: AppView) => void;
@@ -69,6 +81,10 @@ export interface StudioState {
   setDraftConfig: (cfg: PipelineConfig) => void;
   patchDraftConfig: (partial: Record<string, unknown>) => void;
   setActiveJobId: (jobId: string | null) => void;
+  setActiveJobMeta: (meta: ActiveJobMeta | null) => void;
+  setLiveJobStatus: (status: JobStatus | null) => void;
+  setLiveJobError: (err: string | null) => void;
+  dismissActiveJob: () => void;
 }
 
 export const useStudioStore = create<StudioState>()(
@@ -92,6 +108,9 @@ export const useStudioStore = create<StudioState>()(
 
       draftConfig: structuredClone(DEFAULT_PIPELINE_CONFIG),
       activeJobId: null,
+      activeJobMeta: null,
+      liveJobStatus: null,
+      liveJobError: null,
 
       setActiveView: (activeView) => set({ activeView }),
       setTheme: (theme) => {
@@ -152,6 +171,17 @@ export const useStudioStore = create<StudioState>()(
       patchDraftConfig: (partial) =>
         set((s) => ({ draftConfig: mergePipelineConfig({ ...s.draftConfig, ...partial }) })),
       setActiveJobId: (activeJobId) => set({ activeJobId }),
+      setActiveJobMeta: (activeJobMeta) => set({ activeJobMeta }),
+      setLiveJobStatus: (liveJobStatus) => set({ liveJobStatus }),
+      setLiveJobError: (liveJobError) => set({ liveJobError }),
+      dismissActiveJob: () =>
+        set((s) => ({
+          activeJobId: null,
+          activeJobMeta: null,
+          liveJobStatus: null,
+          liveJobError: null,
+          activeView: s.activeView === "live-run" ? "pipeline" : s.activeView,
+        })),
     }),
     {
       name: "optobind-studio-v2-prefs",

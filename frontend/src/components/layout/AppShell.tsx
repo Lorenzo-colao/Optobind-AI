@@ -19,12 +19,16 @@ const KEY_TO_VIEW: Record<string, AppView> = {
   "3": "pipeline",
   "4": "analytics",
   "5": "compare",
+  "6": "live-run",
 };
 
 export function AppShell({ views }: AppShellProps) {
   const activeView = useStudioStore((s) => s.activeView);
   const setActiveView = useStudioStore((s) => s.setActiveView);
   const mockMode = useStudioStore((s) => s.mockMode);
+  const activeJobId = useStudioStore((s) => s.activeJobId);
+  const setLiveJobStatus = useStudioStore((s) => s.setLiveJobStatus);
+  const setLiveJobError = useStudioStore((s) => s.setLiveJobError);
   const colabModalOpen = useStudioStore((s) => s.colabModalOpen);
   const setColabModalOpen = useStudioStore((s) => s.setColabModalOpen);
 
@@ -50,6 +54,28 @@ export function AppShell({ views }: AppShellProps) {
     queryKey: ["presets", mockMode],
     queryFn: () => api.listPresets(),
   });
+
+  // Persistent app-level job stream so navigating between tabs never drops live telemetry
+  useEffect(() => {
+    if (!activeJobId) return;
+    setLiveJobError(null);
+    const unsubscribe = api.subscribeJobStream(
+      activeJobId,
+      (st) => {
+        setLiveJobStatus(st);
+      },
+      (finalSt) => {
+        setLiveJobStatus(finalSt);
+        qc.invalidateQueries({ queryKey: ["runs"] });
+      },
+      (err) => {
+        setLiveJobError(err.message);
+      },
+    );
+    return () => {
+      unsubscribe();
+    };
+  }, [activeJobId, mockMode, setLiveJobStatus, setLiveJobError, qc]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

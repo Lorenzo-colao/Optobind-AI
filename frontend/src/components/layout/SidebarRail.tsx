@@ -11,6 +11,7 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Radio,
   Search,
   SlidersHorizontal,
   Sun,
@@ -66,11 +67,19 @@ export function SidebarRail({ colab }: { colab?: ColabHealth }) {
   const setMockMode = useStudioStore((s) => s.setMockMode);
   const compareCount = useStudioStore((s) => s.compareSelection.length);
   const activeJobId = useStudioStore((s) => s.activeJobId);
+  const liveJobStatus = useStudioStore((s) => s.liveJobStatus);
   const setCommandOpen = useStudioStore((s) => s.setCommandOpen);
   const setShortcutsOpen = useStudioStore((s) => s.setShortcutsOpen);
   const setColabModalOpen = useStudioStore((s) => s.setColabModalOpen);
 
   const isConnected = Boolean(colab?.connected);
+  const isJobRunning =
+    liveJobStatus?.status === "running" ||
+    liveJobStatus?.status === "starting" ||
+    liveJobStatus?.status === "queued";
+  const isJobCompleted = liveJobStatus?.status === "completed";
+  const isJobFailed = liveJobStatus?.status === "failed";
+  const jobPct = Math.round(liveJobStatus?.progress_pct ?? 0);
   const vramTotal = colab?.vram_total_mb ?? 0;
   const vramFree = colab?.vram_free_mb ?? 0;
   const vramUsedPct =
@@ -178,9 +187,6 @@ export function SidebarRail({ colab }: { colab?: ColabHealth }) {
                   {!collapsed && (
                     <>
                       <span className="relative z-10 flex-1 truncate text-left">{item.label}</span>
-                      {item.id === "pipeline" && activeJobId && (
-                        <span className="relative z-10 h-2 w-2 rounded-full bg-[var(--status-pass)]" />
-                      )}
                       {item.id === "compare" && compareCount > 0 && (
                         <span className="font-mono-num relative z-10 rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-semibold text-white">
                           {compareCount}
@@ -198,6 +204,76 @@ export function SidebarRail({ colab }: { colab?: ColabHealth }) {
                 btn
               );
             })}
+
+            {/* Dynamic Live Run Tab — appears under Conception as soon as a run is launched */}
+            {group.title === "Conception" && activeJobId && (() => {
+              const liveActive = activeView === "live-run";
+              const liveBtn = (
+                <motion.button
+                  key="live-run"
+                  type="button"
+                  initial={{ opacity: 0, y: -4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                  onClick={() => setActiveView("live-run")}
+                  aria-current={liveActive ? "page" : undefined}
+                  className={cn(
+                    "relative flex h-9 w-full cursor-pointer items-center gap-3 rounded-[10px] px-2.5 text-[13px] font-medium transition-colors",
+                    collapsed && "justify-center px-0",
+                    liveActive
+                      ? "text-[var(--accent)]"
+                      : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]",
+                  )}
+                >
+                  {liveActive && (
+                    <motion.span
+                      layoutId="sidebar-active-pill"
+                      transition={{ type: "spring", stiffness: 420, damping: 34, mass: 0.9 }}
+                      className="absolute inset-0 rounded-[10px] bg-[var(--accent-soft)]"
+                    />
+                  )}
+                  <span className="relative z-10 flex h-[17px] w-[17px] shrink-0 items-center justify-center">
+                    <Radio
+                      className={cn(
+                        "h-[17px] w-[17px]",
+                        isJobCompleted
+                          ? "text-[var(--status-pass)]"
+                          : isJobFailed
+                            ? "text-[var(--status-fail)]"
+                            : "text-[var(--accent)]",
+                      )}
+                    />
+                    {isJobRunning && (
+                      <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-[var(--accent)] animate-pulse" />
+                    )}
+                  </span>
+                  {!collapsed && (
+                    <>
+                      <span className="relative z-10 flex-1 truncate text-left">Run en direct</span>
+                      <span
+                        className={cn(
+                          "font-mono-num relative z-10 rounded-full px-1.5 py-0.5 text-[10px] font-semibold",
+                          isJobCompleted
+                            ? "bg-[var(--status-pass-soft)] text-[var(--status-pass)]"
+                            : isJobFailed
+                              ? "bg-[var(--status-fail-soft)] text-[var(--status-fail)]"
+                              : "bg-[var(--accent-soft)] text-[var(--accent)]",
+                        )}
+                      >
+                        {isJobCompleted ? "OK" : isJobFailed ? "ERR" : `${jobPct}%`}
+                      </span>
+                    </>
+                  )}
+                </motion.button>
+              );
+              return collapsed ? (
+                <InfoTooltip key="live-run-tip" content={`Run en direct : ${activeJobId} (${jobPct}%)`} side="right">
+                  {liveBtn}
+                </InfoTooltip>
+              ) : (
+                liveBtn
+              );
+            })()}
           </div>
         ))}
       </nav>

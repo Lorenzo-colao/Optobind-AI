@@ -448,9 +448,12 @@ export const mockAdapter = {
       stage: "boltzgen",
       progress_pct: 4,
       elapsed_sec: 0,
-      eta_sec: 22,
-      logs: [`[DEMO] Démarrage simulé du pipeline 11 étapes (${runId})...`],
-      next_offset: 1,
+      eta_sec: 30,
+      logs: [
+        `[INFO] ═══ MODULE 1 : Génération de squelettes BoltzGen (${runId}) ═══`,
+        `[INFO] [BoltzGen] Cible=${config.inputs.target} | Ligand=${config.inputs.ligand} | ${config.design.min_length}-${config.design.max_length} AA`,
+      ],
+      next_offset: 2,
       gpu_name: "NVIDIA A100-SXM4-40GB (Démo)",
       vram_used_mb: 16400,
       vram_total_mb: 40960,
@@ -460,6 +463,7 @@ export const mockAdapter = {
   pollJob(runId: string): JobStatus | null {
     const rec = MOCK_JOBS.get(runId);
     if (!rec) return null;
+    const totalSec = 30;
     const elapsed = (Date.now() - rec.startedAt) / 1000;
     if (rec.cancelled) {
       return {
@@ -467,34 +471,162 @@ export const mockAdapter = {
         mode: "mock",
         status: "cancelled",
         stage: "cancelled",
-        progress_pct: Math.min(99, Math.round((elapsed / 22) * 100)),
+        progress_pct: Math.min(99, Math.round((elapsed / totalSec) * 100)),
         elapsed_sec: Number(elapsed.toFixed(1)),
         eta_sec: 0,
         logs: ["[WARN] Simulation interrompue par l'utilisateur."],
         next_offset: 999,
       };
     }
-    const idx = Math.min(PIPELINE_STAGES.length - 1, Math.floor((elapsed / 22) * PIPELINE_STAGES.length));
-    const done = elapsed >= 22;
+
+    const scriptedSteps: Array<{ t: number; stage: JobStatus["stage"]; lines: string[] }> = [
+      {
+        t: 0,
+        stage: "boltzgen",
+        lines: [
+          `[INFO] ═══ MODULE 1 : Génération de squelettes BoltzGen (${runId}) ═══`,
+          `[INFO] [BoltzGen] 4 workers × batch=3 — diffusion en cours (48 designs cibles)…`,
+        ],
+      },
+      {
+        t: 2.5,
+        stage: "boltzgen",
+        lines: [
+          `[INFO] [BoltzGen] 48 squelettes générés en 118.4 s → 12 retenus après filtrage géométrique & diversité.`,
+        ],
+      },
+      {
+        t: 5.0,
+        stage: "ligandmpnn",
+        lines: [
+          `[INFO] ═══ MODULE 2 : Design de séquences LigandMPNN ═══`,
+          `[INFO] [LigandMPNN] 12 squelettes × 8 séquences = 96 séquences générées (T=0.15, biais poche π-stack Phe/Tyr/Arg).`,
+        ],
+      },
+      {
+        t: 7.5,
+        stage: "prefilter",
+        lines: [
+          `[INFO] ═══ MODULE 2bis : Smart Pre-Filter CPU (Protein-Sol & Liabilités) ═══`,
+          `[INFO] [Pre-Filter] 74 / 96 séquences retenues (14 solubilité, 6 liabilités, 2 Cys impaires) → Top 24 envoyées à Chai-1.`,
+        ],
+      },
+      {
+        t: 9.5,
+        stage: "chai_express",
+        lines: [
+          `[INFO] ═══ MODULE 3 : Chai-1 Express (criblage rapide 1 sample) ═══`,
+          `[INFO] [Express] 24 candidats criblés en 22 s → Top 12 promus en Chai-1 Haute Précision.`,
+        ],
+      },
+      {
+        t: 11.5,
+        stage: "chai_hq",
+        lines: [
+          `[INFO] ═══ MODULE 3 : Validation structurale 3D Chai-1 (3 workers GPU) ═══`,
+          `[INFO] [Chai-1] scaffold_001_seq_02 | pLDDT=91.4 | ipTM=0.584 | mRMSD=0.41 Å | Photo=62.5 | Met-Lig=7.8 Å → ✓ PASS`,
+          `[INFO] [Chai-1] scaffold_002_seq_05 | pLDDT=88.9 | ipTM=0.462 | mRMSD=0.68 Å | Photo=48.1 | Met-Lig=8.4 Å → ✗ FAIL [Burial=58%]`,
+        ],
+      },
+      {
+        t: 13.5,
+        stage: "chai_hq",
+        lines: [
+          `[INFO] [Chai-1] scaffold_004_seq_01 | pLDDT=94.6 | ipTM=0.668 | mRMSD=0.28 Å | Photo=74.2 | Met-Lig=7.3 Å → ✓ PASS`,
+          `[INFO] [Chai-1] scaffold_007_seq_03 | pLDDT=93.1 | ipTM=0.619 | mRMSD=0.35 Å | Photo=68.8 | Met-Lig=7.6 Å → ✓ PASS`,
+          `[INFO] [Chai-1] scaffold_009_seq_06 | pLDDT=83.2 | ipTM=0.391 | mRMSD=1.64 Å | Photo=31.0 | Met-Lig=9.8 Å → ✗ FAIL [pLDDT<85, mRMSD>1.5]`,
+        ],
+      },
+      {
+        t: 16.0,
+        stage: "auto_refine",
+        lines: [
+          `[INFO] ═══ MODULE 3bis : Auto-Refine & SolubleMPNN ═══`,
+          `[WARN] [Refine] 1 liability M(83) hors masque détectée sur scaffold_001_seq_02 — conservée.`,
+          `[INFO] [Chai-1] scaffold_004_seq_01_r1 | pLDDT=95.2 | ipTM=0.695 | mRMSD=0.24 Å | Photo=78.4 | Met-Lig=7.2 Å → ✓ PASS`,
+        ],
+      },
+      {
+        t: 18.5,
+        stage: "allostery",
+        lines: [
+          `[INFO] ═══ MODULE 3 : Allostérie différentielle Holo (ON) vs Apo (OFF) ═══`,
+          `[INFO]     ✓ scaffold_004_seq_01_r1 | Switch=44.6/100 | ΔBurial=+24.2% | ΔipTM(ON/OFF)=+0.21 | ΔPhoto=+28.4 | PocketΔRMSD=1.65 Å`,
+          `[INFO]     ✓ scaffold_007_seq_03 | Switch=33.5/100 | ΔBurial=+18.6% | ΔipTM(ON/OFF)=+0.16 | ΔPhoto=+19.2 | PocketΔRMSD=1.28 Å`,
+          `[INFO]     ✓ scaffold_001_seq_02 | Switch=24.1/100 | ΔBurial=+12.0% | ΔipTM(ON/OFF)=+0.11 | ΔPhoto=+10.5 | PocketΔRMSD=0.94 Å`,
+        ],
+      },
+      {
+        t: 20.5,
+        stage: "switch_design",
+        lines: [
+          `[INFO] ═══ MODULE 3bis-Switch : Switch multi-états (Holo − α·Apo) ═══`,
+          `[INFO]     ✓ scaffold_004_seq_01_r1 | Switch=46.2/100 | ΔPhoto=+31.1 → ✓ PASS`,
+        ],
+      },
+      {
+        t: 22.5,
+        stage: "boltz2",
+        lines: [
+          `[INFO] ═══ MODULE 3ter : Affinité & Consensus Boltz-2 ═══`,
+          `[INFO] [Boltz-2] scaffold_004_seq_01_r1 | P(bind)=0.64 | Kd=0.38 µM | ΔG=-8.74 kcal/mol | LigΔ=0.82 Å | Consensus=86.4 → ✓ PASS`,
+          `[INFO] [Boltz-2] scaffold_007_seq_03 | P(bind)=0.53 | Kd=0.91 µM | ΔG=-8.22 kcal/mol | LigΔ=1.14 Å | Consensus=78.2 → ✓ PASS`,
+        ],
+      },
+      {
+        t: 25.0,
+        stage: "maturation",
+        lines: [
+          `[INFO] ═══ MODULE 3quater : Maturation de poche guidée par Boltz-2 ═══`,
+          `[INFO] [Maturation] Cycle 1 : scaffold_004_seq_01_m2 | pLDDT=95.4 | mRMSD=0.22 Å | P(bind)=0.71 | Kd=0.22 µM | LigΔ=0.69 Å | Switch=43.9 | Photo=81.2 → ✓ PASS`,
+        ],
+      },
+      {
+        t: 27.5,
+        stage: "md_reporting",
+        lines: [
+          `[INFO] ═══ MODULE 4 : Dynamique Moléculaire OpenMM 310 K (Holo vs Apo) ═══`,
+          `[INFO] [OpenMM MD] scaffold_004_seq_01_m2 | MD Holo Lig=1.18 Å | MD Apo Lig=4.62 Å | MD Score=88.5 → ✓ PASS`,
+          `[INFO] [OpenMM MD] scaffold_007_seq_03 | MD Holo Lig=1.64 Å | MD Apo Lig=3.85 Å | MD Score=79.4 → ✓ PASS`,
+        ],
+      },
+      {
+        t: 30.0,
+        stage: "completed",
+        lines: [
+          `[INFO] ═══ MODULE 5 : Rapport final & export ═══`,
+          `[INFO] Pipeline terminé avec succès : ${runId} — 5 PASS élites sur 96 candidats (Meilleur pLDDT=95.4, Switch=46.2, P(bind)=0.71, MD=1.18 Å).`,
+        ],
+      },
+    ];
+
+    const done = elapsed >= totalSec;
     const logs: string[] = [];
-    for (let i = 0; i <= idx; i++) {
-      const st = PIPELINE_STAGES[i];
-      logs.push(`[INFO] [${st.shortLabel}] ${st.description} — ${i < idx || done ? "OK" : "en cours..."}`);
-      if (i === 5) logs.push(`[WARN] [Refine] 1 liability M(83) hors masque détectée — conservée.`);
+    let currentStage: JobStatus["stage"] = "boltzgen";
+    for (const step of scriptedSteps) {
+      if (elapsed >= step.t) {
+        logs.push(...step.lines);
+        currentStage = step.stage;
+      }
     }
-    if (done) logs.push(`[INFO] Pipeline simulé terminé avec succès : ${runId} (PASS=18 / 520).`);
+
+    const stageIdx = Math.max(
+      0,
+      PIPELINE_STAGES.findIndex((s) => s.id === currentStage),
+    );
+
     return {
       run_id: runId,
       mode: "mock",
       status: done ? "completed" : "running",
-      stage: done ? "completed" : PIPELINE_STAGES[idx].id,
-      progress_pct: done ? 100 : Math.min(98, Math.round((elapsed / 22) * 100)),
+      stage: done ? "completed" : currentStage,
+      progress_pct: done ? 100 : Math.min(98, Math.round((elapsed / totalSec) * 100)),
       elapsed_sec: Number(elapsed.toFixed(1)),
-      eta_sec: done ? 0 : Math.max(1, Math.round(22 - elapsed)),
+      eta_sec: done ? 0 : Math.max(1, Math.round(totalSec - elapsed)),
       logs,
       next_offset: logs.length,
       gpu_name: "NVIDIA A100-SXM4-40GB (Démo)",
-      vram_used_mb: done ? 1200 : 18500 + (idx % 3) * 4200,
+      vram_used_mb: done ? 1200 : 18500 + (stageIdx % 3) * 4200,
       vram_total_mb: 40960,
     };
   },

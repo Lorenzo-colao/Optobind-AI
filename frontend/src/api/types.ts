@@ -1,6 +1,6 @@
 import type { PipelineConfig, StageId } from "@/schemas/pipelineConfig";
 
-export type AppView = "overview" | "builder" | "pipeline" | "analytics" | "compare";
+export type AppView = "overview" | "builder" | "pipeline" | "live-run" | "analytics" | "compare";
 export type ThemeMode = "dark" | "light";
 export type DensityMode = "comfort" | "compact";
 export type ExecMode = "colab" | "local_wsl" | "dry_run";

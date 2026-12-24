@@ -100,13 +100,16 @@ export function LiveConsole({
 }: LiveConsoleProps) {
   const mockMode = useStudioStore((s) => s.mockMode);
   const activeJobId = useStudioStore((s) => s.activeJobId);
+  const jobStatus = useStudioStore((s) => s.liveJobStatus);
   const setActiveJobId = useStudioStore((s) => s.setActiveJobId);
+  const setActiveJobMeta = useStudioStore((s) => s.setActiveJobMeta);
+  const setLiveJobStatus = useStudioStore((s) => s.setLiveJobStatus);
+  const setLiveJobError = useStudioStore((s) => s.setLiveJobError);
   const setCurrentRunId = useStudioStore((s) => s.setCurrentRunId);
   const setActiveView = useStudioStore((s) => s.setActiveView);
 
   const [execMode, setExecMode] = useState<ExecMode>(mockMode ? "dry_run" : "colab");
   const [runIdInput, setRunIdInput] = useState("");
-  const [jobStatus, setJobStatus] = useState<JobStatus | null>(null);
   const [levelFilter, setLevelFilter] = useState<LogLevel | "ALL">("ALL");
   const [logSearch, setLogSearch] = useState("");
   const [autoScroll, setAutoScroll] = useState(true);
@@ -114,35 +117,10 @@ export function LiveConsole({
   const [copied, setCopied] = useState(false);
 
   const logScrollRef = useRef<HTMLDivElement | null>(null);
-  const unsubscribeRef = useRef<(() => void) | null>(null);
-
-  const subscribeToJob = (runId: string) => {
-    unsubscribeRef.current?.();
-    unsubscribeRef.current = api.subscribeJobStream(
-      runId,
-      (st) => {
-        setJobStatus(st);
-        onJobStatusChange?.(st);
-      },
-      (finalSt) => {
-        setJobStatus(finalSt);
-        onJobStatusChange?.(finalSt);
-      },
-      (err) => {
-        setLaunchError(err.message);
-      },
-    );
-  };
 
   useEffect(() => {
-    if (activeJobId && !jobStatus) {
-      subscribeToJob(activeJobId);
-    }
-    return () => {
-      unsubscribeRef.current?.();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    onJobStatusChange?.(jobStatus);
+  }, [jobStatus, onJobStatusChange]);
 
   useEffect(() => {
     if (autoScroll && !collapsed && logScrollRef.current) {
@@ -157,6 +135,7 @@ export function LiveConsole({
 
   const handleLaunch = async () => {
     setLaunchError(null);
+    setLiveJobError(null);
     const chosenId =
       runIdInput.trim() ||
       `camp_${new Date().toISOString().slice(11, 19).replace(/:/g, "")}`;
@@ -168,10 +147,29 @@ export function LiveConsole({
         target: draftConfig.inputs.target,
         ligand: draftConfig.inputs.ligand,
       });
+      setActiveJobMeta({
+        runId: res.run_id,
+        execMode,
+        target: draftConfig.inputs.target,
+        ligand: draftConfig.inputs.ligand,
+        config: structuredClone(draftConfig),
+        startedAt: Date.now(),
+      });
+      setLiveJobStatus({
+        run_id: res.run_id,
+        mode: mockMode ? "mock" : execMode,
+        status: "starting",
+        stage: "initializing",
+        progress_pct: 0,
+        elapsed_sec: 0,
+        eta_sec: null,
+        logs: [`[INFO] Lancement de la campagne ${res.run_id}…`],
+        next_offset: 0,
+      });
       setActiveJobId(res.run_id);
       setRunIdInput(res.run_id);
-      subscribeToJob(res.run_id);
-      if (collapsed) onToggleCollapse?.();
+      // Open the dedicated live-run monitor tab in the sidebar automatically
+      setActiveView("live-run");
     } catch (err) {
       setLaunchError(err instanceof Error ? err.message : String(err));
     }
@@ -192,12 +190,31 @@ export function LiveConsole({
       return;
     }
     setLaunchError(null);
+    setLiveJobError(null);
     try {
       const res = await api.rerunStage(activeJobId, draftConfig);
+      setActiveJobMeta({
+        runId: res.run_id,
+        execMode,
+        target: draftConfig.inputs.target,
+        ligand: draftConfig.inputs.ligand,
+        config: structuredClone(draftConfig),
+        startedAt: Date.now(),
+      });
+      setLiveJobStatus({
+        run_id: res.run_id,
+        mode: mockMode ? "mock" : execMode,
+        status: "starting",
+        stage: "initializing",
+        progress_pct: 0,
+        elapsed_sec: 0,
+        eta_sec: null,
+        logs: [`[INFO] Lancement de la campagne ${res.run_id}…`],
+        next_offset: 0,
+      });
       setActiveJobId(res.run_id);
       setRunIdInput(res.run_id);
-      subscribeToJob(res.run_id);
-      if (collapsed) onToggleCollapse?.();
+      setActiveView("live-run");
     } catch (err) {
       setLaunchError(err instanceof Error ? err.message : String(err));
     }
@@ -331,6 +348,12 @@ export function LiveConsole({
         </div>
 
         <div className="flex items-center gap-1.5">
+          {activeJobId && (
+            <Button variant="secondary" size="sm" onClick={() => setActiveView("live-run")}>
+              <span>Suivre en direct</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Button>
+          )}
           {jobStatus?.status === "completed" && activeJobId && (
             <Button variant="secondary" size="sm" onClick={handleOpenInExplorer}>
               <span>Ouvrir dans l’Explorateur</span>

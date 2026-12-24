@@ -2,6 +2,7 @@ import { AppShell } from "@/components/layout/AppShell";
 import { OverviewView } from "@/features/overview";
 import { TargetBuilderView } from "@/features/target-builder";
 import { PipelineBuilderView } from "@/features/pipeline-builder";
+import { LiveRunView } from "@/features/live-run";
 import { AnalyticsExplorerView } from "@/features/analytics";
 import { CompareView } from "@/features/compare";
 import { MolstarViewport, VariantInspector } from "@/features/viewer-3d";
@@ -30,6 +31,7 @@ export default function App() {
           />
         ),
         pipeline: <PipelineBuilderView />,
+        "live-run": <LiveRunView />,
         analytics: (
           <AnalyticsExplorerView
             inspectorSlot={({
