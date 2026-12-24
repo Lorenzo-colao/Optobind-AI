@@ -171,8 +171,8 @@ function detectStageFromLine(line: string): StageId | null {
   if (l.includes("3bis-switch") || l.includes("switch multi-états") || l.includes("multi-state switch")) return "switch_design";
   if (l.includes("allostérie") || l.includes("allostery") || l.includes("holo (on) vs apo")) return "allostery";
   if (l.includes("module 3bis") || l.includes("[refine") || l.includes("auto-refine") || l.includes("affinage") || l.includes("solublempnn")) return "auto_refine";
-  if (l.includes("chai-1 express") || l.includes("chai-1 funnel") || l.includes("express funnel") || l.includes("[express")) return "chai_express";
-  if (l.includes("module 3") || l.includes("[chai-1") || l.includes("[chai1")) return "chai_hq";
+  if (l.includes("chai-1 express") || l.includes("chai-1 funnel") || l.includes("express funnel") || l.includes("[express") || l.includes("passe 1 express")) return "chai_express";
+  if (l.includes("passe 2 haute précision") || l.includes("chai-1 hq") || l.includes("haute précision") || l.includes("module 3") || l.includes("[chai-1") || l.includes("[chai1")) return "chai_hq";
   if (l.includes("module 2bis") || l.includes("[pre-filter") || l.includes("smart pre-filter")) return "prefilter";
   if (l.includes("module 2") || l.includes("[ligandmpnn") || l.includes("[proteinmpnn") || l.includes("[mpnn")) return "ligandmpnn";
   if (l.includes("module 1") || l.includes("[boltzgen") || l.includes("[rfdiffusion")) return "boltzgen";
@@ -187,8 +187,11 @@ function extractFloat(line: string, pattern: RegExp): number | null {
 }
 
 function extractVariantName(line: string): string | null {
-  const m = /\b((?:scaffold|design|cand|var)_[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*)\b/i.exec(line);
-  return m ? m[1] : null;
+  // Prefer canonical suffix scaffold_XXX_seq_YY (even when prefixed by camp_174139_...)
+  const mScaf = /\b((?:scaffold|design|cand|var)_[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*)\b/i.exec(line);
+  if (mScaf) return mScaf[1];
+  const mPrefixed = /\b[A-Za-z0-9]+_((?:scaffold|design|cand|var)_[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*)\b/i.exec(line);
+  return mPrefixed ? mPrefixed[1] : null;
 }
 
 function normalizeBreakdown(
@@ -263,7 +266,10 @@ export function parseLiveRunTelemetry(
       const isInternalChaiReval =
         detected === "chai_hq" &&
         !line.toLowerCase().includes("module 3") &&
-        (currentParsedStage === "auto_refine" ||
+        !line.toLowerCase().includes("haute précision") &&
+        !line.toLowerCase().includes("chai-1 hq") &&
+        (currentParsedStage === "chai_express" ||
+          currentParsedStage === "auto_refine" ||
           currentParsedStage === "switch_design" ||
           currentParsedStage === "maturation");
       if (!isInternalChaiReval) {
@@ -285,20 +291,29 @@ export function parseLiveRunTelemetry(
     const cleanLine = line.replace(/^\[(INFO|WARN|WARNING|ERROR|DEBUG)\]\s*/i, "").trim();
 
     if (currentParsedStage === "boltzgen") {
-      const mGen = /(\d+)\s+(?:squelettes?|designs?|backbones?)\s+(?:générés?|produits?)/i.exec(line);
+      const mGen = /(\d+)\s+(?:squelettes?|designs?|backbones?)\s+(?:générés?|produits?|diffusés?)/i.exec(line);
       if (mGen) funnel.scaffoldsGenerated = Number(mGen[1]);
+      const mClass = /Classement 3D de\s+(\d+)\s+squelettes?.*?Top[- ]?(\d+)\s+cavités?\s+retenues?/i.exec(line);
+      if (mClass) {
+        funnel.scaffoldsGenerated = Number(mClass[1]);
+        funnel.scaffoldsKept = Number(mClass[2]);
+      }
       const mKept = /(\d+)\s+(?:retenus?|conservés?|sélectionnés?)/i.exec(line);
-      if (mKept) funnel.scaffoldsKept = Number(mKept[1]);
-      if (mGen || mKept) stageHighlights.boltzgen.push(cleanLine);
+      if (mKept && funnel.scaffoldsKept === null) funnel.scaffoldsKept = Number(mKept[1]);
+      const mEnd = /Scaffolding terminé.*?(\d+)\s+squelettes?\s+générés?/i.exec(line);
+      if (mEnd && funnel.scaffoldsKept === null) funnel.scaffoldsKept = Number(mEnd[1]);
+      if (mGen || mKept || mClass) stageHighlights.boltzgen.push(cleanLine);
 
       const mScafReady = /\[BOLTZGEN\]\s+([A-Za-z0-9_.-]+\.pdb)\s+prêt\s*\(([^)]+)\)/i.exec(line);
       if (mScafReady) {
         const inner = mScafReady[2];
         const lengthAa = extractFloat(inner, /(\d+)\s*AA/i);
         const hetatmCount = extractFloat(inner, /(\d+)\s*atomes?\s*HETATM/i);
-        const burialPct = extractFloat(inner, /burial\s*[=:]\s*(\d+(?:\.\d+)?)\s*%?/i);
+        const burialPct = extractFloat(inner, /burial\s*[=:]\s*(\d+(?:\.\d+)?)(?:\s*%|\s*\/\s*100)?/i);
+        const rawName = mScafReady[1].replace(/\.pdb$/i, "");
+        const cleanName = extractVariantName(rawName) ?? rawName;
         stageArtifacts.boltzgen.push({
-          name: mScafReady[1].replace(/\.pdb$/i, ""),
+          name: cleanName,
           lengthAa,
           hetatmCount,
           burialPct,
@@ -321,10 +336,12 @@ export function parseLiveRunTelemetry(
         }
       }
     } else if (currentParsedStage === "ligandmpnn") {
-      const mT = /\bT\s*[=:]\s*(\d+(?:\.\d+)?)/.exec(line);
+      const mT = /(?:\bT\s*[=:]|Température d'échantillonnage\s*:)\s*(\d+(?:\.\d+)?)/i.exec(line);
       if (mT) mpnnTemp = Number(mT[1]);
       const mBias = /biais\s+([^)]+)/i.exec(line);
       if (mBias) mpnnBias = mBias[1].trim();
+      const mOmit = /Acides aminés omis[^:]*:\s*(.+)$/i.exec(line);
+      if (mOmit && !mpnnBias) mpnnBias = `Omis: ${mOmit[1].trim()} (poche ligand + métal)`;
 
       const mMult = /(\d+)\s+squelettes?\s*[×x*]\s*(\d+)\s+séquences?\s*=\s*(\d+)/i.exec(line);
       if (mMult) {
@@ -333,7 +350,7 @@ export function parseLiveRunTelemetry(
         funnel.sequencesGenerated = Number(mMult[3]);
         stageHighlights.ligandmpnn.push(cleanLine);
       } else {
-        const mSeq = /(\d+)\s+séquences?\s+(?:générées?|conçues?)/i.exec(line);
+        const mSeq = /(\d+)\s+séquences?\s+(?:générées?|conçues?|optimisées?)/i.exec(line);
         if (mSeq) {
           funnel.sequencesGenerated = Number(mSeq[1]);
           stageHighlights.ligandmpnn.push(cleanLine);
@@ -348,17 +365,29 @@ export function parseLiveRunTelemetry(
         if (funnel.sequencesGenerated === null) funnel.sequencesGenerated = Number(mPf[2]);
         stageHighlights.prefilter.push(cleanLine);
       }
+      // Real production format: "Smart Pre-Filter Universel (CPU) : 108 séquences → 21 qualifiées pour Chai-1 (87 éliminées)"
+      const mPfReal = /Smart Pre-Filter[^:]*:\s*(\d+)\s+séquences?\s*→\s*(\d+)\s+qualifiées?/i.exec(line);
+      if (mPfReal) {
+        funnel.sequencesGenerated = Number(mPfReal[1]);
+        funnel.sequencesKept = Number(mPfReal[2]);
+        funnel.sentTo3D = Number(mPfReal[2]);
+        stageHighlights.prefilter.push(cleanLine);
+      }
       const mTop = /Top\s*(\d+)\s+(?:envoyées?|promues?|sélectionnées?)/i.exec(line);
       if (mTop) funnel.sentTo3D = Number(mTop[1]);
 
-      const mSol = /(\d+)\s+solubilit[ée]/i.exec(line);
-      if (mSol) prefilterRejects.push({ label: "Solubilité", count: Number(mSol[1]), tone: "warn" });
-      const mLiab = /(\d+)\s+liabilit[ée]s?/i.exec(line);
-      if (mLiab) prefilterRejects.push({ label: "Liabilités", count: Number(mLiab[1]), tone: "fail" });
-      const mCys = /(\d+)\s+Cys(?:\s+impaires?)?/i.exec(line);
-      if (mCys) prefilterRejects.push({ label: "Cys impaires", count: Number(mCys[1]), tone: "fail" });
+      const mSol = /(\d+)\s+(?:solubilit[ée]|précipitation)/i.exec(line);
+      if (mSol && Number(mSol[1]) > 0) prefilterRejects.push({ label: "Solubilité", count: Number(mSol[1]), tone: "warn" });
+      const mLiab = /(\d+)\s+liabilit(?:[ée]s?|ies)/i.exec(line);
+      if (mLiab && Number(mLiab[1]) > 0) prefilterRejects.push({ label: "Liabilités", count: Number(mLiab[1]), tone: "fail" });
+      const mCys = /(\d+)\s+Cys(?:\s+(?:impaires?|incompatibles?))?/i.exec(line);
+      if (mCys && Number(mCys[1]) > 0) prefilterRejects.push({ label: "Cys incompatibles", count: Number(mCys[1]), tone: "fail" });
+      const mNat = /(\d+)\s+Native/i.exec(line);
+      if (mNat && Number(mNat[1]) > 0) prefilterRejects.push({ label: "Séquences natives", count: Number(mNat[1]), tone: "muted" });
+      const mQuota = /(\d+)\s+Quota\s*Top[- ]?\d+/i.exec(line);
+      if (mQuota && Number(mQuota[1]) > 0) prefilterRejects.push({ label: "Quota Top-K / squelette", count: Number(mQuota[1]), tone: "accent" });
       const mCharge = /(\d+)\s+(?:pI|charge)/i.exec(line);
-      if (mCharge) prefilterRejects.push({ label: "Charge / pI", count: Number(mCharge[1]), tone: "warn" });
+      if (mCharge && Number(mCharge[1]) > 0) prefilterRejects.push({ label: "Charge / pI", count: Number(mCharge[1]), tone: "warn" });
     } else if (currentParsedStage === "chai_express") {
       const mExp = /(\d+)\s+(?:candidats?|séquences?|séq)\s+(?:criblés?|évalués?)/i.exec(line);
       if (mExp) funnel.expressScreened = Number(mExp[1]);
@@ -368,8 +397,20 @@ export function parseLiveRunTelemetry(
       if (mProm) funnel.expressPromoted = Number(mProm[1]);
       if (mExp || mFun || mProm) stageHighlights.chai_express.push(cleanLine);
 
-      const mExpItem = /\b((?:scaffold|design|cand|var)_[A-Za-z0-9_]+)\b.*?(?:pLDDT\s*[=:]\s*(\d+(?:\.\d+)?)).*?(promu|écarté|retenu|PASS|FAIL)/i.exec(line);
-      if (mExpItem) {
+      const mExpItem = /\b(?:[A-Za-z0-9]+_)?((?:scaffold|design|cand|var)_[A-Za-z0-9_]+)\b.*?(?:pLDDT\s*[=:]\s*(\d+(?:\.\d+)?)).*?(promu|écarté|retenu|PASS|FAIL)/i.exec(line);
+      const mExpFold = /\[Chai-1\s+\d+\/\d+[^\]]*\]\s+(\S+)\s+replié.*?pLDDT\s*=\s*(\d+(?:\.\d+)?)/i.exec(line);
+      if (mExpFold) {
+        const cleanName = extractVariantName(mExpFold[1]) ?? mExpFold[1];
+        const plddtVal = Number(mExpFold[2]);
+        const okExpress = plddtVal >= 75;
+        stageArtifacts.chai_express.push({
+          name: cleanName,
+          plddt: plddtVal,
+          detail: `pLDDT ${plddtVal.toFixed(1)}`,
+          badge: okExpress ? "Éligible → Chai-1 HQ" : "Sous seuil (<75)",
+          tone: okExpress ? "pass" : "muted",
+        });
+      } else if (mExpItem) {
         const promoted = /promu|retenu|PASS/i.test(mExpItem[3]);
         stageArtifacts.chai_express.push({
           name: mExpItem[1],
@@ -540,8 +581,13 @@ export function parseLiveRunTelemetry(
     }
   }
 
-  if (!activeStageId && !isCompleted && !isFailed && !isCancelled && stagesSeen.size > 0) {
-    activeStageId = currentParsedStage;
+  if (!isCompleted && !isFailed && !isCancelled && stagesSeen.size > 0) {
+    if (!activeStageId) {
+      activeStageId = currentParsedStage;
+    } else if (activeStageId === "chai_hq" && currentParsedStage === "chai_express") {
+      // Backend maps both Chai-1 Express and HQ to stage="validation"; trust parsed Express log phase
+      activeStageId = "chai_express";
+    }
   }
 
   const candidates = Array.from(candMap.values());

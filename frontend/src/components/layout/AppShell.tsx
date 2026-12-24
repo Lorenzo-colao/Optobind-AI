@@ -27,6 +27,8 @@ export function AppShell({ views }: AppShellProps) {
   const setActiveView = useStudioStore((s) => s.setActiveView);
   const mockMode = useStudioStore((s) => s.mockMode);
   const activeJobId = useStudioStore((s) => s.activeJobId);
+  const setActiveJobId = useStudioStore((s) => s.setActiveJobId);
+  const setActiveJobMeta = useStudioStore((s) => s.setActiveJobMeta);
   const setLiveJobStatus = useStudioStore((s) => s.setLiveJobStatus);
   const setLiveJobError = useStudioStore((s) => s.setLiveJobError);
   const colabModalOpen = useStudioStore((s) => s.colabModalOpen);
@@ -54,6 +56,37 @@ export function AppShell({ views }: AppShellProps) {
     queryKey: ["presets", mockMode],
     queryFn: () => api.listPresets(),
   });
+
+  // Auto-reattach to any active running job on the server after page reload (Ctrl+Shift+R / F5)
+  useEffect(() => {
+    if (mockMode || activeJobId) return;
+    let cancelled = false;
+    api
+      .listJobs()
+      .then((jobs) => {
+        if (cancelled || !jobs.length) return;
+        const running = jobs.find(
+          (j) => j.status === "running" || j.status === "starting" || j.status === "queued",
+        );
+        if (!running) return;
+        setActiveJobId(running.run_id);
+        setLiveJobStatus(running);
+        setActiveJobMeta({
+          runId: running.run_id,
+          execMode: running.mode === "local_wsl" ? "local_wsl" : running.mode === "dry_run" ? "dry_run" : "colab",
+          target: "",
+          ligand: "",
+          config: useStudioStore.getState().draftConfig,
+          startedAt: Date.now() - Math.round((running.elapsed_sec ?? 0) * 1000),
+        });
+      })
+      .catch(() => {
+        /* server offline or no jobs */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mockMode, activeJobId, setActiveJobId, setActiveJobMeta, setLiveJobStatus]);
 
   // Persistent app-level job stream so navigating between tabs never drops live telemetry
   useEffect(() => {

@@ -265,25 +265,81 @@ export const api = {
       return () => window.clearInterval(timer);
     }
 
-    const es = new EventSource(`/api/jobs/${encodeURIComponent(runId)}/stream`);
+    let closed = false;
+    let accumulatedLogs: string[] = [];
+    let lastOffset = 0;
+    let fallbackTimer: number | null = null;
+
+    const mergeAndEmit = (payload: JobStatus) => {
+      const incoming = Array.isArray(payload.logs) ? payload.logs : [];
+      if (incoming.length > 0) {
+        if (payload.next_offset >= accumulatedLogs.length + incoming.length || accumulatedLogs.length === 0) {
+          accumulatedLogs = [...accumulatedLogs, ...incoming];
+        } else if (payload.next_offset > accumulatedLogs.length) {
+          const sliceCount = payload.next_offset - accumulatedLogs.length;
+          accumulatedLogs = [...accumulatedLogs, ...incoming.slice(-sliceCount)];
+        }
+      }
+      if (typeof payload.next_offset === "number" && payload.next_offset > lastOffset) {
+        lastOffset = payload.next_offset;
+      }
+      const fullStatus: JobStatus = { ...payload, logs: accumulatedLogs };
+      onUpdate(fullStatus);
+      return fullStatus;
+    };
+
+    const startPollingFallback = () => {
+      if (closed || fallbackTimer !== null) return;
+      const pollOnce = () => {
+        if (closed) return;
+        api
+          .getJobStatus(runId, lastOffset)
+          .then((st) => {
+            if (closed) return;
+            const full = mergeAndEmit(st);
+            if (full.status === "completed" || full.status === "failed" || full.status === "cancelled") {
+              if (fallbackTimer !== null) {
+                window.clearInterval(fallbackTimer);
+                fallbackTimer = null;
+              }
+              onDone?.(full);
+            }
+          })
+          .catch((e) => onError?.(e instanceof Error ? e : new Error(String(e))));
+      };
+      pollOnce();
+      fallbackTimer = window.setInterval(pollOnce, 1200);
+    };
+
+    const es = new EventSource(`/api/jobs/${encodeURIComponent(runId)}/stream?offset=0`);
     es.onmessage = (ev) => {
+      if (closed) return;
       try {
         const payload = JSON.parse(ev.data) as JobStatus;
-        onUpdate(payload);
-        if (payload.status === "completed" || payload.status === "failed" || payload.status === "cancelled") {
+        const full = mergeAndEmit(payload);
+        if (full.status === "completed" || full.status === "failed" || full.status === "cancelled") {
+          closed = true;
           es.close();
-          onDone?.(payload);
+          onDone?.(full);
         }
       } catch (err) {
         onError?.(err instanceof Error ? err : new Error(String(err)));
       }
     };
     es.onerror = () => {
-      // Fallback gracefully if stream ends or server restarts
+      if (closed) return;
       es.close();
-      api.getJobStatus(runId, 0).then(onUpdate).catch((e) => onError?.(e instanceof Error ? e : new Error(String(e))));
+      startPollingFallback();
     };
-    return () => es.close();
+
+    return () => {
+      closed = true;
+      es.close();
+      if (fallbackTimer !== null) {
+        window.clearInterval(fallbackTimer);
+        fallbackTimer = null;
+      }
+    };
   },
 
   async optimizeDna(sequence: string, host: string, addHisTev: boolean, variantName: string): Promise<DnaOptimizeResult> {
