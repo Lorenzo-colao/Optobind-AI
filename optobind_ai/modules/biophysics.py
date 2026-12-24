@@ -1695,6 +1695,8 @@ def analyze_fluorophore_photophysics(
         "cage_density": 0.0,
         "two_sided_clamp": False,
         "clamp_face_counts": (0, 0),
+        "n_safe_pi_stack": 0,
+        "trp_pet_risk": False,
         "photophysics_score": None,
     }
 
@@ -1709,7 +1711,16 @@ def analyze_fluorophore_photophysics(
         model = st[0]
         prot_heavy_coords: list[np.ndarray] = []
         prot_donor_coords: list[np.ndarray] = []
+        pi_ring_groups: list[tuple[str, list[np.ndarray]]] = []
         organic_ligands: list[tuple[int, int, str, list[tuple[np.ndarray, str]]]] = []
+
+        _RING_ATOMS: dict[str, set[str]] = {
+            "PHE": {"CG", "CD1", "CD2", "CE1", "CE2", "CZ"},
+            "TYR": {"CG", "CD1", "CD2", "CE1", "CE2", "CZ"},
+            "HIS": {"CG", "ND1", "CD2", "CE1", "NE2"},
+            "ARG": {"NE", "CZ", "NH1", "NH2"},
+            "TRP": {"CG", "CD1", "CD2", "NE1", "CE2", "CE3", "CZ2", "CZ3", "CH2"},
+        }
 
         for chain in model:
             for res in chain:
@@ -1717,6 +1728,8 @@ def analyze_fluorophore_photophysics(
                 if resn in _WATER_RESNAMES:
                     continue
                 if resn in _STD_AA_3:
+                    ring_wanted = _RING_ATOMS.get(resn)
+                    ring_pts: list[np.ndarray] = []
                     for atom in res:
                         elem = _atom_element(atom)
                         if elem == "H":
@@ -1725,6 +1738,10 @@ def analyze_fluorophore_photophysics(
                         aname = atom.name.strip().upper()
                         if aname in _PROTEIN_HBOND_DONOR_ATOMS:
                             prot_donor_coords.append(atom.coord)
+                        if ring_wanted is not None and aname in ring_wanted:
+                            ring_pts.append(atom.coord)
+                    if ring_wanted is not None and len(ring_pts) >= 4:
+                        pi_ring_groups.append((resn, ring_pts))
                     continue
 
                 # Résidu HETATM non-eau : collecter atomes lourds organiques (hors ions métalliques purs)
@@ -1857,16 +1874,48 @@ def analyze_fluorophore_photophysics(
 
         cage_density = cage_contacts / max(1, n_heavy)
 
+        # 4b. Stacking π–π / cation-π sûr (Phe, Tyr, His, Arg) & garde-fou PET face-à-face (Trp)
+        n_safe_pi_stack = 0
+        trp_pet_risk = False
+        if pi_ring_groups and vt.shape[0] >= 3 and len(core_coords) >= 6:
+            core_plane_n = vt[2]
+            core_tree = cKDTree(core_coords)
+            for resn, ring_pts in pi_ring_groups:
+                r_arr = np.asarray(ring_pts, dtype=np.float64)
+                min_d = float(np.min(core_tree.query(r_arr)[0]))
+                if min_d > 4.2:
+                    continue
+                r_centered = r_arr - r_arr.mean(axis=0)
+                _, _, r_vt = np.linalg.svd(r_centered, full_matrices=False)
+                if r_vt.shape[0] < 3:
+                    continue
+                cos_planes = float(abs(np.dot(r_vt[2], core_plane_n)))
+                if resn == "TRP":
+                    # Trp empilé face-à-face serré (< 3,9 Å, angle < 37°) → risque d'extinction PET
+                    # (un Trp par le bord / liaison H comme W27 dans 6CZI a cos_planes < 0,80 → 0 pénalité !)
+                    if min_d <= 3.9 and cos_planes >= 0.80:
+                        trp_pet_risk = True
+                else:
+                    # Phe / Tyr / His / Arg cation-π en stacking parallèle décalé ou T-shaped
+                    if min_d <= 4.1 and (cos_planes >= 0.65 or resn in ("PHE", "ARG")):
+                        n_safe_pi_stack += 1
+
         # 5. Score composite photophysique [0 - 100]
+        # Cible H-bond calibrée sur 3 liaisons (6CZH/6CZI mFAP0/mFAP1 = 3–4 liaisons H)
         s_planar = max(0.0, min(1.0, 1.0 - (planarity_rmsd - 0.05) / 0.45))
         s_twist = max(0.0, min(1.0, 1.0 - (methine_twist_deg - 5.0) / 45.0))
         s_cage = max(0.0, min(1.0, (cage_density - 0.5) / 2.5)) * clamp_factor
 
         if polar_head_indices:
-            s_hbond = min(1.0, n_phenolate_hbonds / 2.0)
+            s_hbond = min(1.0, n_phenolate_hbonds / 3.0)
             score = 35.0 * s_planar + 30.0 * s_twist + 20.0 * s_cage + 15.0 * s_hbond
         else:
             score = (35.0 * s_planar + 30.0 * s_twist + 20.0 * s_cage) * (100.0 / 85.0)
+
+        if n_safe_pi_stack > 0:
+            score = min(100.0, score + min(6.0, 4.0 * n_safe_pi_stack))
+        if trp_pet_risk:
+            score = max(0.0, score - 15.0)
 
         return {
             "has_fluorophore": True,
@@ -1879,6 +1928,8 @@ def analyze_fluorophore_photophysics(
             "cage_density": round(cage_density, 2),
             "two_sided_clamp": two_sided_clamp,
             "clamp_face_counts": (pos_face_contacts, neg_face_contacts),
+            "n_safe_pi_stack": n_safe_pi_stack,
+            "trp_pet_risk": trp_pet_risk,
             "photophysics_score": round(score, 1),
         }
     except Exception as exc:

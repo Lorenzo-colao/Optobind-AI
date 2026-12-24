@@ -672,10 +672,25 @@ def _write_boltzgen_locked_cif(
                 else None
             )
 
-            # Vérifier si un fluorophore identique et déjà bien couplé (≤ 8,8 Å, 0 clash,
-            # paroi partagée et non expulsé à l'opposé du cœur) existe dans target_pdb
+            # Vérifier si le PDB verrouille explicitement la pose cristallographique du fluorophore
+            # (ex. poche pré-formée type 6CZI mFAP1–DFHBI où les liaisons H réelles sont à 2,6–3,0 Å)
+            lock_reporter_pose = False
+            try:
+                with Path(target_pdb).open("r", encoding="utf-8", errors="ignore") as _fh:
+                    for _ln in _fh:
+                        if "OPTOBIND LOCK_REPORTER_POSE:" in _ln:
+                            lock_reporter_pose = _ln.split("OPTOBIND LOCK_REPORTER_POSE:", 1)[1].strip().lower() in ("true", "1", "yes")
+                            break
+                        if _ln.startswith("ATOM  "):
+                            break
+            except Exception:
+                pass
+            is_preformed_pocket = lock_reporter_pose or (len(prot_res) >= 30)
+
+            # Vérifier si un fluorophore identique et déjà bien couplé existe dans target_pdb
             chosen_rep_atoms: list[dict[str, Any]] | None = None
-            max_keep_dist = max(8.8, float(allosteric_distance) + 1.8)
+            max_keep_dist = 10.8 if is_preformed_pocket else max(8.8, float(allosteric_distance) + 1.8)
+            min_keep_clear = 2.2 if is_preformed_pocket else 3.0
             for idx_g, grp in enumerate(org_groups):
                 if idx_g in used_org_indices:
                     continue
@@ -690,9 +705,9 @@ def _write_boltzgen_locked_cif(
                 else:
                     c_clear = 99.0
                 core_ok = True
-                if core_dir is not None and c_dist > 1e-6:
+                if not is_preformed_pocket and core_dir is not None and c_dist > 1e-6:
                     core_ok = (float(np.dot(c_vec / c_dist, core_dir)) >= 0.35) and (c_clear <= 5.5)
-                if c_clear >= 3.0 and c_dist <= max_keep_dist and core_ok:
+                if c_clear >= min_keep_clear and c_dist <= max_keep_dist and core_ok:
                     chosen_rep_atoms = cand
                     reporter_anchor_dist = round(c_dist, 2)
                     reporter_min_clearance = round(c_clear, 2)

@@ -1011,6 +1011,11 @@ def rescale_contigs_to_length(
     last_m = motif_indices[-1]
     core_tokens = tokens[first_m : last_m + 1]
 
+    # Cas 2b : Échafaudage complet greffé (ex. β-tonneau 6CZI où N-ter et C-ter sont verrouillés
+    # et seules des boucles internes sont conçues) → ne jamais rajouter de queues N/C-ter !
+    if first_m == 0 and last_m == len(tokens) - 1:
+        return ",".join(core_tokens)
+
     # Calculer le budget des linkers internes (qui restent strictement intacts)
     sum_internal_min = 0
     sum_internal_max = 0

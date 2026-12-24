@@ -615,9 +615,12 @@ def build_photophysics_pocket_bias(
     plane_normal = plane_normal / norm_len
 
     s_mult = max(0.2, min(1.8, float(strength)))
-    pi_template = {"W": 0.90, "Y": 0.80, "F": 0.80, "H": 0.50, "G": -0.60, "A": -0.30}
-    hb_template = {"R": 0.80, "H": 0.70, "Q": 0.60, "N": 0.60, "T": 0.50, "K": 0.50, "Y": 0.50, "S": 0.40}
-    cage_template = {"F": 0.65, "W": 0.60, "Y": 0.55, "L": 0.55, "I": 0.55, "V": 0.45, "M": 0.40, "G": -0.45, "D": -0.35, "E": -0.35}
+    # Face-à-face π-stacking : privilégier Phe / Tyr décalé / Arg cation-π / His (zéro quenching PET)
+    # et dissuader Trp face-à-face (fort donneur d'électron PET sur DFHBI/DFHO fluorés).
+    # Trp reste autorisé en orientation liaison H / bord-à-face dans hb_template (comme W27 dans 6CZI).
+    pi_template = {"F": 0.95, "Y": 0.75, "R": 0.65, "H": 0.55, "W": -0.35, "G": -0.60, "A": -0.30}
+    hb_template = {"R": 0.80, "H": 0.70, "Q": 0.65, "N": 0.65, "T": 0.55, "Y": 0.55, "S": 0.50, "W": 0.45, "K": 0.40}
+    cage_template = {"F": 0.70, "L": 0.60, "I": 0.60, "Y": 0.55, "V": 0.50, "M": 0.45, "W": 0.35, "G": -0.45, "D": -0.35, "E": -0.35}
 
     bias_out: dict[str, dict[str, float]] = {}
     hbond_candidates: list[tuple[float, int]] = []
