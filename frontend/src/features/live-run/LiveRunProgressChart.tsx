@@ -137,6 +137,7 @@ function buildPlddtMrmsdScatter(
         data: failPts,
         itemStyle: { color: c.fail, opacity: 0.8 },
         markLine: {
+          animation: false,
           symbol: ["none", "none"],
           silent: true,
           lineStyle: { color: c.warn, type: "dashed", width: 1.2, opacity: 0.7 },
@@ -228,6 +229,7 @@ function buildStageChartSpec(
               })),
               label: { show: true, position: "right", formatter: "{c}%", color: c.textPrimary, fontSize: 11, fontFamily: CHART_FONT },
               markLine: {
+                animation: false,
                 symbol: ["none", "none"],
                 silent: true,
                 lineStyle: { color: c.warn, type: "dashed", width: 1.2 },
@@ -428,6 +430,7 @@ function buildStageChartSpec(
               })),
               label: { show: true, position: "right", color: c.textPrimary, fontSize: 11, fontFamily: CHART_FONT },
               markLine: {
+                animation: false,
                 symbol: ["none", "none"],
                 silent: true,
                 lineStyle: { color: c.warn, type: "dashed", width: 1.2 },
@@ -519,6 +522,7 @@ function buildStageChartSpec(
               })),
               label: { show: true, position: "top", formatter: "{b}", color: c.textSecondary, fontSize: 10.5, fontFamily: CHART_FONT },
               markLine: {
+                animation: false,
                 symbol: ["none", "none"],
                 silent: true,
                 lineStyle: { color: c.warn, type: "dashed", width: 1.2 },
@@ -608,6 +612,7 @@ function buildStageChartSpec(
               })),
               label: { show: true, position: "top", formatter: "{b}", color: c.textSecondary, fontSize: 10.5, fontFamily: CHART_FONT },
               markLine: {
+                animation: false,
                 symbol: ["none", "none"],
                 silent: true,
                 lineStyle: { color: c.warn, type: "dashed", width: 1.2 },
@@ -674,6 +679,7 @@ function buildStageChartSpec(
             itemStyle: { color: c.pass, borderRadius: [6, 6, 0, 0] },
             label: { show: true, position: "top", formatter: "{c} Å", color: c.textPrimary, fontSize: 11, fontFamily: CHART_FONT },
             markLine: {
+              animation: false,
               symbol: ["none", "none"],
               silent: true,
               lineStyle: { color: c.warn, type: "dashed", width: 1.2 },
@@ -712,7 +718,24 @@ export function LiveRunProgressChart({ stage, telemetry }: LiveRunProgressChartP
     return buildStageChartSpec(stage, telemetry, showGlobal, c);
   }, [stage, telemetry, showGlobal, theme]);
 
+  // Only re-apply ECharts option when the actual plotted data, stage, mode, or theme changes
+  // (prevents 1s polling ticks on elapsed_sec from resetting/re-animating the chart!)
+  const dataKey = useMemo(() => {
+    const scopeKey = showGlobal
+      ? telemetry.candidates.map((p) => `${p.variantName}:${p.plddt}:${p.mrmsd}:${p.status}`).join("|")
+      : [
+          stage.artifacts.map((a) => `${a.name}:${a.burialPct}:${a.plddt}:${a.seqCount}:${a.tone}`).join("|"),
+          stage.breakdown.map((b) => `${b.label}:${b.count}:${b.tone}`).join("|"),
+          stage.stageCandidates
+            .map((p) => `${p.variantName}:${p.plddt}:${p.mrmsd}:${p.switchScore}:${p.deltaPhoto}:${p.bindProb}:${p.ligShift}:${p.mdHoloLig}:${p.mdApoLig}:${p.status}`)
+            .join("|"),
+        ].join("#");
+    return `${theme}::${showGlobal ? "global" : stage.id}::${scopeKey}`;
+  }, [theme, showGlobal, stage.id, stage.artifacts, stage.breakdown, stage.stageCandidates, telemetry.candidates]);
+
   const hasChart = spec.option !== null;
+  const specRef = useRef(spec);
+  specRef.current = spec;
 
   useEffect(() => {
     const el = elRef.current;
@@ -720,6 +743,9 @@ export function LiveRunProgressChart({ stage, telemetry }: LiveRunProgressChartP
 
     const chart = echarts.init(el, undefined, { renderer: "canvas" });
     chartRef.current = chart;
+    if (specRef.current.option) {
+      chart.setOption(specRef.current.option, { notMerge: true });
+    }
 
     let rafId = 0;
     const ro = new ResizeObserver(() => {
@@ -738,9 +764,9 @@ export function LiveRunProgressChart({ stage, telemetry }: LiveRunProgressChartP
 
   useEffect(() => {
     const chart = chartRef.current;
-    if (!chart || !spec.option) return;
-    chart.setOption(spec.option, { notMerge: true });
-  }, [spec.option]);
+    if (!chart || !specRef.current.option) return;
+    chart.setOption(specRef.current.option, { notMerge: true });
+  }, [dataKey]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
