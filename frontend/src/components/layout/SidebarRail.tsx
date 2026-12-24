@@ -17,6 +17,7 @@ import {
   Sun,
 } from "lucide-react";
 import type { AppView, ColabHealth } from "@/api/types";
+import { parseLiveRunTelemetry } from "@/features/live-run/parseLiveRunTelemetry";
 import { useStudioStore } from "@/store/useStudioStore";
 import { cn, InfoTooltip } from "@/ui/design-system";
 
@@ -79,7 +80,7 @@ export function SidebarRail({ colab }: { colab?: ColabHealth }) {
     liveJobStatus?.status === "queued";
   const isJobCompleted = liveJobStatus?.status === "completed";
   const isJobFailed = liveJobStatus?.status === "failed";
-  const jobPct = Math.round(liveJobStatus?.progress_pct ?? 0);
+  const jobPct = liveJobStatus ? parseLiveRunTelemetry(liveJobStatus).computedProgressPct : 0;
   const vramTotal = colab?.vram_total_mb ?? 0;
   const vramFree = colab?.vram_free_mb ?? 0;
   const vramUsedPct =

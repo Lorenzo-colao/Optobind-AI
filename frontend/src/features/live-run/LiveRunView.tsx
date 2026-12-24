@@ -360,7 +360,8 @@ export function LiveRunView() {
       : 0);
   const vramPct = vramTotalMb > 0 ? Math.min(100, Math.max(0, (vramUsedMb / vramTotalMb) * 100)) : 0;
 
-  const progressPct = Math.min(100, Math.max(0, Math.round(liveJobStatus?.progress_pct ?? 0)));
+  const progressPct = telemetry.computedProgressPct;
+  const etaSec = telemetry.estimatedEtaSec;
   const targetName =
     telemetry.parsedTargetName ||
     (activeJobMeta?.target || draftConfig.inputs.target).split(/[\\/]/).pop() ||
@@ -438,9 +439,9 @@ export function LiveRunView() {
             <span className="font-semibold text-[var(--text-primary)]">
               {formatDuration(liveJobStatus?.elapsed_sec)}
             </span>
-            {isRunning && liveJobStatus?.eta_sec ? (
+            {isRunning && etaSec ? (
               <span className="text-[11px] text-[var(--text-muted)]">
-                · ETA ~{formatDuration(liveJobStatus.eta_sec)}
+                · ETA ~{formatDuration(etaSec)}
               </span>
             ) : null}
           </div>

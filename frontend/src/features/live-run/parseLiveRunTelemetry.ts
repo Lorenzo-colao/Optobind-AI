@@ -94,6 +94,8 @@ export interface LiveRunFunnel {
 
 export interface LiveRunTelemetry {
   activeStageId: StageId | null;
+  computedProgressPct: number;
+  estimatedEtaSec: number | null;
   parsedTargetName: string | null;
   parsedLigandName: string | null;
   stages: LiveStageSummary[];
@@ -113,6 +115,22 @@ export interface LiveRunTelemetry {
 }
 
 const STAGE_ORDER: StageId[] = PIPELINE_STAGES.map((s) => s.id);
+
+// Realistic GPU wall-clock time weights (sums to 100 when all 11 stages are enabled;
+// dynamically re-normalized when optional stages are disabled).
+const STAGE_TIME_WEIGHT: Record<StageId, number> = {
+  boltzgen: 16,
+  ligandmpnn: 3,
+  prefilter: 1,
+  chai_express: 14,
+  chai_hq: 14,
+  auto_refine: 10,
+  allostery: 12,
+  switch_design: 6,
+  boltz2: 7,
+  maturation: 9,
+  md_reporting: 8,
+};
 
 const STAGE_MODULE_TAG: Record<StageId, string> = {
   boltzgen: "Module 1 · Squelettes 3D",
@@ -233,6 +251,7 @@ export function parseLiveRunTelemetry(
   const stageArtifacts: Record<StageId, StageArtifactItem[]> = {} as Record<StageId, StageArtifactItem[]>;
   const stageWarns: Record<StageId, number> = {} as Record<StageId, number>;
   const stageErrors: Record<StageId, number> = {} as Record<StageId, number>;
+  const stageSubProgress: Record<StageId, number> = {} as Record<StageId, number>;
   const stagesSeen = new Set<StageId>();
 
   for (const id of STAGE_ORDER) {
@@ -241,6 +260,7 @@ export function parseLiveRunTelemetry(
     stageArtifacts[id] = [];
     stageWarns[id] = 0;
     stageErrors[id] = 0;
+    stageSubProgress[id] = 0;
   }
 
   const funnel: LiveRunFunnel = {
@@ -306,6 +326,32 @@ export function parseLiveRunTelemetry(
       }
     }
     stageLogIndices[currentParsedStage].push(i);
+
+    // Track fine-grained intra-stage completion fraction (0..1) from real worker counters
+    // e.g. "[Chai-1 8/21 | ...]", "[Allostery 5/12 | ...]", "[BoltzGen W2/4] ✓", "[Boltz-2 2/6]", etc.
+    const mFrac = /✓\s*\[(?:Chai-1|Allostery|Boltz-?2|Maturation|OpenMM|MD)[^\]\d]*(\d+)\s*\/\s*(\d+)/i.exec(line);
+    if (mFrac) {
+      const doneN = Number(mFrac[1]);
+      const totN = Number(mFrac[2]);
+      if (totN > 0 && doneN >= 0) {
+        stageSubProgress[currentParsedStage] = Math.max(
+          stageSubProgress[currentParsedStage],
+          Math.min(0.98, doneN / totN),
+        );
+      }
+    } else if (currentParsedStage === "boltzgen") {
+      const mBgW = /\[BoltzGen\s+W(\d+)\/(\d+)\]\s*✓/i.exec(line);
+      if (mBgW) {
+        const totW = Math.max(1, Number(mBgW[2]));
+        stageSubProgress.boltzgen = Math.min(0.9, stageSubProgress.boltzgen + 0.85 / totW);
+      } else if (line.includes("Classement 3D")) {
+        stageSubProgress.boltzgen = Math.max(stageSubProgress.boltzgen, 0.95);
+      }
+    } else if (currentParsedStage === "allostery") {
+      // Fallback: count completed "✓" lines if total candidates was announced
+      const mAlloTot = /Validation Allostérique ON\/OFF\s*\((\d+)\s*candidat/i.exec(line);
+      if (mAlloTot) stageSubProgress.allostery = Math.max(stageSubProgress.allostery, 0.05);
+    }
 
     const upper = line.toUpperCase();
     if (upper.includes("ERROR") || upper.includes("EXCEPTION") || upper.includes("TRACEBACK")) {
@@ -953,8 +999,47 @@ export function parseLiveRunTelemetry(
     };
   });
 
+  // Compute realistic time-weighted progress % (0..100) from completed + active stage sub-progress
+  let computedProgressPct = Math.min(100, Math.max(0, Math.round(jobStatus?.progress_pct ?? 0)));
+  if (isCompleted) {
+    computedProgressPct = 100;
+  } else if (logs.length > 0 && jobStatus?.mode !== "mock") {
+    const enabledList = stages.filter((s) => s.state !== "skipped");
+    const totalWeight = enabledList.reduce((acc, s) => acc + STAGE_TIME_WEIGHT[s.id], 0) || 100;
+    let earned = 0;
+    for (const s of enabledList) {
+      const w = STAGE_TIME_WEIGHT[s.id];
+      if (s.state === "done") {
+        earned += w;
+      } else if (s.state === "running") {
+        // Use real intra-stage worker fraction (or gentle log-based floor of 10% once active)
+        const frac = Math.max(
+          stageSubProgress[s.id],
+          s.logIndices.length > 0 ? Math.min(0.15, s.logIndices.length * 0.02) : 0.04,
+        );
+        earned += w * frac;
+      }
+    }
+    computedProgressPct = Math.max(1, Math.min(99, Math.round((earned / totalWeight) * 100)));
+  }
+
+  let estimatedEtaSec: number | null = jobStatus?.eta_sec ?? null;
+  if (
+    estimatedEtaSec === null &&
+    !isCompleted &&
+    !isFailed &&
+    !isCancelled &&
+    jobStatus?.elapsed_sec &&
+    computedProgressPct >= 8 &&
+    computedProgressPct < 99
+  ) {
+    estimatedEtaSec = Math.round((jobStatus.elapsed_sec * (100 - computedProgressPct)) / computedProgressPct);
+  }
+
   return {
     activeStageId,
+    computedProgressPct,
+    estimatedEtaSec,
     parsedTargetName,
     parsedLigandName,
     stages,
