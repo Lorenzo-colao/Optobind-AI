@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
+  AlertCircle,
   ArrowDownToLine,
   ArrowRight,
   ChevronDown,
   ChevronUp,
   Copy,
   Download,
+  Loader2,
   Maximize2,
   Minimize2,
   Play,
@@ -14,6 +16,7 @@ import {
   Search,
   Square,
   Terminal,
+  X,
 } from "lucide-react";
 import { api } from "@/api/client";
 import type { ExecMode, JobStatus, LogLevel } from "@/api/types";
@@ -107,6 +110,7 @@ export function LiveConsole({
   const setLiveJobError = useStudioStore((s) => s.setLiveJobError);
   const setCurrentRunId = useStudioStore((s) => s.setCurrentRunId);
   const setActiveView = useStudioStore((s) => s.setActiveView);
+  const setColabModalOpen = useStudioStore((s) => s.setColabModalOpen);
 
   const [execMode, setExecMode] = useState<ExecMode>(mockMode ? "dry_run" : "colab");
   const [runIdInput, setRunIdInput] = useState("");
@@ -114,6 +118,7 @@ export function LiveConsole({
   const [logSearch, setLogSearch] = useState("");
   const [autoScroll, setAutoScroll] = useState(true);
   const [launchError, setLaunchError] = useState<string | null>(null);
+  const [launching, setLaunching] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const logScrollRef = useRef<HTMLDivElement | null>(null);
@@ -136,6 +141,7 @@ export function LiveConsole({
   const handleLaunch = async () => {
     setLaunchError(null);
     setLiveJobError(null);
+    setLaunching(true);
     const chosenId =
       runIdInput.trim() ||
       `camp_${new Date().toISOString().slice(11, 19).replace(/:/g, "")}`;
@@ -172,6 +178,8 @@ export function LiveConsole({
       setActiveView("live-run");
     } catch (err) {
       setLaunchError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLaunching(false);
     }
   };
 
@@ -365,12 +373,16 @@ export function LiveConsole({
             <Button
               variant="primary"
               size="sm"
-              disabled={!isValid}
+              disabled={!isValid || launching}
               onClick={handleLaunch}
-              title={!isValid ? "Corrigez les erreurs Zod avant de lancer" : undefined}
+              title={!isValid ? "Corrigez les erreurs de configuration avant de lancer" : undefined}
             >
-              <Play className="h-3.5 w-3.5" />
-              Lancer
+              {launching ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Play className="h-3.5 w-3.5" />
+              )}
+              {launching ? "Lancement…" : "Lancer"}
             </Button>
           ) : (
             <Button variant="danger" size="sm" onClick={handleCancel}>
@@ -402,6 +414,38 @@ export function LiveConsole({
           )}
         </div>
       </div>
+
+      {/* Always-visible launch error banner (even when console dock is collapsed!) */}
+      {launchError && (
+        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-[var(--status-fail)]/30 bg-[var(--status-fail-soft)] px-4 py-2 text-[12px] text-[var(--status-fail)]">
+          <div className="flex min-w-0 items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span className="truncate font-medium" title={launchError}>
+              {launchError}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {/colab/i.test(launchError) && (
+              <Button
+                variant="secondary"
+                size="sm"
+                className="h-6 px-2.5 text-[11px]"
+                onClick={() => setColabModalOpen(true)}
+              >
+                Configurer Colab
+              </Button>
+            )}
+            <button
+              type="button"
+              onClick={() => setLaunchError(null)}
+              aria-label="Fermer l’erreur"
+              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-[6px] text-[var(--status-fail)] hover:bg-[var(--status-fail)]/15"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {!collapsed && (
         <>
