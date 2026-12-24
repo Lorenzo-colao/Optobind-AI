@@ -22,6 +22,8 @@ describe("parseLiveRunTelemetry", () => {
         "[INFO] ═══ MODULE 3 : Chai-1 ═══",
         "[INFO] [Chai-1] scaffold_004_seq_01 | pLDDT=94.6 | ipTM=0.668 | mRMSD=0.28 Å | Photo=74.2 | Met-Lig=7.3 Å → ✓ PASS",
         "[INFO] [Chai-1] scaffold_009_seq_06 | pLDDT=83.2 | ipTM=0.391 | mRMSD=1.64 Å | Photo=31.0 | Met-Lig=9.8 Å → ✗ FAIL [pLDDT<85]",
+        "[INFO] ═══ MODULE 3bis : Auto-Refine ═══",
+        "[INFO] 🎯 Smart Pre-Filter Universel (CPU) : 27 séquences → 6 qualifiées pour Chai-1 (21 éliminées)",
         "[INFO] ═══ MODULE 3 : Allostérie différentielle ═══",
         "[INFO] ✓ scaffold_004_seq_01 | Switch=41.8/100 | ΔBurial=+24.2% | ΔipTM(ON/OFF)=+0.21 | ΔPhoto=+28.4 | PocketΔRMSD=1.65 Å",
         "[INFO] ═══ MODULE 3ter : Boltz-2 ═══",

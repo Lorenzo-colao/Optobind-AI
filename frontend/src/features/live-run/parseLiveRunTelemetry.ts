@@ -275,16 +275,24 @@ export function parseLiveRunTelemetry(
     }
     const detected = detectStageFromLine(line);
     if (detected) {
-      const isInternalChaiReval =
-        detected === "chai_hq" &&
-        !line.toLowerCase().includes("module 3") &&
-        !line.toLowerCase().includes("haute précision") &&
-        !line.toLowerCase().includes("chai-1 hq") &&
-        (currentParsedStage === "chai_express" ||
-          currentParsedStage === "auto_refine" ||
+      // Never regress backwards to an earlier module when Auto-Refine, Switch, or Maturation
+      // invokes LigandMPNN, Smart Pre-Filter, or Chai-1 internally!
+      const isInternalSubCall =
+        (currentParsedStage === "chai_express" &&
+          detected === "chai_hq" &&
+          !line.toLowerCase().includes("module 3") &&
+          !line.toLowerCase().includes("haute précision") &&
+          !line.toLowerCase().includes("chai-1 hq")) ||
+        ((currentParsedStage === "auto_refine" ||
           currentParsedStage === "switch_design" ||
-          currentParsedStage === "maturation");
-      if (!isInternalChaiReval) {
+          currentParsedStage === "maturation") &&
+          (detected === "ligandmpnn" ||
+            detected === "prefilter" ||
+            detected === "chai_express" ||
+            detected === "chai_hq") &&
+          !line.toLowerCase().includes("module 2") &&
+          !line.toLowerCase().includes("module 3 :"));
+      if (!isInternalSubCall) {
         currentParsedStage = detected;
         stagesSeen.add(detected);
       }
