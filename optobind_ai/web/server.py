@@ -813,11 +813,17 @@ async def api_workspace(request: Request) -> JSONResponse:
         })
 
     ligands = []
-    for p in sorted(list(ligands_dir.glob("*.sdf")) + list(ligands_dir.glob("*.mol"))):
+    for p in sorted(
+        list(ligands_dir.glob("*.sdf"))
+        + list(ligands_dir.glob("*.mol"))
+        + list(ligands_dir.glob("*.pdb")),
+        key=lambda x: (0 if x.suffix.lower() == ".pdb" else 1, x.name.lower()),
+    ):
         ligands.append({
             "name": p.name,
             "path": f"inputs/ligands/{p.name}",
             "size_kb": round(p.stat().st_size / 1024, 1),
+            "kind": "motif_pdb" if p.suffix.lower() == ".pdb" else "sdf",
         })
 
     cfg_path = PROJECT_ROOT / "inputs" / "configs" / "default.yaml"

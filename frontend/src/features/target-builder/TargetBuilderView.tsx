@@ -1149,10 +1149,10 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                       <div className="flex items-start justify-between gap-3">
                         <div>
                           <div className="text-[13px] font-semibold text-[var(--text-primary)]">
-                            Ajouter un fluorophore (.sdf)
+                            Ajouter un fluorophore (.sdf ou motif .pdb)
                           </div>
                           <p className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
-                            Mode biosenseur : place une molécule <code className="font-code">.sdf</code> à côté du site (pas besoin d&apos;un 2e PDB).
+                            Mode biosenseur : place un fluorophore seul (<code className="font-code">.sdf</code>) ou un motif 3D complet (<code className="font-code">.pdb</code> fluo + résidus d&apos;accroche) à côté du site.
                           </p>
                         </div>
                         <Switch
@@ -1166,7 +1166,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                         <div className="space-y-3 border-t border-[var(--border)] pt-3">
                           <div className="space-y-1.5">
                             <label className="block text-[12px] font-medium text-[var(--text-secondary)]">
-                              Fluorophore local
+                              Fluorophore local (.sdf ou motif .pdb)
                             </label>
                             <select
                               value={ligands.some((l) => l.path === ligandPath) ? ligandPath : ""}
@@ -1176,14 +1176,22 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                               className="h-9 w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-[12.5px] text-[var(--text-primary)]"
                             >
                               {!ligands.some((l) => l.path === ligandPath) && (
-                                <option value="">{ligandPath || "— Choisir un .sdf —"}</option>
+                                <option value="">{ligandPath || "— Choisir un .sdf ou motif .pdb —"}</option>
                               )}
-                              {ligands.map((l) => (
-                                <option key={l.path} value={l.path}>
-                                  {l.name} ({l.size_kb.toFixed(1)} Ko)
-                                </option>
-                              ))}
+                              {ligands.map((l) => {
+                                const isMotifPdb = l.name.toLowerCase().endsWith(".pdb");
+                                return (
+                                  <option key={l.path} value={l.path}>
+                                    {isMotifPdb ? `[Motif 3D] ${l.name}` : l.name} ({l.size_kb.toFixed(1)} Ko)
+                                  </option>
+                                );
+                              })}
                             </select>
+                            {ligandPath.toLowerCase().endsWith(".pdb") && (
+                              <p className="rounded-[7px] bg-[var(--accent-soft)]/70 px-2.5 py-1.5 text-[11px] leading-snug text-[var(--accent)]">
+                                Motif 3D complet : place le fluorophore et ses 4 résidus d&apos;accroche en bloc rigide à côté de la cible (0 clash) et génère les contigs multi-motifs automatiquement.
+                              </p>
+                            )}
                           </div>
 
                           <div className="space-y-1.5">

@@ -176,7 +176,10 @@ export function PipelineBuilderView() {
 
   const presets = presetsQuery.data ?? [];
   const targets = workspaceQuery.data?.targets ?? [];
-  const ligands = workspaceQuery.data?.ligands ?? [];
+  const ligands = useMemo(
+    () => (workspaceQuery.data?.ligands ?? []).filter((l) => !l.name.toLowerCase().endsWith(".pdb")),
+    [workspaceQuery.data?.ligands],
+  );
 
   const activePreset = useMemo(
     () => presets.find((p) => p.id === activePresetId) ?? null,

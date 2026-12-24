@@ -1237,6 +1237,210 @@ def _place_allosteric_reporter(
     return placed
 
 
+def _load_fluorophore_motif_pdb(
+    motif_pdb_path: Path,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], Path | None]:
+    """
+    Charge un motif fluorophore autonome `.pdb` (ex. `DFHBI_6CZI_motif.pdb`) contenant :
+      - les résidus protéiques d'ancrage autour du fluorophore (ATOM),
+      - le fluorophore en conformation fluorescente plane (HETATM organique),
+      - le chemin `.sdf` compagnon via `REMARK OPTOBIND REPORTER_SDF:` (ou généré si absent).
+    """
+    raw_atoms = _parse_clean_pdb_atoms(motif_pdb_path)
+    all_res = _group_residues(raw_atoms)
+    prot_residues = [r for r in all_res if r["res_name"] in STANDARD_AA]
+    org_ligands = [
+        r
+        for r in all_res
+        if r["res_name"] not in STANDARD_AA
+        and r["res_name"] not in CRYSTAL_ARTIFACTS
+        and r["res_name"] not in METAL_ELEMENTS
+        and len(r.get("atoms", [])) >= 6
+    ]
+    if not org_ligands:
+        raise ValueError(f"Aucun fluorophore HETATM détecté dans le motif PDB : {motif_pdb_path.name}")
+
+    # Sélectionner le plus grand ligand organique (le fluorophore)
+    lig_entry = max(org_ligands, key=lambda r: len(r.get("atoms", [])))
+    lig_atoms = [
+        {
+            "atom_name": a["atom_name"],
+            "element": a["element"],
+            "coord": np.asarray(a["coord"], dtype=np.float64),
+        }
+        for a in lig_entry["atoms"]
+    ]
+
+    meta = extract_biosensor_metadata(motif_pdb_path)
+    rep_sdf: Path | None = meta.get("reporter_sdf")
+    if rep_sdf is not None:
+        if not rep_sdf.is_file():
+            alt = motif_pdb_path.parent / rep_sdf.name
+            rep_sdf = alt if alt.is_file() else None
+    if rep_sdf is None:
+        auto_sdf = motif_pdb_path.with_suffix(".sdf")
+        if not auto_sdf.is_file():
+            _write_minimal_sdf(lig_atoms, auto_sdf, title=motif_pdb_path.stem[:20])
+        rep_sdf = auto_sdf
+
+    return prot_residues, lig_atoms, rep_sdf
+
+
+def _place_allosteric_reporter_motif(
+    motif_residues: list[dict[str, Any]],
+    lig_atoms: list[dict[str, Any]],
+    anchor_coord: np.ndarray,
+    obstacle_coords: np.ndarray,
+    target_distance: float = 7.5,
+    min_clearance: float = 3.0,
+    core_dir: np.ndarray | None = None,
+    target_cter_ca: np.ndarray | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """
+    Positionne d'un seul bloc rigide (0 distorsion des liaisons H internes) un motif
+    fluorophore `.pdb` (fluorophore + ses 3–4 résidus d'ancrage) à distance allostérique
+    ``target_distance`` Å du site cible, avec **0 clash stérique** (`>= min_clearance` Å).
+    """
+    if not lig_atoms:
+        return [], []
+    if not motif_residues:
+        return [], _place_allosteric_reporter(
+            lig_atoms,
+            anchor_coord=anchor_coord,
+            obstacle_coords=obstacle_coords,
+            target_distance=target_distance,
+            min_clearance=max(3.2, min_clearance),
+            core_dir=core_dir,
+        )
+
+    from scipy.spatial import cKDTree
+
+    lig_xyz = np.array([a["coord"] for a in lig_atoms], dtype=np.float64)
+    lig_com = np.mean(lig_xyz, axis=0)
+    lig_rel = lig_xyz - lig_com
+
+    res_rel_list: list[np.ndarray] = []
+    all_rel_chunks: list[np.ndarray] = [lig_rel]
+    first_ca_rel: np.ndarray | None = None
+    for idx_r, r in enumerate(motif_residues):
+        arr = np.array([a["coord"] for a in r["atoms"]], dtype=np.float64) - lig_com
+        res_rel_list.append(arr)
+        all_rel_chunks.append(arr)
+        if idx_r == 0:
+            ca_match = [a["coord"] for a in r["atoms"] if a["atom_name"] == "CA"]
+            first_ca_rel = (np.asarray(ca_match[0], dtype=np.float64) - lig_com) if ca_match else arr.mean(axis=0)
+    all_rel = np.vstack(all_rel_chunks)
+
+    obs_tree = cKDTree(obstacle_coords) if len(obstacle_coords) > 0 else None
+
+    # Directions sphériques (cône autour de core_dir + 26 directions cubiques)
+    pref_dir = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    if core_dir is not None and float(np.linalg.norm(core_dir)) > 1e-6:
+        pref_dir = np.asarray(core_dir, dtype=np.float64) / float(np.linalg.norm(core_dir))
+    elif len(obstacle_coords) > 0:
+        obs_rel = obstacle_coords - anchor_coord
+        norms = np.linalg.norm(obs_rel, axis=1, keepdims=True)
+        mean_v = np.mean(np.where(norms > 1e-6, obs_rel / np.maximum(norms, 1e-6), 0.0), axis=0)
+        if float(np.linalg.norm(mean_v)) > 0.15:
+            pref_dir = -mean_v / float(np.linalg.norm(mean_v))
+
+    dirs: list[np.ndarray] = [pref_dir]
+    ref_u = np.array([0.0, 0.0, 1.0]) if abs(pref_dir[2]) < 0.85 else np.array([1.0, 0.0, 0.0])
+    u1 = np.cross(pref_dir, ref_u)
+    u1 /= float(np.linalg.norm(u1))
+    u2 = np.cross(pref_dir, u1)
+    for theta_deg in (20.0, 42.0, 68.0, 95.0, 130.0):
+        th = math.radians(theta_deg)
+        cth, sth = math.cos(th), math.sin(th)
+        for phi_deg in range(0, 360, 36):
+            ph = math.radians(phi_deg)
+            v = cth * pref_dir + sth * (math.cos(ph) * u1 + math.sin(ph) * u2)
+            dirs.append(v / float(np.linalg.norm(v)))
+
+    # 36 rotations SO(3) déterministes propres
+    rots: list[np.ndarray] = []
+    for rx_d in (0, 60, 120):
+        rx = math.radians(rx_d)
+        cx, sx = math.cos(rx), math.sin(rx)
+        Rx = np.array([[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]], dtype=np.float64)
+        for ry_d in (0, 90, 180, 270):
+            ry = math.radians(ry_d)
+            cy, sy = math.cos(ry), math.sin(ry)
+            Ry = np.array([[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]], dtype=np.float64)
+            for rz_d in (0, 120, 240):
+                rz = math.radians(rz_d)
+                cz, sz = math.cos(rz), math.sin(rz)
+                Rz = np.array([[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+                rots.append(Rz @ Ry @ Rx)
+
+    best_pose: tuple[float, np.ndarray, np.ndarray] | None = None
+    fallback_pose: tuple[float, np.ndarray, np.ndarray] | None = None
+
+    # Distance minimale réaliste (target_distance puis +0.8/+1.6/+2.4/+3.2 Å si nécessaire pour 0 clash)
+    for shift_d in (0.0, 0.8, 1.6, 2.4, 3.2):
+        dist = max(6.5, float(target_distance) + shift_d)
+        for d_vec in dirs:
+            center = anchor_coord + d_vec * dist
+            core_align = float(np.dot(d_vec, pref_dir))
+            for Rm in rots:
+                cand_all = all_rel @ Rm.T + center
+                if obs_tree is not None:
+                    clearance = float(obs_tree.query(cand_all)[0].min())
+                else:
+                    clearance = 99.0
+
+                if fallback_pose is None or clearance > fallback_pose[0]:
+                    fallback_pose = (clearance, Rm, center)
+
+                if clearance < min_clearance:
+                    continue
+
+                # Score : privilégier la distance demandée, l'orientation cœur, la compacité
+                # de la jonction C-ter cible -> N-ter motif fluo, et une paroi partagée (3,2–5,5 Å)
+                gap_bonus = 0.0
+                if target_cter_ca is not None and first_ca_rel is not None:
+                    n_ca = first_ca_rel @ Rm.T + center
+                    gap_d = float(np.linalg.norm(n_ca - target_cter_ca))
+                    gap_bonus = -0.25 * abs(gap_d - 9.0)
+                wall_bonus = 1.5 if clearance <= 5.5 else max(0.0, 1.5 - 0.3 * (clearance - 5.5))
+                sc = 3.0 * core_align + wall_bonus + gap_bonus - 0.8 * shift_d
+                if best_pose is None or sc > best_pose[0]:
+                    best_pose = (sc, Rm, center)
+        if best_pose is not None:
+            break
+
+    chosen = best_pose if best_pose is not None else fallback_pose
+    assert chosen is not None
+    _, R_best, c_best = chosen
+
+    placed_res: list[dict[str, Any]] = []
+    for idx_r, r in enumerate(motif_residues):
+        coords_t = res_rel_list[idx_r] @ R_best.T + c_best
+        new_atoms = []
+        for idx_a, a in enumerate(r["atoms"]):
+            new_atoms.append({
+                **a,
+                "coord": coords_t[idx_a],
+            })
+        placed_res.append({
+            **r,
+            "chain": "F",  # Chaîne logique distincte du motif cible pour forcer un linker flexible
+            "res_seq": idx_r + 1,
+            "atoms": new_atoms,
+        })
+
+    lig_t = lig_rel @ R_best.T + c_best
+    placed_lig: list[dict[str, Any]] = []
+    for idx_a, a in enumerate(lig_atoms):
+        placed_lig.append({
+            "atom_name": a["atom_name"],
+            "element": a["element"],
+            "coord": lig_t[idx_a],
+        })
+
+    return placed_res, placed_lig
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # 7. Écriture PDB Cristallographique Standard (LINK + CONECT Géométriques)
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1423,28 +1627,55 @@ def build_target_pdb(
                                 expanded_entries.append({"res": ir, "coord_match": coord_by_key.get(ik)})
                                 seen_motif_keys.add(ik)
 
-        # Renumérotation propre A1..AK pour tous les résidus du motif (coordinateurs + ponts de boucle natifs)
+        # Optionnel : Co-positionnement d'un fluorophore rapporteur (.sdf OU motif .pdb avec résidus d'ancrage)
+        placed_reporter: list[dict[str, Any]] = []
+        lock_reporter_pose = False
+        if reporter_ligand:
+            rep_path_cand = Path(str(reporter_ligand))
+            if rep_path_cand.is_file() and rep_path_cand.suffix.lower() == ".pdb":
+                flr_motif_res, flr_lig_atoms, resolved_sdf = _load_fluorophore_motif_pdb(rep_path_cand)
+                obs_coords = np.array(
+                    [a["coord"] for e in expanded_entries for a in e["res"]["atoms"]] + [m_atom["coord"]],
+                    dtype=np.float64,
+                )
+                last_tgt_res = expanded_entries[-1]["res"] if expanded_entries else None
+                last_tgt_ca = None
+                if last_tgt_res:
+                    ca_hits = [a["coord"] for a in last_tgt_res["atoms"] if a["atom_name"] == "CA"]
+                    if ca_hits:
+                        last_tgt_ca = np.asarray(ca_hits[0], dtype=np.float64)
+                placed_flr_res, placed_reporter = _place_allosteric_reporter_motif(
+                    flr_motif_res,
+                    flr_lig_atoms,
+                    anchor_coord=m_atom["coord"],
+                    obstacle_coords=obs_coords,
+                    target_distance=reporter_distance,
+                    core_dir=_estimate_motif_core_direction([e["res"] for e in expanded_entries], m_atom["coord"]),
+                    target_cter_ca=last_tgt_ca,
+                )
+                for fr in placed_flr_res:
+                    expanded_entries.append({"res": fr, "coord_match": None, "flr_anchor": True})
+                lock_reporter_pose = bool(placed_flr_res)
+            else:
+                resolved_sdf, rep_atoms = fetch_ligand_3d(reporter_ligand)
+                obs_coords = np.array(
+                    [a["coord"] for e in expanded_entries for a in e["res"]["atoms"]] + [m_atom["coord"]],
+                    dtype=np.float64,
+                )
+                placed_reporter = _place_allosteric_reporter(
+                    rep_atoms,
+                    anchor_coord=m_atom["coord"],
+                    obstacle_coords=obs_coords,
+                    target_distance=reporter_distance,
+                    core_dir=_estimate_motif_core_direction([e["res"] for e in expanded_entries], m_atom["coord"]),
+                )
+
+        # Renumérotation propre A1..AK pour tous les résidus du motif (cible + éventuels ancrages fluo)
         motif_res_list = [e["res"] for e in expanded_entries]
         contigs_str, gap_details = synthesize_optimal_contigs(
             motif_res_list, min_length=min_length, max_length=max_length, chain_id="A"
         )
         hotspots = [f"A{i}" for i in range(1, len(motif_res_list) + 1)]
-
-        # Optionnel : Co-positionnement d'un fluorophore rapporteur (ex: DFHBI-1T)
-        placed_reporter: list[dict[str, Any]] = []
-        if reporter_ligand:
-            resolved_sdf, rep_atoms = fetch_ligand_3d(reporter_ligand)
-            obs_coords = np.array(
-                [a["coord"] for r in motif_res_list for a in r["atoms"]] + [m_atom["coord"]],
-                dtype=np.float64,
-            )
-            placed_reporter = _place_allosteric_reporter(
-                rep_atoms,
-                anchor_coord=m_atom["coord"],
-                obstacle_coords=obs_coords,
-                target_distance=reporter_distance,
-                core_dir=_estimate_motif_core_direction(motif_res_list, m_atom["coord"]),
-            )
 
         # Assemblage du fichier PDB conforme
         pdb_lines: list[str] = [
@@ -1454,6 +1685,8 @@ def build_target_pdb(
             f"REMARK   OPTOBIND CONTIGS: {contigs_str}",
             f"REMARK   OPTOBIND HOTSPOTS: {','.join(hotspots)}",
         ]
+        if lock_reporter_pose:
+            pdb_lines.append("REMARK   OPTOBIND LOCK_REPORTER_POSE: true")
         if resolved_sdf:
             pdb_lines.append(f"REMARK   OPTOBIND REPORTER_SDF: {resolved_sdf.as_posix()}")
 
@@ -1589,27 +1822,54 @@ def build_target_pdb(
             )
             hotspots = [f"A{i}" for i in range(1, len(anchor_res) + 1)]
 
-        # Co-positionnement optionnel d'un fluorophore rapporteur (Mode Biosenseur)
+        # Co-positionnement optionnel d'un fluorophore rapporteur (.sdf ou motif .pdb avec ancrages)
         placed_reporter: list[dict[str, Any]] = []
         reporter_sdf_path: Path | None = None
+        lock_reporter_pose_lp = False
         if reporter_ligand:
             try:
-                rep_sdf, rep_atoms = fetch_ligand_3d(
-                    reporter_ligand,
-                    output_sdf=out_path.parent.parent / "ligands" / "reporter_auto.sdf"
-                    if not Path(reporter_ligand).is_file() else None,
-                )
-                reporter_sdf_path = rep_sdf
                 anchor_center = np.mean(lig_coords, axis=0)
                 obs_list = [a["coord"] for r in anchor_res for a in r["atoms"]] + [a["coord"] for a in lig_res["atoms"]]
                 obstacles = np.array(obs_list, dtype=np.float64) if obs_list else np.zeros((0, 3))
-                placed_reporter = _place_allosteric_reporter(
-                    rep_atoms,
-                    anchor_center,
-                    obstacles,
-                    target_distance=reporter_distance,
-                    core_dir=_estimate_motif_core_direction(anchor_res, anchor_center),
-                )
+                rep_path_cand = Path(str(reporter_ligand))
+                if rep_path_cand.is_file() and rep_path_cand.suffix.lower() == ".pdb":
+                    flr_motif_res, flr_lig_atoms, reporter_sdf_path = _load_fluorophore_motif_pdb(rep_path_cand)
+                    last_tgt_ca = None
+                    if anchor_res:
+                        ca_hits = [a["coord"] for a in anchor_res[-1]["atoms"] if a["atom_name"] == "CA"]
+                        if ca_hits:
+                            last_tgt_ca = np.asarray(ca_hits[0], dtype=np.float64)
+                    placed_flr_res, placed_reporter = _place_allosteric_reporter_motif(
+                        flr_motif_res,
+                        flr_lig_atoms,
+                        anchor_coord=anchor_center,
+                        obstacle_coords=obstacles,
+                        target_distance=reporter_distance,
+                        core_dir=_estimate_motif_core_direction(anchor_res, anchor_center),
+                        target_cter_ca=last_tgt_ca,
+                    )
+                    for fr in placed_flr_res:
+                        anchor_res.append({**fr, "min_dist": 3.0, "anchor_role": "ancrage fluo"})
+                    if placed_flr_res:
+                        lock_reporter_pose_lp = True
+                        contigs_str, gap_details = synthesize_optimal_contigs(
+                            anchor_res, min_length=min_length, max_length=max_length, chain_id="A"
+                        )
+                        hotspots = [f"A{i}" for i in range(1, len(anchor_res) + 1)]
+                else:
+                    rep_sdf, rep_atoms = fetch_ligand_3d(
+                        reporter_ligand,
+                        output_sdf=out_path.parent.parent / "ligands" / "reporter_auto.sdf"
+                        if not Path(reporter_ligand).is_file() else None,
+                    )
+                    reporter_sdf_path = rep_sdf
+                    placed_reporter = _place_allosteric_reporter(
+                        rep_atoms,
+                        anchor_center,
+                        obstacles,
+                        target_distance=reporter_distance,
+                        core_dir=_estimate_motif_core_direction(anchor_res, anchor_center),
+                    )
             except Exception as exc:
                 warnings_list.append(f"Fluorophore rapporteur non placé : {exc}")
 
@@ -1650,6 +1910,8 @@ def build_target_pdb(
         ]
         if target_smiles:
             pdb_lines.append(f"REMARK   OPTOBIND TARGET_LIGAND_SMILES: {target_smiles}")
+        if lock_reporter_pose_lp:
+            pdb_lines.append("REMARK   OPTOBIND LOCK_REPORTER_POSE: true")
         if reporter_sdf_path:
             pdb_lines.append(f"REMARK   OPTOBIND REPORTER_SDF: {reporter_sdf_path.as_posix()}")
 
