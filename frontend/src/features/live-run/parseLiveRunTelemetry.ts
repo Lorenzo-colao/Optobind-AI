@@ -7,20 +7,43 @@ export interface LiveCandidateRecord {
   variantName: string;
   orderIndex: number;
   latestStage: StageId;
+  stagesVisited: StageId[];
+  stageVerdicts: Partial<Record<StageId, "PASS" | "FAIL" | "RUNNING">>;
   plddt: number | null;
   iptm: number | null;
   mrmsd: number | null;
+  metLigDist: number | null;
   photo: number | null;
   switchScore: number | null;
+  deltaBurial: number | null;
+  deltaIptm: number | null;
   deltaPhoto: number | null;
+  pocketDeltaRmsd: number | null;
   bindProb: number | null;
   kdUm: number | null;
+  deltaG: number | null;
   ligShift: number | null;
+  consensus: number | null;
   mdHoloLig: number | null;
   mdApoLig: number | null;
   mdScore: number | null;
   status: "PASS" | "FAIL" | "RUNNING";
   failReason: string | null;
+  demotedPostMd: boolean;
+}
+
+export interface StageBreakdownSegment {
+  label: string;
+  count: number;
+  pct: number;
+  tone: "pass" | "accent" | "warn" | "fail" | "muted";
+}
+
+export interface StageArtifactItem {
+  name: string;
+  detail: string;
+  badge: string;
+  tone: "pass" | "accent" | "warn" | "fail" | "muted";
 }
 
 export interface LiveStageSummary {
@@ -31,6 +54,16 @@ export interface LiveStageSummary {
   description: string;
   state: LiveStageState;
   badgeText: string | null;
+  nextStageId: StageId | null;
+  nextStageLabel: string | null;
+  inputCount: number | null;
+  producedCount: number | null;
+  passedCount: number | null;
+  eliminatedCount: number | null;
+  passRatePct: number | null;
+  breakdown: StageBreakdownSegment[];
+  artifacts: StageArtifactItem[];
+  stageCandidates: LiveCandidateRecord[];
   highlights: string[];
   logIndices: number[];
   warnCount: number;
@@ -42,6 +75,9 @@ export interface LiveRunFunnel {
   scaffoldsKept: number | null;
   sequencesGenerated: number | null;
   sequencesKept: number | null;
+  sentTo3D: number | null;
+  expressScreened: number | null;
+  expressPromoted: number | null;
   validated3D: number;
   passCount: number;
   allosteryCount: number;
@@ -122,13 +158,13 @@ const STAGE_ALIAS_MAP: Record<string, StageId> = {
 function detectStageFromLine(line: string): StageId | null {
   const l = line.toLowerCase();
   if (l.includes("module 5") || l.includes("rapport final") || l.includes("report.csv")) return "md_reporting";
-  if (l.includes("module 4") || l.includes("[openmm") || l.includes("dynamique moléculaire") || l.includes("md holo")) return "md_reporting";
+  if (l.includes("module 4") || l.includes("[openmm") || l.includes("dynamique moléculaire") || l.includes("md holo") || l.includes("gate post-md")) return "md_reporting";
   if (l.includes("3quater") || l.includes("[maturation") || l.includes("maturation de poche")) return "maturation";
   if (l.includes("3ter") || l.includes("[boltz-2") || l.includes("[boltz2") || l.includes("consensus boltz-2")) return "boltz2";
-  if (l.includes("3bis-switch") || l.includes("switch multi-états")) return "switch_design";
+  if (l.includes("3bis-switch") || l.includes("switch multi-états") || l.includes("multi-state switch")) return "switch_design";
   if (l.includes("allostérie") || l.includes("allostery") || l.includes("holo (on) vs apo")) return "allostery";
-  if (l.includes("module 3bis") || l.includes("[refine") || l.includes("affinage") || l.includes("solublempnn")) return "auto_refine";
-  if (l.includes("chai-1 express") || l.includes("express funnel") || l.includes("[express")) return "chai_express";
+  if (l.includes("module 3bis") || l.includes("[refine") || l.includes("auto-refine") || l.includes("affinage") || l.includes("solublempnn")) return "auto_refine";
+  if (l.includes("chai-1 express") || l.includes("chai-1 funnel") || l.includes("express funnel") || l.includes("[express")) return "chai_express";
   if (l.includes("module 3") || l.includes("[chai-1") || l.includes("[chai1")) return "chai_hq";
   if (l.includes("module 2bis") || l.includes("[pre-filter") || l.includes("smart pre-filter")) return "prefilter";
   if (l.includes("module 2") || l.includes("[ligandmpnn") || l.includes("[proteinmpnn") || l.includes("[mpnn")) return "ligandmpnn";
@@ -144,14 +180,25 @@ function extractFloat(line: string, pattern: RegExp): number | null {
 }
 
 function extractVariantName(line: string): string | null {
-  // Matches OptoBind naming: scaffold_004_seq_01, scaffold_004_seq_01_r1, scaffold_004_seq_01_m2, design_01_seq_02, etc.
   const m = /\b((?:scaffold|design|cand|var)_[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*)\b/i.exec(line);
   return m ? m[1] : null;
 }
 
+function normalizeBreakdown(
+  items: Array<{ label: string; count: number; tone: StageBreakdownSegment["tone"] }>,
+): StageBreakdownSegment[] {
+  const filtered = items.filter((i) => i.count > 0);
+  const total = filtered.reduce((acc, i) => acc + i.count, 0);
+  if (total <= 0) return [];
+  return filtered.map((i) => ({
+    ...i,
+    pct: Math.max(2, Math.round((i.count / total) * 100)),
+  }));
+}
+
 /**
  * Pure, deterministic parser turning raw OptoBind job status & streaming log lines into
- * structured per-stage telemetry, funnel counts, and a live candidate leaderboard.
+ * structured per-stage telemetry, flow counts, elimination breakdowns, and per-stage candidate tables.
  */
 export function parseLiveRunTelemetry(
   jobStatus: JobStatus | null,
@@ -167,6 +214,7 @@ export function parseLiveRunTelemetry(
 
   const stageLogIndices: Record<StageId, number[]> = {} as Record<StageId, number[]>;
   const stageHighlights: Record<StageId, string[]> = {} as Record<StageId, string[]>;
+  const stageArtifacts: Record<StageId, StageArtifactItem[]> = {} as Record<StageId, StageArtifactItem[]>;
   const stageWarns: Record<StageId, number> = {} as Record<StageId, number>;
   const stageErrors: Record<StageId, number> = {} as Record<StageId, number>;
   const stagesSeen = new Set<StageId>();
@@ -174,6 +222,7 @@ export function parseLiveRunTelemetry(
   for (const id of STAGE_ORDER) {
     stageLogIndices[id] = [];
     stageHighlights[id] = [];
+    stageArtifacts[id] = [];
     stageWarns[id] = 0;
     stageErrors[id] = 0;
   }
@@ -183,12 +232,19 @@ export function parseLiveRunTelemetry(
     scaffoldsKept: null,
     sequencesGenerated: null,
     sequencesKept: null,
+    sentTo3D: null,
+    expressScreened: null,
+    expressPromoted: null,
     validated3D: 0,
     passCount: 0,
     allosteryCount: 0,
     boltz2Count: 0,
     mdCount: 0,
   };
+
+  // Pre-filter specific rejection reasons
+  const prefilterRejects: Array<{ label: string; count: number; tone: StageBreakdownSegment["tone"] }> = [];
+  let mpnnSeqPerScaffold: number | null = null;
 
   const candMap = new Map<string, LiveCandidateRecord>();
   let candOrder = 0;
@@ -200,8 +256,17 @@ export function parseLiveRunTelemetry(
     const line = logs[i];
     const detected = detectStageFromLine(line);
     if (detected) {
-      currentParsedStage = detected;
-      stagesSeen.add(detected);
+      // Do not regress back to chai_hq when Auto-Refine / Switch / Maturation run internal Chai-1 re-validations
+      const isInternalChaiReval =
+        detected === "chai_hq" &&
+        !line.toLowerCase().includes("module 3") &&
+        (currentParsedStage === "auto_refine" ||
+          currentParsedStage === "switch_design" ||
+          currentParsedStage === "maturation");
+      if (!isInternalChaiReval) {
+        currentParsedStage = detected;
+        stagesSeen.add(detected);
+      }
     }
     stageLogIndices[currentParsedStage].push(i);
 
@@ -214,41 +279,117 @@ export function parseLiveRunTelemetry(
       totalWarnings++;
     }
 
-    // Parse stage-level funnel counts
+    const cleanLine = line.replace(/^\[(INFO|WARN|WARNING|ERROR|DEBUG)\]\s*/i, "").trim();
+
+    // ── Stage-specific artifact & funnel parsing ─────────────────────────────
     if (currentParsedStage === "boltzgen") {
       const mGen = /(\d+)\s+(?:squelettes?|designs?|backbones?)\s+(?:générés?|produits?)/i.exec(line);
       if (mGen) funnel.scaffoldsGenerated = Number(mGen[1]);
       const mKept = /(\d+)\s+(?:retenus?|conservés?|sélectionnés?)/i.exec(line);
       if (mKept) funnel.scaffoldsKept = Number(mKept[1]);
-      if (mGen || mKept) stageHighlights.boltzgen.push(line.replace(/^\[INFO\]\s*/i, "").trim());
+      if (mGen || mKept) stageHighlights.boltzgen.push(cleanLine);
+
+      // Individual scaffold ready lines (real BoltzGen & RFdiffusion logs)
+      const mScafReady = /\[BOLTZGEN\]\s+([A-Za-z0-9_.-]+\.pdb)\s+prêt\s*\(([^)]+)\)/i.exec(line);
+      if (mScafReady) {
+        stageArtifacts.boltzgen.push({
+          name: mScafReady[1].replace(/\.pdb$/i, ""),
+          detail: mScafReady[2],
+          badge: "Qualifié → MPNN",
+          tone: "pass",
+        });
+      } else {
+        const mRfdScaf = /Scaffold\s*\[\d+\]\s*:\s*([^\s]+)\s*\((\d+\s*résidus[^)]*)\)/i.exec(line);
+        if (mRfdScaf) {
+          stageArtifacts.boltzgen.push({
+            name: mRfdScaf[1].replace(/\.pdb$/i, ""),
+            detail: mRfdScaf[2],
+            badge: "Qualifié → MPNN",
+            tone: "pass",
+          });
+        }
+      }
     } else if (currentParsedStage === "ligandmpnn") {
-      const mSeq = /(\d+)\s+séquences?\s+(?:générées?|conçues?)/i.exec(line);
-      if (mSeq) funnel.sequencesGenerated = Number(mSeq[1]);
-      if (mSeq) stageHighlights.ligandmpnn.push(line.replace(/^\[INFO\]\s*/i, "").trim());
+      const mMult = /(\d+)\s+squelettes?\s*[×x*]\s*(\d+)\s+séquences?\s*=\s*(\d+)/i.exec(line);
+      if (mMult) {
+        if (funnel.scaffoldsKept === null) funnel.scaffoldsKept = Number(mMult[1]);
+        mpnnSeqPerScaffold = Number(mMult[2]);
+        funnel.sequencesGenerated = Number(mMult[3]);
+        stageHighlights.ligandmpnn.push(cleanLine);
+      } else {
+        const mSeq = /(\d+)\s+séquences?\s+(?:générées?|conçues?)/i.exec(line);
+        if (mSeq) {
+          funnel.sequencesGenerated = Number(mSeq[1]);
+          stageHighlights.ligandmpnn.push(cleanLine);
+        }
+        const mPer = /Séquences par squelette\s*:\s*(\d+)/i.exec(line);
+        if (mPer) mpnnSeqPerScaffold = Number(mPer[1]);
+      }
     } else if (currentParsedStage === "prefilter") {
       const mPf = /(\d+)\s*\/\s*(\d+)\s+séquences?\s+(?:retenues?|qualifiées?)/i.exec(line);
       if (mPf) {
         funnel.sequencesKept = Number(mPf[1]);
         if (funnel.sequencesGenerated === null) funnel.sequencesGenerated = Number(mPf[2]);
-        stageHighlights.prefilter.push(line.replace(/^\[INFO\]\s*/i, "").trim());
+        stageHighlights.prefilter.push(cleanLine);
       }
+      const mTop = /Top\s*(\d+)\s+(?:envoyées?|promues?|sélectionnées?)/i.exec(line);
+      if (mTop) funnel.sentTo3D = Number(mTop[1]);
+
+      const mSol = /(\d+)\s+solubilit[ée]/i.exec(line);
+      if (mSol) prefilterRejects.push({ label: "Solubilité", count: Number(mSol[1]), tone: "warn" });
+      const mLiab = /(\d+)\s+liabilit[ée]s?/i.exec(line);
+      if (mLiab) prefilterRejects.push({ label: "Liabilités", count: Number(mLiab[1]), tone: "fail" });
+      const mCys = /(\d+)\s+Cys(?:\s+impaires?)?/i.exec(line);
+      if (mCys) prefilterRejects.push({ label: "Cys impaires", count: Number(mCys[1]), tone: "fail" });
+      const mCharge = /(\d+)\s+(?:pI|charge)/i.exec(line);
+      if (mCharge) prefilterRejects.push({ label: "Charge / pI", count: Number(mCharge[1]), tone: "warn" });
+    } else if (currentParsedStage === "chai_express") {
+      const mExp = /(\d+)\s+(?:candidats?|séquences?|séq)\s+(?:criblés?|évalués?)/i.exec(line);
+      if (mExp) funnel.expressScreened = Number(mExp[1]);
+      const mFun = /Passe 1 Express\s*\((\d+)\s*séq/i.exec(line);
+      if (mFun) funnel.expressScreened = Number(mFun[1]);
+      const mProm = /Top[- ]?(\d+)\s*(?:promus?|passent|\|)/i.exec(line);
+      if (mProm) funnel.expressPromoted = Number(mProm[1]);
+      if (mExp || mFun || mProm) stageHighlights.chai_express.push(cleanLine);
+
+      const mExpItem = /\b((?:scaffold|design|cand|var)_[A-Za-z0-9_]+)\b.*?(?:pLDDT\s*[=:]\s*(\d+(?:\.\d+)?)).*?(promu|écarté|retenu|PASS|FAIL)/i.exec(line);
+      if (mExpItem) {
+        const promoted = /promu|retenu|PASS/i.test(mExpItem[3]);
+        stageArtifacts.chai_express.push({
+          name: mExpItem[1],
+          detail: `pLDDT ${mExpItem[2]}`,
+          badge: promoted ? "Promu → Chai-1 HQ" : "Écarté Express",
+          tone: promoted ? "pass" : "muted",
+        });
+      }
+    } else if (currentParsedStage === "auto_refine" && (line.includes("[Refine]") || line.includes("AUTO-REFINE"))) {
+      stageHighlights.auto_refine.push(cleanLine);
+    } else if (currentParsedStage === "maturation" && line.includes("Cycle")) {
+      stageHighlights.maturation.push(cleanLine);
     }
 
-    // Parse per-candidate scientific metrics
+    // ── Per-candidate scientific metrics parsing ─────────────────────────────
     const vName = extractVariantName(line);
     if (vName) {
       const plddt = extractFloat(line, /pLDDT\s*[=:]\s*(\d+(?:\.\d+)?)/i);
       const iptm = extractFloat(line, /ipTM\s*[=:]\s*(\d+(?:\.\d+)?)/i);
       const mrmsd = extractFloat(line, /mRMSD\s*[=:]\s*(\d+(?:\.\d+)?)/i);
+      const metLigDist = extractFloat(line, /Met-Lig\s*[=:]\s*(\d+(?:\.\d+)?)/i);
       const photo = extractFloat(line, /\bPhoto\s*[=:]\s*(\d+(?:\.\d+)?)/i);
       const switchScore = extractFloat(line, /\bSwitch\s*[=:]\s*(\d+(?:\.\d+)?)/i);
+      const deltaBurial = extractFloat(line, /ΔBurial\s*[=:]\s*([+-]?\d+(?:\.\d+)?)/i);
+      const deltaIptm = extractFloat(line, /ΔipTM(?:\(ON\/OFF\))?\s*[=:]\s*([+-]?\d+(?:\.\d+)?)/i);
       const deltaPhoto = extractFloat(line, /ΔPhoto\s*[=:]\s*([+-]?\d+(?:\.\d+)?)/i);
+      const pocketDeltaRmsd = extractFloat(line, /PocketΔRMSD\s*[=:]\s*(\d+(?:\.\d+)?)/i);
       const bindProb = extractFloat(line, /P\(bind\)\s*[=:]\s*(\d+(?:\.\d+)?)/i);
       const kdUm = extractFloat(line, /\bKd\s*[=:]\s*(\d+(?:\.\d+)?)/i);
+      const deltaG = extractFloat(line, /ΔG\s*[=:]\s*([+-]?\d+(?:\.\d+)?)/i);
       const ligShift = extractFloat(line, /LigΔ\s*[=:]\s*(\d+(?:\.\d+)?)/i);
+      const consensus = extractFloat(line, /Consensus\s*[=:]\s*(\d+(?:\.\d+)?)/i);
       const mdHoloLig = extractFloat(line, /MD\s*Holo\s*Lig\s*[=:]\s*(\d+(?:\.\d+)?)/i);
       const mdApoLig = extractFloat(line, /MD\s*Apo\s*Lig\s*[=:]\s*(\d+(?:\.\d+)?)/i);
       const mdScore = extractFloat(line, /MD\s*Score\s*[=:]\s*(\d+(?:\.\d+)?)/i);
+      const isDemoted = /rétrogradé\s+PASS\s*→\s*FAIL/i.test(line);
 
       const hasAnyMetric =
         plddt !== null ||
@@ -258,7 +399,8 @@ export function parseLiveRunTelemetry(
         switchScore !== null ||
         bindProb !== null ||
         mdHoloLig !== null ||
-        mdScore !== null;
+        mdScore !== null ||
+        isDemoted;
 
       if (hasAnyMetric) {
         let rec = candMap.get(vName);
@@ -267,50 +409,93 @@ export function parseLiveRunTelemetry(
             variantName: vName,
             orderIndex: ++candOrder,
             latestStage: currentParsedStage,
+            stagesVisited: [],
+            stageVerdicts: {},
             plddt: null,
             iptm: null,
             mrmsd: null,
+            metLigDist: null,
             photo: null,
             switchScore: null,
+            deltaBurial: null,
+            deltaIptm: null,
             deltaPhoto: null,
+            pocketDeltaRmsd: null,
             bindProb: null,
             kdUm: null,
+            deltaG: null,
             ligShift: null,
+            consensus: null,
             mdHoloLig: null,
             mdApoLig: null,
             mdScore: null,
             status: "RUNNING",
             failReason: null,
+            demotedPostMd: false,
           };
           candMap.set(vName, rec);
         }
-        rec.latestStage = currentParsedStage;
+
+        // Attribute candidate cleanly to the stage that logged it
+        const attrStage: StageId =
+          mdHoloLig !== null || mdScore !== null || isDemoted
+            ? "md_reporting"
+            : currentParsedStage === "maturation"
+              ? "maturation"
+              : bindProb !== null
+                ? "boltz2"
+                : currentParsedStage === "switch_design"
+                  ? "switch_design"
+                  : switchScore !== null && currentParsedStage === "allostery"
+                    ? "allostery"
+                    : currentParsedStage;
+
+        if (!rec.stagesVisited.includes(attrStage)) {
+          rec.stagesVisited.push(attrStage);
+        }
+        rec.latestStage = attrStage;
+
         if (plddt !== null && plddt <= 100) rec.plddt = plddt;
         if (iptm !== null && iptm <= 1.05) rec.iptm = iptm;
         if (mrmsd !== null && mrmsd < 90) rec.mrmsd = mrmsd;
+        if (metLigDist !== null) rec.metLigDist = metLigDist;
         if (photo !== null) rec.photo = photo;
         if (switchScore !== null) rec.switchScore = switchScore;
+        if (deltaBurial !== null) rec.deltaBurial = deltaBurial;
+        if (deltaIptm !== null) rec.deltaIptm = deltaIptm;
         if (deltaPhoto !== null) rec.deltaPhoto = deltaPhoto;
+        if (pocketDeltaRmsd !== null) rec.pocketDeltaRmsd = pocketDeltaRmsd;
         if (bindProb !== null) rec.bindProb = bindProb;
         if (kdUm !== null) rec.kdUm = kdUm;
+        if (deltaG !== null) rec.deltaG = deltaG;
         if (ligShift !== null) rec.ligShift = ligShift;
+        if (consensus !== null) rec.consensus = consensus;
         if (mdHoloLig !== null) rec.mdHoloLig = mdHoloLig;
         if (mdApoLig !== null) rec.mdApoLig = mdApoLig;
         if (mdScore !== null) rec.mdScore = mdScore;
 
-        if (/\bFAIL\b/.test(line)) {
+        if (isDemoted) {
+          rec.demotedPostMd = true;
           rec.status = "FAIL";
+          rec.stageVerdicts[attrStage] = "FAIL";
+          const mMsg = /FAIL\s*:\s*(.+)$/i.exec(line);
+          if (mMsg) rec.failReason = mMsg[1].trim();
+        } else if (/\bFAIL\b/.test(line)) {
+          rec.status = "FAIL";
+          rec.stageVerdicts[attrStage] = "FAIL";
           const reasonMatch = /FAIL\s*\[([^\]]+)\]/i.exec(line);
           if (reasonMatch) rec.failReason = reasonMatch[1].trim();
-        } else if (/\bPASS\b/.test(line)) {
+        } else if (/\bPASS\b/.test(line) || (attrStage === "allostery" && line.includes("✓"))) {
           rec.status = "PASS";
+          rec.stageVerdicts[attrStage] = "PASS";
           rec.failReason = null;
+        } else if (!rec.stageVerdicts[attrStage]) {
+          rec.stageVerdicts[attrStage] = "RUNNING";
         }
       }
     }
   }
 
-  // Fallback active stage from parsed logs if jobStatus.stage is generic
   if (!activeStageId && !isCompleted && !isFailed && !isCancelled && stagesSeen.size > 0) {
     activeStageId = currentParsedStage;
   }
@@ -352,16 +537,30 @@ export function parseLiveRunTelemetry(
     }
   }
 
-  // Sort leaderboard: PASS first, then deepest stage / highest quality
-  const sortedCandidates = [...candidates].sort((a, b) => {
-    const passDiff = (b.status === "PASS" ? 1 : 0) - (a.status === "PASS" ? 1 : 0);
-    if (passDiff !== 0) return passDiff;
-    const scoreA = (a.plddt ?? 0) + (a.switchScore ?? 0) * 0.5 + (a.bindProb ?? 0) * 50;
-    const scoreB = (b.plddt ?? 0) + (b.switchScore ?? 0) * 0.5 + (b.bindProb ?? 0) * 50;
-    return scoreB - scoreA;
-  });
+  const sortCandidates = (list: LiveCandidateRecord[]) =>
+    [...list].sort((a, b) => {
+      const passDiff = (b.status === "PASS" ? 1 : 0) - (a.status === "PASS" ? 1 : 0);
+      if (passDiff !== 0) return passDiff;
+      const scoreA = (a.plddt ?? 0) + (a.switchScore ?? 0) * 0.5 + (a.bindProb ?? 0) * 50 + (a.mdScore ?? 0) * 0.5;
+      const scoreB = (b.plddt ?? 0) + (b.switchScore ?? 0) * 0.5 + (b.bindProb ?? 0) * 50 + (b.mdScore ?? 0) * 0.5;
+      return scoreB - scoreA;
+    });
 
-  // Determine per-stage state & right-side badge
+  const sortedCandidates = sortCandidates(candidates);
+
+  // Determine enabled stages list so we know exact next stage routing for every stage!
+  const enabledStageDefs = PIPELINE_STAGES.filter((st) =>
+    enabledMap ? enabledMap[st.id] !== false : true,
+  );
+
+  const findNextEnabledStage = (id: StageId): { id: StageId; shortLabel: string } | null => {
+    const pos = enabledStageDefs.findIndex((s) => s.id === id);
+    if (pos < 0 || pos >= enabledStageDefs.length - 1) return null;
+    const nxt = enabledStageDefs[pos + 1];
+    return { id: nxt.id, shortLabel: nxt.shortLabel };
+  };
+
+  // Build per-stage summaries with stage-scoped candidates, flow counts & breakdowns
   const activeIdx = activeStageId ? STAGE_ORDER.indexOf(activeStageId) : -1;
   const stages: LiveStageSummary[] = PIPELINE_STAGES.map((st, idx) => {
     const disabled = enabledMap ? enabledMap[st.id] === false : false;
@@ -385,6 +584,156 @@ export function parseLiveRunTelemetry(
       state = "done";
     }
 
+    const nextStage = findNextEnabledStage(st.id);
+
+    // Filter candidates specifically belonging to THIS stage
+    let stageCands: LiveCandidateRecord[] = [];
+    if (st.id === "chai_hq") {
+      stageCands = sortCandidates(
+        candidates.filter((c) => c.stagesVisited.includes("chai_hq")),
+      );
+    } else if (st.id === "auto_refine") {
+      stageCands = sortCandidates(
+        candidates.filter((c) => c.stagesVisited.includes("auto_refine") || /_r\d+$/i.test(c.variantName)),
+      );
+    } else if (st.id === "allostery") {
+      stageCands = sortCandidates(
+        candidates.filter((c) => c.stagesVisited.includes("allostery") || c.deltaBurial !== null || c.pocketDeltaRmsd !== null),
+      );
+    } else if (st.id === "switch_design") {
+      stageCands = sortCandidates(
+        candidates.filter((c) => c.stagesVisited.includes("switch_design")),
+      );
+    } else if (st.id === "boltz2") {
+      stageCands = sortCandidates(
+        candidates.filter((c) => c.stagesVisited.includes("boltz2") || (c.bindProb !== null && !c.stagesVisited.includes("maturation"))),
+      );
+    } else if (st.id === "maturation") {
+      stageCands = sortCandidates(
+        candidates.filter((c) => c.stagesVisited.includes("maturation") || /_m\d+$/i.test(c.variantName)),
+      );
+    } else if (st.id === "md_reporting") {
+      stageCands = sortCandidates(
+        candidates.filter((c) => c.stagesVisited.includes("md_reporting") || c.mdHoloLig !== null || c.mdScore !== null),
+      );
+    }
+
+    // Compute per-stage flow numbers (input → produced → passed / eliminated) & visual breakdown
+    let inputCount: number | null = null;
+    let producedCount: number | null = null;
+    let passedCount: number | null = null;
+    let eliminatedCount: number | null = null;
+    let breakdown: StageBreakdownSegment[] = [];
+    const artifacts = [...stageArtifacts[st.id]];
+
+    if (st.id === "boltzgen") {
+      producedCount = funnel.scaffoldsGenerated;
+      passedCount = funnel.scaffoldsKept ?? (artifacts.length > 0 ? artifacts.length : null);
+      if (producedCount !== null && passedCount !== null) {
+        eliminatedCount = Math.max(0, producedCount - passedCount);
+        breakdown = normalizeBreakdown([
+          { label: `Retenus → ${nextStage?.shortLabel ?? "MPNN"}`, count: passedCount, tone: "pass" },
+          { label: "Écartés (géométrie / diversité)", count: eliminatedCount, tone: "muted" },
+        ]);
+      }
+    } else if (st.id === "ligandmpnn") {
+      inputCount = funnel.scaffoldsKept;
+      producedCount = funnel.sequencesGenerated;
+      passedCount = funnel.sequencesGenerated;
+      if (producedCount !== null) {
+        breakdown = normalizeBreakdown([
+          {
+            label: mpnnSeqPerScaffold
+              ? `${producedCount} séquences (${mpnnSeqPerScaffold}/squelette) → ${nextStage?.shortLabel ?? "Suite"}`
+              : `${producedCount} séquences conçues → ${nextStage?.shortLabel ?? "Suite"}`,
+            count: producedCount,
+            tone: "accent",
+          },
+        ]);
+      }
+    } else if (st.id === "prefilter") {
+      inputCount = funnel.sequencesGenerated;
+      producedCount = funnel.sequencesKept;
+      passedCount = funnel.sentTo3D ?? funnel.sequencesKept;
+      if (inputCount !== null && funnel.sequencesKept !== null) {
+        eliminatedCount = Math.max(0, inputCount - funnel.sequencesKept);
+        const items: Array<{ label: string; count: number; tone: StageBreakdownSegment["tone"] }> = [
+          {
+            label: funnel.sentTo3D
+              ? `Promues Top-${funnel.sentTo3D} → ${nextStage?.shortLabel ?? "Chai-1"}`
+              : `Qualifiées → ${nextStage?.shortLabel ?? "Chai-1"}`,
+            count: funnel.sentTo3D ?? funnel.sequencesKept,
+            tone: "pass",
+          },
+        ];
+        if (funnel.sentTo3D && funnel.sequencesKept > funnel.sentTo3D) {
+          items.push({
+            label: "Réserve qualifiée",
+            count: funnel.sequencesKept - funnel.sentTo3D,
+            tone: "accent",
+          });
+        }
+        if (prefilterRejects.length > 0) {
+          items.push(...prefilterRejects);
+        } else if (eliminatedCount > 0) {
+          items.push({ label: "Écartées pré-filtre", count: eliminatedCount, tone: "fail" });
+        }
+        breakdown = normalizeBreakdown(items);
+      }
+    } else if (st.id === "chai_express") {
+      inputCount = funnel.expressScreened ?? funnel.sentTo3D;
+      producedCount = funnel.expressScreened;
+      passedCount = funnel.expressPromoted;
+      if (producedCount !== null && passedCount !== null) {
+        eliminatedCount = Math.max(0, producedCount - passedCount);
+        breakdown = normalizeBreakdown([
+          { label: `Promus Top-${passedCount} → ${nextStage?.shortLabel ?? "Chai-1 HQ"}`, count: passedCount, tone: "pass" },
+          { label: "Écartés Express", count: eliminatedCount, tone: "muted" },
+        ]);
+      }
+    } else if (stageCands.length > 0) {
+      producedCount = stageCands.length;
+      const stagePass = stageCands.filter((c) => {
+        const v = c.stageVerdicts[st.id];
+        return v === "PASS" || (v === undefined && c.status === "PASS");
+      }).length;
+      const stageFail = stageCands.filter((c) => {
+        const v = c.stageVerdicts[st.id];
+        return v === "FAIL" || (v === undefined && c.status === "FAIL");
+      }).length;
+      const stageRunning = Math.max(0, stageCands.length - stagePass - stageFail);
+      passedCount = stagePass;
+      eliminatedCount = stageFail;
+
+      const items: Array<{ label: string; count: number; tone: StageBreakdownSegment["tone"] }> = [
+        {
+          label: nextStage
+            ? `Qualifiés d'office → ${nextStage.shortLabel}`
+            : "Finalistes PASS exportés",
+          count: stagePass,
+          tone: "pass",
+        },
+      ];
+      if (stageRunning > 0) {
+        items.push({ label: "En cours d'évaluation", count: stageRunning, tone: "accent" });
+      }
+      if (stageFail > 0) {
+        items.push({
+          label: st.id === "chai_hq" ? "Écartés / À affiner" : "Écartés (FAIL)",
+          count: stageFail,
+          tone: "fail",
+        });
+      }
+      breakdown = normalizeBreakdown(items);
+    }
+
+    const denom = st.id === "prefilter" ? inputCount : producedCount;
+    const passRatePct =
+      denom && denom > 0 && passedCount !== null
+        ? Math.min(100, Math.round((passedCount / denom) * 100))
+        : null;
+
+    // Compact badge for left timeline
     let badgeText: string | null = null;
     if (st.id === "boltzgen" && (funnel.scaffoldsGenerated !== null || funnel.scaffoldsKept !== null)) {
       badgeText =
@@ -394,11 +743,17 @@ export function parseLiveRunTelemetry(
     } else if (st.id === "ligandmpnn" && funnel.sequencesGenerated !== null) {
       badgeText = `${funnel.sequencesGenerated} séq.`;
     } else if (st.id === "prefilter" && funnel.sequencesKept !== null) {
-      badgeText = `${funnel.sequencesKept} ret.`;
-    } else if (st.id === "chai_hq" && funnel.validated3D > 0) {
-      badgeText = `${funnel.validated3D} 3D · ${funnel.passCount} PASS`;
+      badgeText = funnel.sentTo3D ? `Top ${funnel.sentTo3D}` : `${funnel.sequencesKept} ret.`;
+    } else if (st.id === "chai_express" && funnel.expressPromoted !== null) {
+      badgeText = `Top ${funnel.expressPromoted}`;
+    } else if (st.id === "chai_hq" && stageCands.length > 0) {
+      badgeText = `${passedCount ?? 0}/${stageCands.length} PASS`;
+    } else if (st.id === "auto_refine" && stageCands.length > 0) {
+      badgeText = `+${stageCands.length} aff.`;
     } else if (st.id === "allostery" && bestSwitch !== null) {
       badgeText = `Sw ${bestSwitch.toFixed(1)}`;
+    } else if (st.id === "switch_design" && stageCands.length > 0) {
+      badgeText = `${stageCands.length} sw.`;
     } else if (st.id === "boltz2" && bestBindProb !== null) {
       badgeText = `P(b) ${bestBindProb.toFixed(2)}`;
     } else if (st.id === "maturation" && stagesSeen.has("maturation")) {
@@ -416,6 +771,16 @@ export function parseLiveRunTelemetry(
       description: st.description,
       state,
       badgeText,
+      nextStageId: nextStage?.id ?? null,
+      nextStageLabel: nextStage?.shortLabel ?? null,
+      inputCount,
+      producedCount,
+      passedCount,
+      eliminatedCount,
+      passRatePct,
+      breakdown,
+      artifacts,
+      stageCandidates: stageCands,
       highlights: stageHighlights[st.id].slice(-4),
       logIndices: stageLogIndices[st.id],
       warnCount: stageWarns[st.id],

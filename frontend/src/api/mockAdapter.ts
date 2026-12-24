@@ -492,6 +492,9 @@ export const mockAdapter = {
         t: 2.5,
         stage: "boltzgen",
         lines: [
+          `[INFO]   ✓ [BOLTZGEN] scaffold_001.pdb prêt (134 AA, 19 atomes HETATM conservés, burial=71%)`,
+          `[INFO]   ✓ [BOLTZGEN] scaffold_004.pdb prêt (137 AA, 19 atomes HETATM conservés, burial=79%)`,
+          `[INFO]   ✓ [BOLTZGEN] scaffold_007.pdb prêt (132 AA, 19 atomes HETATM conservés, burial=74%)`,
           `[INFO] [BoltzGen] 48 squelettes générés en 118.4 s → 12 retenus après filtrage géométrique & diversité.`,
         ],
       },
@@ -516,6 +519,10 @@ export const mockAdapter = {
         stage: "chai_express",
         lines: [
           `[INFO] ═══ MODULE 3 : Chai-1 Express (criblage rapide 1 sample) ═══`,
+          `[INFO] [Express] scaffold_004_seq_01 pLDDT=92.1 → promu`,
+          `[INFO] [Express] scaffold_007_seq_03 pLDDT=90.4 → promu`,
+          `[INFO] [Express] scaffold_001_seq_02 pLDDT=89.6 → promu`,
+          `[INFO] [Express] scaffold_011_seq_04 pLDDT=71.2 → écarté`,
           `[INFO] [Express] 24 candidats criblés en 22 s → Top 12 promus en Chai-1 Haute Précision.`,
         ],
       },

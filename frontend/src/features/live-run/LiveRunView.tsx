@@ -37,6 +37,7 @@ import {
   type LiveStageSummary,
 } from "./parseLiveRunTelemetry";
 import { LiveRunProgressChart } from "./LiveRunProgressChart";
+import { StageInspectorView } from "./StageInspectorView";
 
 type RightTab = "results" | "chart" | "logs";
 
@@ -124,6 +125,7 @@ export function LiveRunView() {
 
   const [rightTab, setRightTab] = useState<RightTab>("results");
   const [pinnedStage, setPinnedStage] = useState<StageId | null>(null);
+  const [showAllCandidates, setShowAllCandidates] = useState(false);
   const [showDisabledStages, setShowDisabledStages] = useState(false);
   const [levelFilter, setLevelFilter] = useState<LogLevel | "ALL">("ALL");
   const [filterByStage, setFilterByStage] = useState(false);
@@ -133,7 +135,6 @@ export function LiveRunView() {
   const [busyAction, setBusyAction] = useState(false);
 
   const logScrollRef = useRef<HTMLDivElement | null>(null);
-  const feedScrollRef = useRef<HTMLDivElement | null>(null);
 
   const workspaceQ = useQuery({
     queryKey: ["workspace", mockMode],
@@ -195,13 +196,10 @@ export function LiveRunView() {
   );
   const completedStagesCount = activeStages.filter((s) => s.state === "done").length;
 
-  // Auto-scroll console & live stage feed
+  // Auto-scroll console viewport
   useEffect(() => {
     if (rightTab === "logs" && autoScroll && logScrollRef.current) {
       logScrollRef.current.scrollTop = logScrollRef.current.scrollHeight;
-    }
-    if (rightTab === "results" && feedScrollRef.current) {
-      feedScrollRef.current.scrollTop = feedScrollRef.current.scrollHeight;
     }
   }, [liveJobStatus?.logs, rightTab, autoScroll]);
 
@@ -234,13 +232,12 @@ export function LiveRunView() {
       });
   }, [rawLogs, filterByStage, focusedStage.logIndices, levelFilter, logSearch]);
 
-  // Focused stage live log lines (for early-stage live feed when candidates haven't arrived yet)
+  // Focused stage strictly-scoped log lines (shows ONLY that stage's logs!)
   const focusedStageFeed = useMemo(() => {
-    const indices = focusedStage.logIndices;
-    const source = indices.length > 0 ? indices.map((i) => ({ index: i, text: rawLogs[i] ?? "" })) : rawLogs.slice(-14).map((text, idx) => ({ index: Math.max(0, rawLogs.length - 14) + idx, text }));
-    return source
+    return focusedStage.logIndices
+      .map((i) => ({ index: i, text: rawLogs[i] ?? "" }))
       .filter((item) => item.text.trim().length > 0)
-      .slice(-24)
+      .slice(-40)
       .map((item) => ({
         index: item.index,
         text: item.text,
@@ -733,7 +730,11 @@ export function LiveRunView() {
 
                       <button
                         type="button"
-                        onClick={() => setPinnedStage(st.id === telemetry.activeStageId ? null : st.id)}
+                        onClick={() => {
+                          setPinnedStage(st.id === telemetry.activeStageId ? null : st.id);
+                          setShowAllCandidates(false);
+                          if (rightTab === "chart") setRightTab("results");
+                        }}
                         className={cn(
                           "group relative flex w-full cursor-pointer items-center gap-3 rounded-[10px] px-2.5 py-2 text-left transition-all",
                           selected
@@ -872,7 +873,7 @@ export function LiveRunView() {
               </div>
             </div>
 
-            {/* Tab 1: Adaptive Direct View (Live Activity Feed early → Seamless Candidate Leaderboard once 3D starts) */}
+            {/* Tab 1: Stage-Scoped Visual Inspector (each clicked stage shows its own flow, breakdown & table!) */}
             {rightTab === "results" && (
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                 {/* Flat Borderless Stage Context Strip */}
@@ -882,216 +883,80 @@ export function LiveRunView() {
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <h2 className="truncate text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
-                          {focusedStage.label}
+                          {showAllCandidates ? "Vue globale — tous les candidats" : focusedStage.label}
                         </h2>
-                        <span className="hidden rounded-[6px] bg-[var(--bg-track)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] md:inline">
-                          {focusedStage.moduleTag}
-                        </span>
+                        {!showAllCandidates && (
+                          <span className="hidden rounded-[6px] bg-[var(--bg-track)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] md:inline">
+                            {focusedStage.moduleTag}
+                          </span>
+                        )}
                       </div>
                       <p className="truncate text-[12px] text-[var(--text-muted)]">
-                        {focusedStage.description}
+                        {showAllCandidates
+                          ? `${telemetry.candidates.length} candidats validés 3D consolidés sur l’ensemble des étapes`
+                          : focusedStage.description}
                       </p>
                     </div>
                   </div>
 
-                  {focusedStage.highlights.length > 0 && (
-                    <div className="font-mono-num max-w-md truncate rounded-[8px] border border-[var(--border)]/60 bg-[var(--bg-track)] px-3 py-1.5 text-[11.5px] text-[var(--text-secondary)]">
-                      {focusedStage.highlights[focusedStage.highlights.length - 1]}
+                  {telemetry.candidates.length > 0 && (
+                    <div className="seg-track shrink-0">
+                      <button
+                        type="button"
+                        data-active={!showAllCandidates}
+                        onClick={() => setShowAllCandidates(false)}
+                        className="seg-item h-6 px-2.5 text-[11px]"
+                      >
+                        Étape : {focusedStage.shortLabel}
+                      </button>
+                      <button
+                        type="button"
+                        data-active={showAllCandidates}
+                        onClick={() => setShowAllCandidates(true)}
+                        className="seg-item h-6 px-2.5 text-[11px]"
+                      >
+                        Tous ({telemetry.candidates.length})
+                      </button>
                     </div>
                   )}
                 </div>
 
-                {/* Body: Live Stage Activity Stream (before Chai-1) OR Live Candidate Leaderboard */}
-                {telemetry.candidates.length === 0 ? (
-                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                    <div className="flex shrink-0 items-center justify-between border-b border-[var(--border)]/60 px-5 py-2.5">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={cn(
-                            "h-2 w-2 rounded-full",
-                            isRunning ? "bg-[var(--accent)] animate-pulse" : "bg-[var(--text-muted)]/50",
-                          )}
-                        />
-                        <span className="text-[12px] font-semibold text-[var(--text-primary)]">
-                          Activité en direct
-                        </span>
-                        <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
-                          ({focusedStageFeed.length} lignes)
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setRightTab("logs")}
-                        className="cursor-pointer text-[11.5px] font-medium text-[var(--accent)] hover:underline"
-                      >
-                        Console complète →
-                      </button>
-                    </div>
+                <StageInspectorView
+                  stage={focusedStage}
+                  stageFeed={focusedStageFeed}
+                  allCandidates={telemetry.candidates}
+                  showAllCandidates={showAllCandidates}
+                  isRunning={isRunning}
+                  onSelectStage={(nextId) => {
+                    setPinnedStage(nextId === telemetry.activeStageId ? null : nextId);
+                    setShowAllCandidates(false);
+                  }}
+                  onOpenLogs={() => {
+                    setFilterByStage(true);
+                    setRightTab("logs");
+                  }}
+                />
 
-                    <div
-                      ref={feedScrollRef}
-                      className="min-h-0 flex-1 overflow-y-auto px-5 py-3"
-                    >
-                      {focusedStageFeed.length === 0 ? (
-                        <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
-                          <span className="text-[13px] font-medium text-[var(--text-secondary)]">
-                            Initialisation de l’étape {focusedStage.shortLabel}…
-                          </span>
-                          <span className="text-[12px] text-[var(--text-muted)]">
-                            En attente des premiers événements du runner.
-                          </span>
-                        </div>
-                      ) : (
-                        <div className="space-y-1.5">
-                          {focusedStageFeed.map((entry) => (
-                            <div
-                              key={entry.index}
-                              className={cn(
-                                "flex items-start gap-3 rounded-[8px] px-2.5 py-1.5 text-[12px] leading-relaxed",
-                                entry.level === "ERROR"
-                                  ? "bg-[var(--status-fail-soft)]/60 text-[var(--status-fail)]"
-                                  : entry.level === "WARN"
-                                    ? "bg-[var(--status-warn-soft)]/50 text-[var(--status-warn)]"
-                                    : entry.isModule
-                                      ? "bg-[var(--accent-soft)]/45 font-semibold text-[var(--accent)]"
-                                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/45",
-                              )}
-                            >
-                              <span className="font-mono-num w-6 shrink-0 pt-0.5 text-right text-[10.5px] text-[var(--text-muted)]/65">
-                                {entry.index + 1}
-                              </span>
-                              <span className="font-mono-num min-w-0 flex-1 break-words">
-                                {entry.clean}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
+                {/* Live GPU Heartbeat Strip at bottom */}
+                {latestLogLine && (
+                  <button
+                    type="button"
+                    onClick={() => setRightTab("logs")}
+                    className="flex shrink-0 cursor-pointer items-center gap-2.5 border-t border-[var(--border)]/70 bg-[var(--bg-track)]/75 px-5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]/60"
+                  >
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 shrink-0 rounded-full",
+                        isRunning ? "bg-[var(--accent)] animate-pulse" : "bg-[var(--status-pass)]",
                       )}
-                    </div>
-
-                    {/* Subtle Footer explaining next visual transition */}
-                    <div className="flex shrink-0 items-center justify-between gap-3 border-t border-[var(--border)]/70 bg-[var(--bg-track)]/70 px-5 py-2.5 text-[11.5px] text-[var(--text-muted)]">
-                      <span>
-                        Le classement des candidats 3D (pLDDT, mRMSD, Switch, Boltz-2, MD) remplacera automatiquement ce flux dès l’étape Chai-1.
-                      </span>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                    <div className="min-h-0 flex-1 overflow-auto">
-                      <table className="w-full border-collapse text-left text-[12.5px]">
-                        <thead className="sticky top-0 z-10 border-b border-[var(--border)] bg-[var(--bg-surface)] text-[10.5px] font-semibold tracking-[0.03em] text-[var(--text-muted)] uppercase">
-                          <tr>
-                            <th className="py-2.5 pr-3 pl-5">Candidat ({telemetry.candidates.length})</th>
-                            <th className="px-3 py-2.5">pLDDT</th>
-                            <th className="px-3 py-2.5">mRMSD</th>
-                            <th className="px-3 py-2.5">Photo</th>
-                            <th className="px-3 py-2.5">Switch</th>
-                            <th className="px-3 py-2.5">Boltz-2</th>
-                            <th className="px-3 py-2.5">MD Lig</th>
-                            <th className="py-2.5 pr-5 pl-3 text-right">Statut</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[var(--border)]/50">
-                          {telemetry.candidates.map((cand) => (
-                            <motion.tr
-                              key={cand.variantName}
-                              initial={{ opacity: 0, y: 3 }}
-                              animate={{ opacity: 1, y: 0 }}
-                              transition={{ duration: 0.16 }}
-                              className="transition-colors hover:bg-[var(--bg-hover)]/55"
-                            >
-                              <td className="py-2.5 pr-3 pl-5">
-                                <div className="font-mono-num font-medium text-[var(--text-primary)]">
-                                  {cand.variantName}
-                                </div>
-                                {cand.failReason && (
-                                  <div className="mt-0.5 truncate text-[10.5px] text-[var(--status-fail)]">
-                                    {cand.failReason}
-                                  </div>
-                                )}
-                              </td>
-                              <td className="font-mono-num px-3 py-2.5">
-                                {cand.plddt !== null ? (
-                                  <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
-                                    <span
-                                      className="h-2 w-2 rounded-full"
-                                      style={{ backgroundColor: plddtColor(cand.plddt) }}
-                                    />
-                                    {cand.plddt.toFixed(1)}
-                                  </span>
-                                ) : (
-                                  <span className="text-[var(--text-muted)]">—</span>
-                                )}
-                              </td>
-                              <td className="font-mono-num px-3 py-2.5 text-[var(--text-primary)]">
-                                {cand.mrmsd !== null ? `${cand.mrmsd.toFixed(2)} Å` : "—"}
-                              </td>
-                              <td className="font-mono-num px-3 py-2.5 text-[var(--text-secondary)]">
-                                {cand.photo !== null ? cand.photo.toFixed(1) : "—"}
-                              </td>
-                              <td className="font-mono-num px-3 py-2.5 text-[var(--text-primary)]">
-                                {cand.switchScore !== null ? cand.switchScore.toFixed(1) : "—"}
-                              </td>
-                              <td className="font-mono-num px-3 py-2.5 text-[var(--text-primary)]">
-                                {cand.bindProb !== null ? (
-                                  <span>
-                                    {cand.bindProb.toFixed(2)}
-                                    {cand.kdUm !== null && (
-                                      <span className="ml-1 text-[11px] text-[var(--text-muted)]">
-                                        ({cand.kdUm.toFixed(2)} µM)
-                                      </span>
-                                    )}
-                                  </span>
-                                ) : (
-                                  <span className="text-[var(--text-muted)]">—</span>
-                                )}
-                              </td>
-                              <td className="font-mono-num px-3 py-2.5 text-[var(--text-primary)]">
-                                {cand.mdHoloLig !== null ? `${cand.mdHoloLig.toFixed(2)} Å` : "—"}
-                              </td>
-                              <td className="py-2.5 pr-5 pl-3 text-right">
-                                <span
-                                  className={cn(
-                                    "inline-flex items-center rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold",
-                                    cand.status === "PASS"
-                                      ? "bg-[var(--status-pass-soft)] text-[var(--status-pass)]"
-                                      : cand.status === "FAIL"
-                                        ? "bg-[var(--status-fail-soft)] text-[var(--status-fail)]"
-                                        : "bg-[var(--accent-soft)] text-[var(--accent)]",
-                                  )}
-                                >
-                                  {cand.status === "PASS" ? "PASS" : cand.status === "FAIL" ? "FAIL" : "En cours"}
-                                </span>
-                              </td>
-                            </motion.tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    {/* Live GPU Heartbeat Strip at bottom of leaderboard */}
-                    {latestLogLine && (
-                      <button
-                        type="button"
-                        onClick={() => setRightTab("logs")}
-                        className="flex shrink-0 cursor-pointer items-center gap-2.5 border-t border-[var(--border)]/70 bg-[var(--bg-track)]/75 px-5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]/60"
-                      >
-                        <span
-                          className={cn(
-                            "h-1.5 w-1.5 shrink-0 rounded-full",
-                            isRunning ? "bg-[var(--accent)] animate-pulse" : "bg-[var(--status-pass)]",
-                          )}
-                        />
-                        <span className="font-mono-num min-w-0 flex-1 truncate text-[11.5px] text-[var(--text-muted)]">
-                          {latestLogLine}
-                        </span>
-                        <span className="shrink-0 text-[11px] font-medium text-[var(--accent)]">
-                          Logs →
-                        </span>
-                      </button>
-                    )}
-                  </div>
+                    />
+                    <span className="font-mono-num min-w-0 flex-1 truncate text-[11.5px] text-[var(--text-muted)]">
+                      {latestLogLine}
+                    </span>
+                    <span className="shrink-0 text-[11px] font-medium text-[var(--accent)]">
+                      Logs →
+                    </span>
+                  </button>
                 )}
               </div>
             )}
