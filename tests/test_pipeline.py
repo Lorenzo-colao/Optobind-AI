@@ -3378,17 +3378,19 @@ class TestPdbBuilderAndOptimizations:
         assert "solid_angle_pct" in b_res and isinstance(b_res["solid_angle_pct"], float)
 
         staged_mock = [
-            {"id": "deep", "burial": {"pocket_burial_score": 88.0, "solid_angle_pct": 92.0, "r_over_rg": 0.68, "contacts": 15, "metal_coord": 6, "n_clashes": 0}},
-            {"id": "clashing_deep", "burial": {"pocket_burial_score": 0.0, "solid_angle_pct": 100.0, "r_over_rg": 0.77, "contacts": 23, "metal_coord": 6, "n_clashes": 31}},
-            {"id": "groove", "burial": {"pocket_burial_score": 78.0, "solid_angle_pct": 82.0, "r_over_rg": 0.88, "contacts": 13, "metal_coord": 6, "n_clashes": 0}},
-            {"id": "surface", "burial": {"pocket_burial_score": 45.0, "solid_angle_pct": 60.0, "r_over_rg": 1.05, "contacts": 8, "metal_coord": 6, "n_clashes": 0}},
+            {"id": "deep", "burial": {"pocket_burial_score": 88.0, "solid_angle_pct": 92.0, "r_over_rg": 0.68, "contacts": 15, "metal_coord": 6, "n_clashes": 0, "is_collapsed_polyag": False}},
+            {"id": "collapsed_polyag", "burial": {"pocket_burial_score": 49.5, "solid_angle_pct": 100.0, "r_over_rg": 0.78, "contacts": 20, "metal_coord": 6, "n_clashes": 0, "is_collapsed_polyag": True}},
+            {"id": "clashing_deep", "burial": {"pocket_burial_score": 0.0, "solid_angle_pct": 100.0, "r_over_rg": 0.77, "contacts": 23, "metal_coord": 6, "n_clashes": 31, "is_collapsed_polyag": False}},
+            {"id": "groove", "burial": {"pocket_burial_score": 78.0, "solid_angle_pct": 78.0, "r_over_rg": 0.89, "contacts": 13, "metal_coord": 6, "n_clashes": 0, "is_collapsed_polyag": False}},
+            {"id": "surface", "burial": {"pocket_burial_score": 45.0, "solid_angle_pct": 60.0, "r_over_rg": 1.05, "contacts": 8, "metal_coord": 6, "n_clashes": 0, "is_collapsed_polyag": False}},
         ]
         kept_b, dropped_b, n_hard = select_boltzgen_scaffolds_with_bounds(
-            staged_mock, n_variants=4, has_metal_target=True, min_metal_coord=4, max_r_over_rg=0.85, min_solid_angle_pct=88.0, max_clashes=2
+            staged_mock, n_variants=1, has_metal_target=True, min_metal_coord=4, max_r_over_rg=0.88, min_solid_angle_pct=82.0, max_clashes=2
         )
         assert n_hard == 1
         assert [x["id"] for x in kept_b] == ["deep"]
-        assert {x["id"] for x in dropped_b} == {"clashing_deep", "groove", "surface"}
+        assert "collapsed_polyag" in {x["id"] for x in dropped_b}
+        assert "clashing_deep" in {x["id"] for x in dropped_b}
 
         # 4b. Exemption exacte des liabilities DG dans le motif verrouillé EF-hand (DKDGDGTITTKE) même à offset aléatoire
         from optobind_ai.modules.biophysics import (

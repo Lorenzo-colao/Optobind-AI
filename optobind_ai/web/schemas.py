@@ -189,12 +189,12 @@ class RFDiffusionConfig(_BaseCfg):
         json_schema_extra={"stage": "boltzgen", "group": "BoltzGen", "unit": "designs", "advanced": True},
     )
     boltzgen_max_r_over_rg: float = Field(
-        default=0.85, ge=0.3, le=2.0,
+        default=0.88, ge=0.3, le=2.0,
         description="Borne dure d'enfouissement radial r/Rg du ligand dans la protéine.",
         json_schema_extra={"stage": "boltzgen", "group": "BoltzGen", "advanced": True},
     )
     boltzgen_min_solid_angle_pct: float = Field(
-        default=88.0, ge=0.0, le=100.0,
+        default=82.0, ge=0.0, le=100.0,
         description="Angle solide minimal (%) autour du fluorophore dès le Module 1 (anti-gouttière).",
         json_schema_extra={"stage": "boltzgen", "group": "BoltzGen", "unit": "%", "advanced": True},
     )

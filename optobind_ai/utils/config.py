@@ -32,8 +32,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "boltzgen_lock_fluorophore": True,
         "boltzgen_allosteric_distance": 6.8,
         "boltzgen_oversample_factor": 2.0,
-        "boltzgen_max_r_over_rg": 0.85,
-        "boltzgen_min_solid_angle_pct": 88.0,
+        "boltzgen_max_r_over_rg": 0.88,
+        "boltzgen_min_solid_angle_pct": 82.0,
         "boltzgen_workers"    : 0,           # 0 = auto-scaling VRAM (T4:1, L4:2, A100-40:4, A100-80/H100:4–6)
         "boltzgen_diffusion_batch_size": 0,  # 0 = auto-scaling VRAM & longueur AA (2–4, repli anti-OOM à 1)
         "model_weights"       : "weights/RFDiffusionAA_paper_weights.pt",

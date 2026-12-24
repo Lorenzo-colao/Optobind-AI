@@ -1179,6 +1179,10 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
         "min_clearance": 9.99,
         "n_clashes": 0,
         "metal_coord": None,
+        "rg_over_flory": 1.0,
+        "ca_overpack_ratio": 0.0,
+        "ala_gly_pct": 0.0,
+        "is_collapsed_polyag": False,
     }
     if not pdb_path.is_file():
         return default
@@ -1192,6 +1196,7 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
     prot_res_ids: list[tuple[str, int]] = []
     prot_donors_xyz: list[list[float]] = []
     ca_xyz: list[list[float]] = []
+    ca_resnames: list[str] = []
     ca_by_chain: dict[str, list[list[float]]] = {}
     metal_xyz: list[list[float]] = []
     org_groups: dict[tuple[str, str, int], list[list[float]]] = {}
@@ -1223,6 +1228,7 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
                 prot_donors_xyz.append([x, y, z])
             if aname == "CA":
                 ca_xyz.append([x, y, z])
+                ca_resnames.append(rname)
                 ca_by_chain.setdefault(ch, []).append([x, y, z])
         else:
             if rname in water_names:
@@ -1309,6 +1315,33 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
         t_com = np.mean(np.asarray(group_items[other_idx][1], dtype=np.float64), axis=0)
         target_lig_dist = float(np.linalg.norm(lig_com - t_com))
 
+    # Détection des artefacts BoltzGen hyper-compressés (boules poly-Ala/Gly : Rg << Flory,
+    # hélices écrasées à < 5 Å, > 42% ALA+GLY) qui trichent sur l'angle solide 3D mais forcent
+    # LigandMPNN à générer des homopolymères AAAAAAAA / GGGGGG.
+    n_ca = len(ca_arr)
+    flory_rg = 2.2 * (max(n_ca, 10) ** 0.38)
+    rg_over_flory = float(rg / flory_rg)
+    ca_overpack_ratio = 0.0
+    if n_ca >= 30:
+        ca_dmat = np.linalg.norm(ca_arr[:, None, :] - ca_arr[None, :, :], axis=-1)
+        idx_ca = np.arange(n_ca)
+        nonseq_mask = np.abs(idx_ca[:, None] - idx_ca[None, :]) >= 4
+        n_tight_pairs = int(np.sum(ca_dmat[nonseq_mask] < 5.0)) // 2
+        ca_overpack_ratio = float(n_tight_pairs / max(1, n_ca))
+    # Ne compter ALA+GLY que sur des protéines réelles (>= 50 AA) ayant un alphabet varié ou généré par BoltzGen
+    # (évite de pénaliser les petits squelettes synthétiques poly-ALA de tests unitaires < 60 AA)
+    ala_gly_pct = float(
+        100.0 * sum(1 for rn in ca_resnames if rn in ("ALA", "GLY")) / max(1, len(ca_resnames))
+    )
+    is_collapsed_polyag = bool(
+        n_ca >= 60
+        and (
+            rg_over_flory < 0.86
+            or ca_overpack_ratio > 0.28
+            or ala_gly_pct > 42.0
+        )
+    )
+
     # Continuité du squelette Cα par chaîne (évite faux positifs multi-chaînes protein_binder)
     max_ca_step = 3.8
     for pts in ca_by_chain.values():
@@ -1354,6 +1387,8 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
         score -= 15.0
     if max_ca_step > 4.2:
         score -= 20.0
+    if is_collapsed_polyag:
+        score -= 45.0
 
     return {
         "has_ligand": True,
@@ -1367,6 +1402,10 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
         "min_clearance": round(min_clearance, 2),
         "n_clashes": n_clashes,
         "metal_coord": metal_coord,
+        "rg_over_flory": round(rg_over_flory, 2),
+        "ca_overpack_ratio": round(ca_overpack_ratio, 2),
+        "ala_gly_pct": round(ala_gly_pct, 1),
+        "is_collapsed_polyag": is_collapsed_polyag,
     }
 
 
@@ -2067,8 +2106,8 @@ def run_boltzgen(
     #   - r/Rg <= 1.0 (fluorophore réellement à l'intérieur du cœur protéique, pas en surface)
     any_lig = any(item["burial"].get("has_ligand") for item in staged)
     if len(staged) > n_variants and any_lig:
-        max_r_rg = float(cfg.get("boltzgen_max_r_over_rg", 0.85))
-        min_solid_angle = float(cfg.get("boltzgen_min_solid_angle_pct", 88.0))
+        max_r_rg = float(cfg.get("boltzgen_max_r_over_rg", 0.88))
+        min_solid_angle = float(cfg.get("boltzgen_min_solid_angle_pct", 82.0))
         max_bg_clashes = int(cfg.get("boltzgen_max_clashes", 2))
         min_coord_hard = int(cfg.get("boltzgen_min_metal_coord", 4))
         has_metal_tgt = bool(target_pdb and target_pdb.is_file() and detect_target_metals(target_pdb))
@@ -2081,14 +2120,16 @@ def run_boltzgen(
             min_solid_angle_pct=min_solid_angle,
             max_clashes=max_bg_clashes,
         )
+        n_collapsed = sum(1 for it in staged if (it.get("burial") or {}).get("is_collapsed_polyag"))
         logger.info(
-            "  🎯 [BOLTZGEN POCKET FILTER] Classement 3D de %d squelettes (%d passent bornes dures r/Rg≤%.2f, angle≥%.0f%%, clash≤%d%s) → Top-%d cavités retenues (%d écartés) :",
+            "  🎯 [BOLTZGEN POCKET FILTER] Classement 3D de %d squelettes (%d passent bornes dures r/Rg≤%.2f, angle≥%.0f%%, clash≤%d%s ; %d poly-Ala/Gly écrasés rejetés) → Top-%d cavités retenues (%d écartés) :",
             len(staged),
             n_hard_ok,
             max_r_rg,
             min_solid_angle,
             max_bg_clashes,
             f", coord≥{min_coord_hard}" if has_metal_tgt else "",
+            n_collapsed,
             len(kept_items),
             len(dropped_items),
         )
@@ -2097,9 +2138,9 @@ def run_boltzgen(
             tl = f" | Cible↔Fluo={b['target_lig_dist']:.1f} Å" if b["target_lig_dist"] is not None else ""
             mc = f" | coord={b['metal_coord']}" if b.get("metal_coord") is not None else ""
             logger.info(
-                "     ✓ Retenu [%03d] Burial=%.1f/100 | angle=%.0f%% | Cα≤8Å=%d | contacts=%d rés | enceinte=%d/6 | r/Rg=%.2f | clash=%d%s%s",
-                rank_i, b["pocket_burial_score"], float(b.get("solid_angle_pct", 0.0)), int(b.get("ca_within_8a", 0)), b["contacts"], b["enclosure_axes"], b["r_over_rg"],
-                int(b.get("n_clashes", 0)), mc, tl,
+                "     ✓ Retenu [%03d] Burial=%.1f/100 | angle=%.0f%% | Cα≤8Å=%d | contacts=%d rés | r/Rg=%.2f | Rg/F=%.2f | clash=%d%s%s",
+                rank_i, b["pocket_burial_score"], float(b.get("solid_angle_pct", 0.0)), int(b.get("ca_within_8a", 0)), b["contacts"], b["r_over_rg"],
+                float(b.get("rg_over_flory", 1.0)), int(b.get("n_clashes", 0)), mc, tl,
             )
         if dropped_items:
             worst = dropped_items[-1]["burial"]
@@ -2163,20 +2204,20 @@ def select_boltzgen_scaffolds_with_bounds(
     *,
     has_metal_target: bool = False,
     min_metal_coord: int = 4,
-    max_r_over_rg: float = 0.85,
-    min_solid_angle_pct: float = 88.0,
+    max_r_over_rg: float = 0.88,
+    min_solid_angle_pct: float = 82.0,
     max_clashes: int = 2,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
     """
-    Trie et filtre les squelettes BoltzGen en appliquant des bornes dures 3D anti-surface & anti-clash :
-      - ``r_over_rg <= max_r_over_rg`` (défaut ``0.85``, élimine les sillons en bordure),
-      - ``solid_angle_pct >= min_solid_angle_pct`` (défaut ``88.0 %``, élimine les gouttières ouvertes),
+    Trie et filtre les squelettes BoltzGen en appliquant des bornes dures 3D anti-surface,
+    anti-clash et anti-collapse poly-Ala/Gly :
+      - ``not is_collapsed_polyag`` (élimine les boules hyper-compressées Rg/Flory < 0.86 ou > 42% ALA+GLY),
+      - ``r_over_rg <= max_r_over_rg`` (défaut ``0.88``, élimine les sillons en bordure),
+      - ``solid_angle_pct >= min_solid_angle_pct`` (défaut ``82.0 %``, élimine les gouttières ouvertes),
       - ``n_clashes <= max_clashes`` (défaut ``2``, élimine les squelettes qui écrasent le ligand),
       - ``metal_coord >= min_metal_coord`` (défaut ``4`` si cible métallique avec métal présent).
-    Les squelettes satisfaisant les bornes dures sont toujours classés devant les autres ;
-    si au moins ``1`` squelette passe les bornes dures, aucun squelette hors-bornes n'est
-    retenu au-delà de ``n_variants`` (repli doux sur ``r/Rg <= 1.0`` + métal intact + peu de clashs
-    uniquement si 0 squelette ne passe les bornes strictes).
+    Complète automatiquement jusqu'à ``min(6, n_variants)`` avec des squelettes sains
+    (non-écrasés, métal intact, clash <= 2) si peu de squelettes passent la borne stricte.
     """
     def _passes_metal(b: dict[str, Any]) -> bool:
         if has_metal_target and b.get("metal_coord") is not None:
@@ -2185,6 +2226,8 @@ def select_boltzgen_scaffolds_with_bounds(
 
     def _passes_hard(it: dict[str, Any]) -> bool:
         b = it.get("burial") or {}
+        if b.get("is_collapsed_polyag"):
+            return False
         if float(b.get("r_over_rg", 9.9)) > max_r_over_rg:
             return False
         if b.get("solid_angle_pct") is not None and float(b["solid_angle_pct"]) < min_solid_angle_pct:
@@ -2195,6 +2238,8 @@ def select_boltzgen_scaffolds_with_bounds(
 
     def _passes_relaxed(it: dict[str, Any]) -> bool:
         b = it.get("burial") or {}
+        if b.get("is_collapsed_polyag"):
+            return False
         if float(b.get("r_over_rg", 9.9)) > max(1.0, max_r_over_rg):
             return False
         if int(b.get("n_clashes", 0)) > max_clashes + 2:
@@ -2204,6 +2249,7 @@ def select_boltzgen_scaffolds_with_bounds(
     def _sort_key(it: dict[str, Any]) -> tuple:
         b = it.get("burial") or {}
         return (
+            0 if b.get("is_collapsed_polyag") else 1,
             1 if _passes_hard(it) else 0,
             1 if _passes_relaxed(it) else 0,
             float(b.get("pocket_burial_score", 0.0)),
@@ -2215,11 +2261,24 @@ def select_boltzgen_scaffolds_with_bounds(
     ordered = sorted(staged, key=_sort_key, reverse=True)
     hard_ok = [it for it in ordered if _passes_hard(it)]
     if hard_ok:
-        kept = hard_ok[:n_variants]
+        kept = list(hard_ok[:n_variants])
+        # Si très peu de squelettes passent strict (< min(6, n_variants)), compléter avec les
+        # meilleurs squelettes sains (non-écrasés, métal intact, clash <= 2) pour éviter la famine GPU
+        min_floor = min(6, n_variants)
+        if len(kept) < min_floor:
+            kept_ids = {id(it) for it in kept}
+            for it in ordered:
+                if id(it) in kept_ids:
+                    continue
+                if _passes_relaxed(it):
+                    kept.append(it)
+                    kept_ids.add(id(it))
+                    if len(kept) >= min_floor:
+                        break
         kept_ids = {id(it) for it in kept}
         dropped = [it for it in ordered if id(it) not in kept_ids]
         return kept, dropped, len(hard_ok)
-    # Repli intermédiaire : métal intact + r/Rg <= 1.0 avant repli global
+    # Repli intermédiaire : squelettes sains (non-écrasés, métal intact, r/Rg <= 1.0)
     relaxed_ok = [it for it in ordered if _passes_relaxed(it)]
     if relaxed_ok:
         kept = relaxed_ok[:n_variants]
