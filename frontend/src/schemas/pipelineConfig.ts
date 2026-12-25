@@ -375,6 +375,7 @@ export const mdConfigSchema = z.object({
   n_frames: z.number().int().min(4).max(200),
   check_apo: z.boolean(),
   deprotonate_fluorophore_phenolate: z.boolean(),
+  ecc_charge_scale: z.number().min(0.5).max(1.0),
 });
 
 export const compositeScoringWeightsSchema = z.object({
@@ -654,6 +655,7 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
     n_frames: 20,
     check_apo: true,
     deprotonate_fluorophore_phenolate: true,
+    ecc_charge_scale: 0.75,
   },
   scoring_weights: null,
 };

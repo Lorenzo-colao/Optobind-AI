@@ -3717,6 +3717,71 @@ def test_md_selection_no_unvalidated_rejects_and_maturation_cycle_chaining(tmp_p
     assert v_301_08.sequence.name in used_parents, "Cycle 2 doit chaîner sur le gagnant frais 301_seq_08 plutôt que repartir sur 001_seq_05"
 
 
+def test_openmm_ecc_charge_scaling():
+    """Vérifie la mise à l'échelle ECC 0.75× des ions divalents (+1.50e) et du phénolate (-0.75e)."""
+    import xml.etree.ElementTree as ET
+    from optobind_ai.modules.md_relax import (
+        DEFAULT_ECC_CHARGE_SCALE,
+        _build_metal_ion_xml,
+        build_rdkit_ligand_openmm_xml,
+        deprotonate_fluorogenic_phenolate,
+    )
+    from optobind_ai.utils.config import DEFAULT_CONFIG
+
+    assert DEFAULT_ECC_CHARGE_SCALE == pytest.approx(0.75)
+    assert DEFAULT_CONFIG["md"]["ecc_charge_scale"] == pytest.approx(0.75)
+
+    # 1. Ions métalliques divalents : +2.0 * 0.75 = +1.50e + masses atomiques exactes
+    metal_xml = _build_metal_ion_xml({"CA", "ZN"}, ecc_charge_scale=0.75)
+    m_root = ET.fromstring(metal_xml)
+    masses = {el.attrib["name"]: float(el.attrib["mass"]) for el in m_root.findall(".//AtomTypes/Type")}
+    assert masses["OPTOMET_CA"] == pytest.approx(40.078, abs=1e-3)
+    assert masses["OPTOMET_ZN"] == pytest.approx(65.380, abs=1e-3)
+
+    res_charges = {el.attrib["name"]: float(el.attrib["charge"]) for el in m_root.findall(".//Residues/Residue/Atom")}
+    nb_charges = {el.attrib["type"]: float(el.attrib["charge"]) for el in m_root.findall(".//NonbondedForce/Atom")}
+    assert res_charges["CA"] == pytest.approx(1.50, abs=1e-4)
+    assert res_charges["ZN"] == pytest.approx(1.50, abs=1e-4)
+    assert nb_charges["OPTOMET_CA"] == pytest.approx(1.50, abs=1e-4)
+    assert nb_charges["OPTOMET_ZN"] == pytest.approx(1.50, abs=1e-4)
+
+    # Désactivation ECC (1.0×) -> +2.00e
+    raw_metal_xml = _build_metal_ion_xml({"CA"}, ecc_charge_scale=1.0)
+    raw_nb = {el.attrib["type"]: float(el.attrib["charge"]) for el in ET.fromstring(raw_metal_xml).findall(".//NonbondedForce/Atom")}
+    assert raw_nb["OPTOMET_CA"] == pytest.approx(2.00, abs=1e-4)
+
+    # 2. Ligand phénolate anionique (-1 * 0.75 = -0.75e) vs ligand neutre (0.00e)
+    lig_path = Path("inputs/ligands/DFHBI-1T.sdf")
+    if lig_path.is_file():
+        try:
+            from rdkit import Chem
+        except ImportError:
+            return
+        neutral_mol = Chem.AddHs(Chem.SDMolSupplier(str(lig_path), removeHs=False)[0], addCoords=True)
+        ion_mol, changed = deprotonate_fluorogenic_phenolate(neutral_mol, ph=7.4)
+        assert changed is True and Chem.GetFormalCharge(ion_mol) == -1
+
+        xml_ion, _ = build_rdkit_ligand_openmm_xml(ion_mol, resname="LIG", ecc_charge_scale=0.75)
+        ion_root = ET.fromstring(xml_ion)
+        q_res_ion = [float(el.attrib["charge"]) for el in ion_root.findall(".//Residues/Residue/Atom")]
+        q_nb_ion = [float(el.attrib["charge"]) for el in ion_root.findall(".//NonbondedForce/Atom")]
+        assert sum(q_res_ion) == pytest.approx(-0.75, abs=1e-4)
+        assert sum(q_nb_ion) == pytest.approx(-0.75, abs=1e-4)
+        assert q_res_ion == q_nb_ion
+
+        xml_raw, _ = build_rdkit_ligand_openmm_xml(ion_mol, resname="LIG", ecc_charge_scale=1.0)
+        q_raw = [float(el.attrib["charge"]) for el in ET.fromstring(xml_raw).findall(".//NonbondedForce/Atom")]
+        assert sum(q_raw) == pytest.approx(-1.00, abs=1e-4)
+
+        xml_neu_ecc, _ = build_rdkit_ligand_openmm_xml(neutral_mol, resname="LIG", ecc_charge_scale=0.75)
+        xml_neu_raw, _ = build_rdkit_ligand_openmm_xml(neutral_mol, resname="LIG", ecc_charge_scale=1.0)
+        q_neu_ecc = [float(el.attrib["charge"]) for el in ET.fromstring(xml_neu_ecc).findall(".//NonbondedForce/Atom")]
+        q_neu_raw = [float(el.attrib["charge"]) for el in ET.fromstring(xml_neu_raw).findall(".//NonbondedForce/Atom")]
+        assert sum(q_neu_ecc) == pytest.approx(0.0, abs=1e-4)
+        assert q_neu_ecc == q_neu_raw
+
+
+
 
 
 

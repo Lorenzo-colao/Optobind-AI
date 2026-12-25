@@ -713,6 +713,7 @@ class MDConfig(_BaseCfg):
     n_frames: int = Field(default=20, ge=4, le=200, description="Nombre de snapshots analysés pour RMSD & photophysique dynamique.", json_schema_extra={"stage": "md_reporting", "group": "OpenMM MD", "advanced": True})
     check_apo: bool = Field(default=True, description="Simule aussi l'état OFF (Apo) pour ΔLig_RMSD et ΔPhoto.", json_schema_extra={"stage": "md_reporting", "group": "OpenMM MD", "advanced": False})
     deprotonate_fluorophore_phenolate: bool = Field(default=True, description="Ionise les fluorophores phénoliques acides (DFHBI/DFHO) en phénolate -O⁻ (-1) à pH ≥ 6.8.", json_schema_extra={"stage": "md_reporting", "group": "OpenMM MD", "advanced": True})
+    ecc_charge_scale: float = Field(default=0.75, ge=0.5, le=1.0, description="Facteur ECC (Electronic Continuum Correction) sur ions divalents et fluorophores ionisés en solvant implicite GBn2 (0.75 = recommandé, 1.0 = désactivé).", json_schema_extra={"stage": "md_reporting", "group": "OpenMM MD", "unit": "×", "advanced": True})
 
 
 class CompositeScoringWeights(_BaseCfg):

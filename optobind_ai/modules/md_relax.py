@@ -88,6 +88,22 @@ _AMBER_METAL_RESNAMES: dict[str, tuple[str, float, float, float]] = {
     "NI": ("NI", 2.0, 0.2050, 0.0544),
 }
 
+_METAL_MASS_BY_ELEM: dict[str, float] = {
+    "ZN": 65.380,
+    "CA": 40.078,
+    "MG": 24.305,
+    "FE": 55.845,
+    "MN": 54.938,
+    "CU": 63.546,
+    "CO": 58.933,
+    "NI": 58.693,
+}
+
+# Facteur ECC (Electronic Continuum Correction : 1 / sqrt(eps_el ≈ 1.78) ≈ 0.75)
+# Atténue la sur-liaison électrostatique des ions divalents (+2 -> +1.5) et anions (-1 -> -0.75)
+# en champ de force non-polarisable (Amber14 + solvant implicite GBn2).
+DEFAULT_ECC_CHARGE_SCALE: float = 0.75
+
 
 def is_openmm_available() -> bool:
     """Retourne True si OpenMM est importable dans l'environnement Python actif."""
@@ -621,15 +637,18 @@ def deprotonate_fluorogenic_phenolate(
 
 
 def build_rdkit_ligand_openmm_xml(
-    mol          : Any,
-    resname      : str = "LIG",
-    type_prefix  : str = "L",
+    mol              : Any,
+    resname          : str = "LIG",
+    type_prefix      : str = "L",
+    ecc_charge_scale : float = DEFAULT_ECC_CHARGE_SCALE,
 ) -> tuple[str, list[str]]:
     """
     Construit un fichier XML de champ de force **OpenMM** complet et autonome pour
     **n'importe quelle petite molécule / fluorophore** à partir d'un ``rdkit.Chem.Mol`` 3D
     hydrogéné :
-      - Charges partielles Gasteiger normalisées sur la charge formelle exacte,
+      - Charges partielles Gasteiger normalisées sur la charge formelle exacte
+        (avec correction ECC ``ecc_charge_scale=0.75`` pour les ligands ionisés
+        tels que le phénolate anionique ``-O⁻`` : charge nette ``-0.75e``),
       - Paramètres Lennard-Jones UFF + rayons GBSA (compatibles ``implicit/gbn2`` & ``obc2``),
       - Liaisons harmoniques, angles de valence et dièdres (cycles aromatiques rigides,
         liaisons exocycliques conjuguées réalistes permettant la dynamique TICT).
@@ -648,6 +667,9 @@ def build_rdkit_ligand_openmm_xml(
 
     # Charges Gasteiger robustes normalisées sur la charge formelle totale
     formal_total = float(Chem.GetFormalCharge(mol))
+    ecc_scale = max(0.5, min(1.0, float(ecc_charge_scale)))
+    apply_ecc = abs(formal_total) >= 0.5 and ecc_scale < 0.999
+    target_total = round(formal_total * ecc_scale, 5) if apply_ecc else formal_total
     try:
         AllChem.ComputeGasteigerCharges(mol)
         charges: list[float] = []
@@ -659,9 +681,12 @@ def build_rdkit_ligand_openmm_xml(
 
     if charges:
         corr = (formal_total - sum(charges)) / float(len(charges))
-        charges = [round(q + corr, 5) for q in charges]
+        charges = [q + corr for q in charges]
+        if apply_ecc:
+            charges = [q * ecc_scale for q in charges]
+        charges = [round(q, 5) for q in charges]
         # Ajuster le dernier atome pour que la somme soit exacte à 1e-5 près
-        charges[-1] = round(charges[-1] + (formal_total - sum(charges)), 5)
+        charges[-1] = round(charges[-1] + (target_total - sum(charges)), 5)
 
     # Noms d'atomes uniques <= 4 caractères (strict PDB)
     elem_counts: dict[str, int] = {}
@@ -1077,8 +1102,17 @@ def _write_clean_complex_pdb_for_openmm(
 # 3. Exécution OpenMM (Minimisation L-BFGS + Mini-MD 310 K en solvant implicite)
 # ──────────────────────────────────────────────────────────────────────────────
 
-def _build_metal_ion_xml(metal_elems: set[str]) -> str:
-    """XML complémentaire léger pour garantir la compatibilité des ions métalliques avec amber14 + gbn2."""
+def _build_metal_ion_xml(
+    metal_elems: set[str],
+    *,
+    ecc_charge_scale: float = DEFAULT_ECC_CHARGE_SCALE,
+) -> str:
+    """
+    XML complémentaire léger pour garantir la compatibilité des ions métalliques avec
+    amber14 + gbn2, avec correction ECC (``ecc_charge_scale=0.75`` → ``+1.50e`` pour les
+    cations divalents) et masses atomiques exactes par élément.
+    """
+    scale = max(0.5, min(1.0, float(ecc_charge_scale)))
     root = ET.Element("ForceField")
     at_el = ET.SubElement(root, "AtomTypes")
     res_p = ET.SubElement(root, "Residues")
@@ -1087,31 +1121,35 @@ def _build_metal_ion_xml(metal_elems: set[str]) -> str:
         if m_el not in _AMBER_METAL_RESNAMES:
             continue
         rname, chg, sig, eps = _AMBER_METAL_RESNAMES[m_el]
+        eff_chg = chg * scale
+        mass = _METAL_MASS_BY_ELEM.get(m_el, 65.380)
         tname = f"OPTOMET_{rname}"
-        ET.SubElement(at_el, "Type", name=tname, **{"class": tname}, element=m_el.capitalize(), mass="65.38")
+        ET.SubElement(at_el, "Type", name=tname, **{"class": tname}, element=m_el.capitalize(), mass=f"{mass:.3f}")
         re_el = ET.SubElement(res_p, "Residue", name=rname)
-        ET.SubElement(re_el, "Atom", name=rname, type=tname, charge=f"{chg:.3f}")
-        ET.SubElement(nb_el, "Atom", type=tname, charge=f"{chg:.3f}", sigma=f"{sig:.4f}", epsilon=f"{eps:.4f}")
+        ET.SubElement(re_el, "Atom", name=rname, type=tname, charge=f"{eff_chg:.4f}")
+        ET.SubElement(nb_el, "Atom", type=tname, charge=f"{eff_chg:.4f}", sigma=f"{sig:.4f}", epsilon=f"{eps:.4f}")
     return ET.tostring(root, encoding="unicode")
 
 
 def run_openmm_state_md(
-    src_pdb           : Path,
-    out_dir           : Path,
-    ligand_sdf        : Path | None,
+    src_pdb              : Path,
+    out_dir              : Path,
+    ligand_sdf           : Path | None,
     *,
-    md_ns             : float = 1.0,
-    temperature_k     : float = 310.0,
-    n_frames          : int = 20,
-    strip_metals      : bool = False,
-    expected_heavy    : int | None = None,
-    ph                : float = 7.4,
+    md_ns                : float = 1.0,
+    temperature_k        : float = 310.0,
+    n_frames             : int = 20,
+    strip_metals         : bool = False,
+    expected_heavy       : int | None = None,
+    ph                   : float = 7.4,
     deprotonate_phenolate: bool = True,
-    logger            : logging.Logger | None = None,
+    ecc_charge_scale     : float = DEFAULT_ECC_CHARGE_SCALE,
+    logger               : logging.Logger | None = None,
 ) -> dict[str, Any]:
     """
     Exécute la **minimisation d'énergie OpenMM** puis la **Mini-MD à 310 K** en solvant
-    implicite (OBC2) sur un état (Holo ou Apo) et calcule toutes les métriques dynamiques :
+    implicite (GBn2) avec correction de charges ECC (``0.75×`` par défaut sur ions divalents
+    et fluorophore phénolate) sur un état (Holo ou Apo) et calcule toutes les métriques :
       - ``minimized_pdb``, ``final_pdb``, ``minimized_energy_kj``
       - ``prot_rmsd_a``, ``lig_rmsd_a``, ``photo_mean``, ``clashes_post_min``, ``platform``
     """
@@ -1125,22 +1163,30 @@ def run_openmm_state_md(
 
     _log = logger or logging.getLogger("optobind")
     out_dir.mkdir(parents=True, exist_ok=True)
+    eff_ecc = max(0.5, min(1.0, float(ecc_charge_scale)))
 
-    # 1. Préparer le ligand RDKit + ionisation phénolate (-O⁻ à pH 7.4) + XML dynamique + PDB propre
+    # 1. Préparer le ligand RDKit + ionisation phénolate (-O⁻ à pH 7.4) + ECC + XML dynamique
     lig_mol, lig_resname = _build_aligned_rdkit_ligand_from_pdb(src_pdb, ligand_sdf)
     phenolate_ionized = False
     if lig_mol is not None and deprotonate_phenolate:
         lig_mol, phenolate_ionized = deprotonate_fluorogenic_phenolate(lig_mol, ph=ph)
         if phenolate_ionized:
+            eff_lig_q = -1.0 * eff_ecc
             _log.info(
-                "     ↳ [OpenMM Chimie] Fluorophore %s ionisé en phénolate anionique (-O⁻, charge=-1 à pH %.1f)",
+                "     ↳ [OpenMM Chimie] Fluorophore %s ionisé en phénolate anionique (-O⁻, charge=%.2fe à pH %.1f | ECC %.2f×)",
                 lig_resname,
+                eff_lig_q,
                 ph,
+                eff_ecc,
             )
     lig_xml_str = ""
     lig_atom_names: list[str] = []
     if lig_mol is not None:
-        lig_xml_str, lig_atom_names = build_rdkit_ligand_openmm_xml(lig_mol, resname=lig_resname)
+        lig_xml_str, lig_atom_names = build_rdkit_ligand_openmm_xml(
+            lig_mol,
+            resname=lig_resname,
+            ecc_charge_scale=eff_ecc,
+        )
 
     clean_pdb, metals_found = _write_clean_complex_pdb_for_openmm(
         src_pdb=src_pdb,
@@ -1150,6 +1196,14 @@ def run_openmm_state_md(
         lig_atom_names=lig_atom_names,
         strip_metals=strip_metals,
     )
+    if metals_found and eff_ecc < 0.999:
+        metal_lbls = ",".join(sorted({m[0] for m in metals_found}))
+        _log.info(
+            "     ↳ [OpenMM ECC] Correction électronique %.2f× sur %s (+%.2fe effectif en GBn2)",
+            eff_ecc,
+            metal_lbls,
+            2.0 * eff_ecc,
+        )
 
     # 2. Charger le champ de force Amber14 + GBn2 implicite + XML ligand/métaux
     pdb_obj = app.PDBFile(str(clean_pdb))
@@ -1162,7 +1216,14 @@ def run_openmm_state_md(
         if lig_xml_str:
             srcs.append(io.StringIO(lig_xml_str))
         if include_custom_metals and metals_found:
-            srcs.append(io.StringIO(_build_metal_ion_xml({m[0] for m in metals_found})))
+            srcs.append(
+                io.StringIO(
+                    _build_metal_ion_xml(
+                        {m[0] for m in metals_found},
+                        ecc_charge_scale=eff_ecc,
+                    )
+                )
+            )
         return app.ForceField(*srcs)
 
     ff = _make_ff(include_custom_metals=True, implicit_xml="implicit/gbn2.xml")
@@ -1383,6 +1444,7 @@ def run_openmm_md_validation(
     n_frames = max(4, int(md_cfg.get("n_frames", 20)))
     design_ph = float((cfg.get("design") or {}).get("pH", 7.4))
     deprot_phenolate = bool(md_cfg.get("deprotonate_fluorophore_phenolate", True))
+    ecc_scale = max(0.5, min(1.0, float(md_cfg.get("ecc_charge_scale", DEFAULT_ECC_CHARGE_SCALE))))
 
     meta = extract_biosensor_metadata(target_pdb) if (target_pdb and Path(target_pdb).is_file()) else {}
     is_biosensor = (meta.get("biosensor") is True) or (
@@ -1502,6 +1564,7 @@ def run_openmm_md_validation(
                 expected_heavy=expected_heavy,
                 ph=design_ph,
                 deprotonate_phenolate=deprot_phenolate,
+                ecc_charge_scale=ecc_scale,
                 logger=logger,
             )
             return (cand.sequence.name, state_name), res, None

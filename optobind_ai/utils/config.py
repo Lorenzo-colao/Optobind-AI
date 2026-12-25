@@ -178,6 +178,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "n_frames"         : 20,     # Nombre de snapshots analysés sur la trajectoire
         "check_apo"        : True,   # Simule aussi l'état OFF (Apo) en mode biosenseur (ΔLig_RMSD & ΔPhoto)
         "deprotonate_fluorophore_phenolate": True,  # Ionise DFHBI/DFHBI-1T/DFHO en phénolate (-O⁻, -1) à pH >= 6.8
+        "ecc_charge_scale" : 0.75,   # Correction ECC (0.75× sur ions divalents +2→+1.5 et anions -1→-0.75 en GBn2)
     },
 }
 
