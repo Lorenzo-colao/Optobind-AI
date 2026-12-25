@@ -83,6 +83,28 @@
     scrollbar-width: thin;
     scrollbar-color: var(--border-strong) transparent;
   }
+
+  /* Clearly visible horizontal & vertical slider for wide data tables */
+  .table-scroll-x {
+    scrollbar-width: auto;
+    scrollbar-color: var(--border-strong) var(--bg-track);
+  }
+  .table-scroll-x::-webkit-scrollbar {
+    width: 9px;
+    height: 10px;
+  }
+  .table-scroll-x::-webkit-scrollbar-track {
+    background: var(--bg-track);
+    border-top: 1px solid var(--border);
+  }
+  .table-scroll-x::-webkit-scrollbar-thumb {
+    background-color: var(--border-strong);
+    border: 2px solid var(--bg-track);
+    border-radius: 999px;
+  }
+  .table-scroll-x::-webkit-scrollbar-thumb:hover {
+    background-color: var(--accent);
+  }
 }
 
 /* Clean proportional Inter with aligned OpenType tabular numerals (never boxy typewriter) */
@@ -225,6 +247,17 @@
   .ui-select:focus {
     outline: none;
     border-color: var(--accent);
+  }
+
+  .ui-select option,
+  .ui-select optgroup {
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+  }
+
+  .ui-select optgroup {
+    color: var(--text-muted);
+    font-weight: 600;
   }
 }
 

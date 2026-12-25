@@ -1,32 +1,32 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { useForm, type FieldErrors } from "react-hook-form";
+import { Controller, useForm, type FieldErrors } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import yaml from "js-yaml";
 import {
+  Activity,
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
   Clock,
   Copy,
-  Cpu,
   Download,
-  Flame,
-  Gauge,
+  FlaskConical,
   GitCompare,
+  Loader2,
   MoreHorizontal,
+  Play,
   Save,
   SlidersHorizontal,
-  Terminal,
+  Target,
   Trash2,
   Upload,
-  Zap,
+  X,
 } from "lucide-react";
-import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import { api } from "@/api/client";
-import type { JobStatus, PresetItem } from "@/api/types";
+import type { ExecMode, PresetItem } from "@/api/types";
 import {
   mergePipelineConfig,
   pipelineConfigSchema,
@@ -39,7 +39,6 @@ import {
   Button,
   Dialog,
   DialogContent,
-  PanelHeader,
   cn,
 } from "@/ui/design-system";
 import { ConfigDiffModal } from "./ConfigDiffModal";
@@ -50,7 +49,6 @@ import {
   type GpuProfileId,
 } from "./computeEstimator";
 import { PARAMETER_FIELDS, STAGE_TOGGLE_PATHS } from "./fieldCatalog";
-import { LiveConsole } from "./LiveConsole";
 import { ParameterPanel } from "./ParameterPanel";
 import { PipelineDag } from "./PipelineDag";
 
@@ -88,29 +86,38 @@ function inferGpuProfile(gpuName?: string | null): GpuProfileId | null {
   return null;
 }
 
+const EXEC_MODES: Array<{ id: ExecMode; label: string }> = [
+  { id: "colab", label: "Colab" },
+  { id: "local_wsl", label: "Local" },
+  { id: "dry_run", label: "Dry-Run" },
+];
+
 export function PipelineBuilderView() {
   const queryClient = useQueryClient();
   const mockMode = useStudioStore((s) => s.mockMode);
   const draftConfig = useStudioStore((s) => s.draftConfig);
   const setDraftConfig = useStudioStore((s) => s.setDraftConfig);
-  const activeJobId = useStudioStore((s) => s.activeJobId);
+  const liveJobStatus = useStudioStore((s) => s.liveJobStatus);
+  const setActiveJobId = useStudioStore((s) => s.setActiveJobId);
+  const setActiveJobMeta = useStudioStore((s) => s.setActiveJobMeta);
+  const setLiveJobStatus = useStudioStore((s) => s.setLiveJobStatus);
+  const setLiveJobError = useStudioStore((s) => s.setLiveJobError);
+  const setActiveView = useStudioStore((s) => s.setActiveView);
+  const setColabModalOpen = useStudioStore((s) => s.setColabModalOpen);
 
-  // Default to stage 1 ("boltzgen") so users see a focused, uncluttered form right away
   const [selectedStage, setSelectedStage] = useState<StageId | "all">("boltzgen");
   const [activePresetId, setActivePresetId] = useState<string>("");
   const [activeProfile, setActiveProfile] = useState<"express" | "standard" | "a100_prod" | null>(
     null,
   );
-  const [gpuProfile, setGpuProfile] = useState<GpuProfileId>("a100_40");
-  const [gpuUserPinned, setGpuUserPinned] = useState(false);
+  const [execMode, setExecMode] = useState<ExecMode>(mockMode ? "dry_run" : "colab");
+  const [runIdInput, setRunIdInput] = useState("");
+  const [launching, setLaunching] = useState(false);
+  const [launchError, setLaunchError] = useState<string | null>(null);
   const [diffOpen, setDiffOpen] = useState(false);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [presetName, setPresetName] = useState("");
   const [presetDesc, setPresetDesc] = useState("");
-  const [consoleState, setConsoleState] = useState<"collapsed" | "split" | "expanded">(
-    activeJobId ? "split" : "collapsed",
-  );
-  const [liveJobStatus, setLiveJobStatus] = useState<JobStatus | null>(null);
   const [toastMsg, setToastMsg] = useState<{ tone: "pass" | "fail"; text: string } | null>(null);
 
   const importInputRef = useRef<HTMLInputElement | null>(null);
@@ -166,13 +173,8 @@ export function PipelineBuilderView() {
     staleTime: 15_000,
   });
 
-  // Auto-match GPU estimator to live connected Colab GPU unless user manually picked one
   const detectedGpu = inferGpuProfile(workspaceQuery.data?.colab?.gpu_name);
-  useEffect(() => {
-    if (!gpuUserPinned && detectedGpu) {
-      setGpuProfile(detectedGpu);
-    }
-  }, [detectedGpu, gpuUserPinned]);
+  const effectiveGpuProfile: GpuProfileId = detectedGpu ?? "a100_80";
 
   const presets = presetsQuery.data ?? [];
   const targets = workspaceQuery.data?.targets ?? [];
@@ -187,8 +189,8 @@ export function PipelineBuilderView() {
   );
 
   const estimate = useMemo(
-    () => estimateCampaignCost(watchedConfig, gpuProfile),
-    [watchedConfig, gpuProfile],
+    () => estimateCampaignCost(watchedConfig, effectiveGpuProfile),
+    [watchedConfig, effectiveGpuProfile],
   );
 
   const stageEnabled: Record<StageId, boolean> = useMemo(
@@ -273,6 +275,7 @@ export function PipelineBuilderView() {
     lastSyncedJsonRef.current = JSON.stringify(merged);
     form.reset(merged);
     setDraftConfig(merged);
+    setActivePresetId("");
     setActiveProfile(profile);
     flashToast(
       "pass",
@@ -301,6 +304,57 @@ export function PipelineBuilderView() {
   }, [errorPaths]);
 
   const totalErrors = errorPaths.length;
+
+  const isRunning =
+    liveJobStatus?.status === "running" ||
+    liveJobStatus?.status === "starting" ||
+    liveJobStatus?.status === "queued";
+
+  const handleLaunch = async () => {
+    setLaunchError(null);
+    setLiveJobError(null);
+    setLaunching(true);
+    const currentCfg = form.getValues();
+    const chosenId =
+      runIdInput.trim() ||
+      `camp_${new Date().toISOString().slice(11, 19).replace(/:/g, "")}`;
+    try {
+      const res = await api.startJob({
+        run_id: chosenId,
+        execution_mode: execMode,
+        config: currentCfg,
+        target: currentCfg.inputs.target,
+        ligand: currentCfg.inputs.ligand,
+      });
+      setActiveJobMeta({
+        runId: res.run_id,
+        execMode,
+        target: currentCfg.inputs.target,
+        ligand: currentCfg.inputs.ligand,
+        config: structuredClone(currentCfg),
+        startedAt: Date.now(),
+      });
+      setLiveJobStatus({
+        run_id: res.run_id,
+        mode: mockMode ? "mock" : execMode,
+        status: "starting",
+        stage: "initializing",
+        progress_pct: 0,
+        elapsed_sec: 0,
+        eta_sec: null,
+        logs: [`[INFO] Lancement de la campagne ${res.run_id}…`],
+        next_offset: 0,
+        run_kind: "de_novo",
+      });
+      setActiveJobId(res.run_id);
+      setRunIdInput("");
+      setActiveView("live-run");
+    } catch (err) {
+      setLaunchError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLaunching(false);
+    }
+  };
 
   const applyPreset = (preset: PresetItem) => {
     const merged = mergePipelineConfig(preset.config as unknown as Record<string, unknown>);
@@ -393,14 +447,37 @@ export function PipelineBuilderView() {
     }
   };
 
-  const isRunning =
-    liveJobStatus?.status === "running" ||
-    liveJobStatus?.status === "starting" ||
-    liveJobStatus?.status === "queued";
+  const colabConnected = Boolean(workspaceQuery.data?.colab?.connected);
+  const enabledStageCount = useMemo(
+    () => Object.values(stageEnabled).filter(Boolean).length,
+    [stageEnabled],
+  );
+  const unifiedProfileValue = activeProfile
+    ? `profile:${activeProfile}`
+    : activePresetId
+      ? `preset:${activePresetId}`
+      : "";
+
+  const handleUnifiedProfileChange = (val: string) => {
+    if (!val) {
+      setActiveProfile(null);
+      setActivePresetId("");
+      return;
+    }
+    if (val.startsWith("profile:")) {
+      const id = val.slice("profile:".length) as "express" | "standard" | "a100_prod";
+      applyIntensityProfile(id);
+      return;
+    }
+    if (val.startsWith("preset:")) {
+      const id = val.slice("preset:".length);
+      const preset = presets.find((p) => p.id === id);
+      if (preset) applyPreset(preset);
+    }
+  };
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)]">
-      {/* Hidden file input for Import YAML/JSON */}
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-canvas)]">
       <input
         ref={importInputRef}
         type="file"
@@ -409,12 +486,13 @@ export function PipelineBuilderView() {
         className="hidden"
       />
 
-      {/* Airy Header matching Vue d'ensemble */}
-      <PanelHeader
-        title="Pipeline Studio"
-        subtitle="Configuration des étapes, estimation GPU et lancement des campagnes"
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
+      {/* Top Editorial Command Header — Clear Primary Launch Action */}
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-4 border-b border-[var(--border)] bg-[var(--bg-surface)] px-7 py-4">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="font-[var(--font-display)] text-[20px] font-bold leading-tight tracking-[-0.025em] text-[var(--text-primary)]">
+              Pipeline Studio
+            </h1>
             {toastMsg && (
               <Badge tone={toastMsg.tone}>
                 {toastMsg.tone === "pass" ? (
@@ -425,392 +503,385 @@ export function PipelineBuilderView() {
                 {toastMsg.text}
               </Badge>
             )}
-
-            {totalErrors > 0 ? (
+            {totalErrors > 0 && (
               <Badge tone="fail" mono>
                 <AlertCircle className="h-3 w-3" />
                 {totalErrors} erreur{totalErrors > 1 ? "s" : ""}
               </Badge>
-            ) : (
-              <Badge tone="pass">
-                <CheckCircle2 className="h-3 w-3" />
-                Valide
-              </Badge>
             )}
-
-            {/* Single tidy Actions menu (replaces 7 noisy toolbar buttons) */}
-            <Popover.Root>
-              <Popover.Trigger asChild>
-                <Button variant="secondary" size="sm">
-                  <MoreHorizontal className="h-3.5 w-3.5" />
-                  <span>Config</span>
-                  <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
-                </Button>
-              </Popover.Trigger>
-              <Popover.Portal>
-                <Popover.Content
-                  align="end"
-                  sideOffset={6}
-                  className="z-50 w-[215px] rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5 text-[12.5px] text-[var(--text-primary)]"
-                  style={{ boxShadow: "var(--shadow-popover)" }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPresetName(activePreset?.source === "user" ? activePreset.name : "");
-                      setPresetDesc(activePreset?.description || "");
-                      setSaveDialogOpen(true);
-                    }}
-                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left hover:bg-[var(--bg-hover)]"
-                  >
-                    <Save className="h-3.5 w-3.5 text-[var(--accent)]" />
-                    <span>Sauvegarder en preset</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleDuplicateActive}
-                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left hover:bg-[var(--bg-hover)]"
-                  >
-                    <Copy className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                    <span>Dupliquer la config</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={presets.length === 0}
-                    onClick={() => setDiffOpen(true)}
-                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left hover:bg-[var(--bg-hover)] disabled:opacity-40"
-                  >
-                    <GitCompare className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                    <span>Comparer avec un preset</span>
-                  </button>
-                  {activePreset?.source === "user" && (
-                    <button
-                      type="button"
-                      onClick={handleDeleteActive}
-                      className="flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[var(--status-fail)] hover:bg-[var(--status-fail-soft)]"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      <span>Supprimer ce preset</span>
-                    </button>
-                  )}
-
-                  <div className="my-1.5 h-px bg-[var(--border)]" />
-
-                  <button
-                    type="button"
-                    onClick={() => importInputRef.current?.click()}
-                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left hover:bg-[var(--bg-hover)]"
-                  >
-                    <Upload className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                    <span>Importer YAML / JSON</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleExportYaml}
-                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left hover:bg-[var(--bg-hover)]"
-                  >
-                    <Download className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                    <span>Exporter YAML</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleExportJson}
-                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left hover:bg-[var(--bg-hover)]"
-                  >
-                    <Download className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                    <span>Exporter JSON</span>
-                  </button>
-                </Popover.Content>
-              </Popover.Portal>
-            </Popover.Root>
-
-            <Button
-              variant={consoleState !== "collapsed" ? "primary" : "secondary"}
-              size="sm"
-              onClick={() =>
-                setConsoleState((s) => (s === "collapsed" ? "split" : "collapsed"))
-              }
-            >
-              <Terminal className="h-3.5 w-3.5" />
-              <span>Console</span>
-              {isRunning && (
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />
-              )}
-            </Button>
           </div>
-        }
-      />
+          <p className="text-[12.5px] leading-snug text-[var(--text-secondary)]">
+            Choisissez votre cible, ajustez les étapes actives et lancez la campagne GPU.
+          </p>
+        </div>
 
-      {/* Top 2-Card Bento Summary Row (same calm rhythm as Vue d'ensemble) */}
-      <section className="mx-6 mb-4 grid shrink-0 grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* Left Card (6 cols): Preset & Intensity Profile */}
-        <div className="bento-card flex flex-col justify-between gap-3 p-4 lg:col-span-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <div className="flex h-7 w-7 items-center justify-center rounded-[8px] bg-[var(--accent-soft)] text-[var(--accent)]">
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-              </div>
-              <span className="text-[13.5px] font-semibold text-[var(--text-primary)]">
-                Preset &amp; Intensité
-              </span>
-            </div>
-
-            <select
-              value={activePresetId}
-              onChange={(e) => {
-                const id = e.target.value;
-                const p = presets.find((x) => x.id === id);
-                if (p) applyPreset(p);
-                else setActivePresetId("");
-              }}
-              aria-label="Sélectionner un preset"
-              className="h-8 min-w-[200px] max-w-[260px] rounded-[9px] border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[12px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+        {/* Clean Launch Controls directly in Header (Zero Console Drawer!) */}
+        <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+          {isRunning && (
+            <button
+              type="button"
+              onClick={() => setActiveView("live-run")}
+              className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-[9px] bg-[var(--accent-soft)] px-3 text-[12.5px] font-medium text-[var(--accent)] transition-opacity hover:opacity-90"
             >
-              <option value="">Brouillon personnalisé</option>
-              {presets.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </div>
+              <Activity className="h-3.5 w-3.5 animate-pulse" />
+              <span>Run en cours →</span>
+            </button>
+          )}
 
-          <div className="grid grid-cols-3 gap-2">
-            {(
-              [
-                {
-                  id: "express",
-                  label: "Express",
-                  meta: "3 sq. · rapide",
-                  icon: Zap,
-                  color: "var(--status-warn)",
-                },
-                {
-                  id: "standard",
-                  label: "Standard",
-                  meta: "6 sq. · équilibré",
-                  icon: Gauge,
-                  color: "var(--accent)",
-                },
-                {
-                  id: "a100_prod",
-                  label: "Production",
-                  meta: "12 sq. · complet",
-                  icon: Flame,
-                  color: "var(--status-pass)",
-                },
-              ] as const
-            ).map((p) => {
-              const Icon = p.icon;
-              const isSelected = activeProfile === p.id;
+          {/* Execution Target Segmented Control */}
+          <div className="seg-track" role="radiogroup" aria-label="Mode d'exécution">
+            {EXEC_MODES.map((m) => {
+              const active = execMode === m.id;
               return (
                 <button
-                  key={p.id}
+                  key={m.id}
                   type="button"
-                  onClick={() => applyIntensityProfile(p.id)}
-                  className={cn(
-                    "flex cursor-pointer items-center gap-2.5 rounded-[10px] border px-3 py-2 text-left transition-all",
-                    isSelected
-                      ? "border-[var(--accent)]/50 bg-[var(--accent-soft)]"
-                      : "border-transparent bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)]",
-                  )}
+                  role="radio"
+                  aria-checked={active}
+                  data-active={active}
+                  onClick={() => setExecMode(m.id)}
+                  className="seg-item h-7 px-2.5 text-[12px]"
                 >
-                  <Icon className="h-4 w-4 shrink-0" style={{ color: p.color }} />
-                  <div className="min-w-0">
-                    <div className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
-                      {p.label}
-                    </div>
-                    <div className="truncate text-[11px] text-[var(--text-muted)]">{p.meta}</div>
-                  </div>
+                  {m.id === "colab" && (
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 rounded-full",
+                        colabConnected ? "bg-[var(--status-pass)]" : "bg-[var(--text-muted)]/50",
+                      )}
+                    />
+                  )}
+                  <span>{m.label}</span>
                 </button>
               );
             })}
           </div>
+
+          {/* Tidy Config & Presets Menu */}
+          <Popover.Root>
+            <Popover.Trigger asChild>
+              <Button variant="secondary" size="sm" className="h-9 px-3 text-[12.5px]">
+                <MoreHorizontal className="h-3.5 w-3.5" />
+                <span>Config</span>
+                <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+              </Button>
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content
+                align="end"
+                sideOffset={6}
+                className="z-50 w-[240px] rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-2 text-[13px] text-[var(--text-primary)]"
+                style={{ boxShadow: "var(--shadow-popover)" }}
+              >
+                <div className="px-2.5 py-1.5">
+                  <label className="mb-1 block text-[11.5px] font-medium text-[var(--text-muted)]">
+                    Nom du run (optionnel)
+                  </label>
+                  <input
+                    type="text"
+                    value={runIdInput}
+                    onChange={(e) => setRunIdInput(e.target.value)}
+                    placeholder="Auto (ex. camp_180512)"
+                    className="font-mono-num h-8 w-full rounded-[8px] border border-[var(--border)] bg-[var(--bg-track)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </div>
+
+                <div className="my-1.5 h-px bg-[var(--border)]" />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPresetName(activePreset?.source === "user" ? activePreset.name : "");
+                    setPresetDesc(activePreset?.description || "");
+                    setSaveDialogOpen(true);
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[12.5px] hover:bg-[var(--bg-hover)]"
+                >
+                  <Save className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  <span>Sauvegarder en preset</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDuplicateActive}
+                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[12.5px] hover:bg-[var(--bg-hover)]"
+                >
+                  <Copy className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  <span>Dupliquer la config</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={presets.length === 0}
+                  onClick={() => setDiffOpen(true)}
+                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[12.5px] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                >
+                  <GitCompare className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  <span>Comparer avec un preset</span>
+                </button>
+                {activePreset?.source === "user" && (
+                  <button
+                    type="button"
+                    onClick={handleDeleteActive}
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[12.5px] text-[var(--status-fail)] hover:bg-[var(--status-fail-soft)]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Supprimer ce preset</span>
+                  </button>
+                )}
+
+                <div className="my-1.5 h-px bg-[var(--border)]" />
+
+                <button
+                  type="button"
+                  onClick={() => importInputRef.current?.click()}
+                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[12.5px] hover:bg-[var(--bg-hover)]"
+                >
+                  <Upload className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  <span>Importer YAML / JSON</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportYaml}
+                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[12.5px] hover:bg-[var(--bg-hover)]"
+                >
+                  <Download className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  <span>Exporter YAML</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportJson}
+                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[12.5px] hover:bg-[var(--bg-hover)]"
+                >
+                  <Download className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  <span>Exporter JSON</span>
+                </button>
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
+
+          {/* Primary Campaign Launch CTA */}
+          <Button
+            variant="primary"
+            size="sm"
+            className="h-9 px-4 text-[13px] font-semibold"
+            onClick={handleLaunch}
+            disabled={launching || totalErrors > 0}
+          >
+            {launching ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Play className="h-3.5 w-3.5 fill-current" />
+            )}
+            <span>{launching ? "Lancement…" : "Lancer la campagne"}</span>
+          </Button>
         </div>
+      </header>
 
-        {/* Right Card (6 cols): Calibrated GPU Runtime & VRAM Estimator */}
-        <div className="bento-card flex flex-col justify-between gap-2.5 p-4 lg:col-span-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-3">
-              <div className="flex items-baseline gap-2">
-                <Clock className="h-4 w-4 self-center text-[var(--accent)]" />
-                <span className="font-display-num text-[22px] font-bold leading-none tracking-[-0.025em] text-[var(--text-primary)]">
-                  {formatEstDuration(estimate.totalMinutes)}
-                </span>
-              </div>
-
-              <Badge
-                tone={
-                  estimate.vramRisk === "oom"
-                    ? "fail"
-                    : estimate.vramRisk === "tight"
-                      ? "warn"
-                      : "pass"
-                }
-                mono
-              >
-                VRAM ~{estimate.peakVramGb} / {GPU_PROFILES[gpuProfile].vramGb} Go
-              </Badge>
+      {/* Main Content */}
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden px-7 py-4">
+        {/* Launch Error Banner (only visible on launch failure, with quick Colab action if relevant) */}
+        {launchError && (
+          <div className="flex shrink-0 items-center justify-between gap-3 rounded-[10px] border border-[var(--status-fail)]/30 bg-[var(--status-fail-soft)] px-4 py-2.5 text-[12.5px] text-[var(--status-fail)]">
+            <div className="flex min-w-0 items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span className="truncate">{launchError}</span>
             </div>
-
-            <label className="flex items-center gap-1.5">
-              <Cpu className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-              <select
-                value={gpuProfile}
-                onChange={(e) => {
-                  setGpuUserPinned(true);
-                  setGpuProfile(e.target.value as GpuProfileId);
-                }}
-                aria-label="Profil GPU pour estimation"
-                className="font-mono-num h-7 rounded-[8px] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-              >
-                {Object.values(GPU_PROFILES).map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-
-          {/* Slim runtime breakdown bar + compact throughput flow */}
-          <div className="space-y-1.5">
-            <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
-              {estimate.slices.map((s) => (
-                <div
-                  key={s.stage}
-                  style={{ width: `${s.pct}%`, backgroundColor: s.color }}
-                  title={`${s.label} : ${formatEstDuration(s.minutes)} (${Math.round(s.pct)}%)`}
-                  className="h-full transition-all duration-200"
-                />
-              ))}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[var(--text-muted)]">
-              <div className="font-mono-num flex flex-wrap items-center gap-1.5">
-                <span>
-                  <strong className="text-[var(--text-primary)]">{estimate.scaffoldsDiffused}</strong>{" "}
-                  diff.
-                </span>
-                <span>→</span>
-                <span>
-                  <strong className="text-[var(--text-primary)]">{estimate.scaffoldsKept}</strong> sq.
-                </span>
-                <span>→</span>
-                <span>
-                  <strong className="text-[var(--text-primary)]">{estimate.chaiCandidates}</strong>{" "}
-                  Chai-1
-                </span>
-                {estimate.boltz2Candidates > 0 && (
-                  <>
-                    <span>→</span>
-                    <span>
-                      <strong className="text-[var(--text-primary)]">
-                        {estimate.boltz2Candidates}
-                      </strong>{" "}
-                      B2
-                    </span>
-                  </>
-                )}
-                {estimate.mdSimulations > 0 && (
-                  <>
-                    <span>→</span>
-                    <span>
-                      <strong className="text-[var(--status-pass)]">{estimate.mdSimulations}</strong>{" "}
-                      MD
-                    </span>
-                  </>
-                )}
-              </div>
-
-              {estimate.warnings.length > 0 && (
-                <span className="inline-flex items-center gap-1 text-[11px] text-[var(--status-warn)]">
-                  <AlertTriangle className="h-3 w-3 shrink-0" />
-                  <span className="truncate max-w-[260px]" title={estimate.warnings.join(" · ")}>
-                    {estimate.warnings[0]}
-                  </span>
-                </span>
+            <div className="flex shrink-0 items-center gap-2">
+              {launchError.toLowerCase().includes("colab") && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="h-7 px-2.5 text-[11.5px]"
+                  onClick={() => setColabModalOpen(true)}
+                >
+                  Connecter Colab
+                </Button>
               )}
+              <button
+                type="button"
+                onClick={() => setLaunchError(null)}
+                className="cursor-pointer rounded-md p-1 hover:bg-[var(--status-fail)]/15"
+                aria-label="Fermer l'alerte"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
           </div>
-        </div>
-      </section>
+        )}
 
-      {/* Main 2-Column Bento Workspace: Vertical Stepper (Left) + Settings & Console (Right) */}
-      <div className="flex min-h-0 flex-1 gap-4 overflow-hidden px-6 pb-5">
-        {consoleState !== "expanded" && (
-          <div className="hidden h-full w-[264px] shrink-0 md:block">
+        {/* Unified Single-Surface Campaign Setup Ribbon */}
+        <section className="bento-card shrink-0 overflow-hidden">
+          <div className="grid grid-cols-1 divide-y divide-[var(--border)]/70 lg:grid-cols-12 lg:divide-x lg:divide-y-0">
+            {/* Segment 1 (6 cols): Target PDB & Fluorophore SDF */}
+            <div className="flex flex-col justify-between gap-3 px-5 py-4 lg:col-span-6">
+              <div className="flex items-center justify-between text-[12px] font-medium text-[var(--text-secondary)]">
+                <span>Système cible</span>
+                <span className="font-mono-num text-[11.5px] text-[var(--text-muted)]">
+                  {watchedConfig.design.min_length}–{watchedConfig.design.max_length} AA · pH {watchedConfig.design.pH}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <Controller
+                  control={form.control}
+                  name="inputs.target"
+                  render={({ field }) => {
+                    const curVal = String(field.value ?? "");
+                    const hasCur = targets.some((t) => t.path === curVal);
+                    return (
+                      <label className="min-w-0">
+                        <span className="mb-1 flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-muted)]">
+                          <Target className="h-3 w-3 text-[var(--accent)]" />
+                          Cible PDB
+                        </span>
+                        <select
+                          value={hasCur ? curVal : ""}
+                          onChange={(e) => {
+                            if (e.target.value) field.onChange(e.target.value);
+                          }}
+                          className="ui-select font-mono-num h-9 w-full truncate px-2.5 text-[12.5px]"
+                        >
+                          {!hasCur && (
+                            <option value="">
+                              {curVal ? curVal.split(/[\\/]/).pop() : "— Choisir PDB —"}
+                            </option>
+                          )}
+                          {targets.map((t) => (
+                            <option key={t.path} value={t.path}>
+                              {t.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    );
+                  }}
+                />
+
+                <Controller
+                  control={form.control}
+                  name="inputs.ligand"
+                  render={({ field }) => {
+                    const curVal = String(field.value ?? "");
+                    const hasCur = ligands.some((l) => l.path === curVal);
+                    return (
+                      <label className="min-w-0">
+                        <span className="mb-1 flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-muted)]">
+                          <FlaskConical className="h-3 w-3 text-[var(--status-pass)]" />
+                          Fluorophore SDF
+                        </span>
+                        <select
+                          value={hasCur ? curVal : ""}
+                          onChange={(e) => field.onChange(e.target.value)}
+                          className="ui-select font-mono-num h-9 w-full truncate px-2.5 text-[12.5px]"
+                        >
+                          <option value="">Auto (embarqué PDB)</option>
+                          {curVal && !hasCur && (
+                            <option value={curVal}>{curVal.split(/[\\/]/).pop()}</option>
+                          )}
+                          {ligands.map((l) => (
+                            <option key={l.path} value={l.path}>
+                              {l.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    );
+                  }}
+                />
+              </div>
+            </div>
+
+            {/* Segment 2 (4 cols): Unified Profile & Preset Dropdown */}
+            <div className="flex flex-col justify-between gap-3 px-5 py-4 lg:col-span-4">
+              <div className="flex items-center justify-between gap-2 text-[12px] font-medium text-[var(--text-secondary)]">
+                <span className="inline-flex items-center gap-1.5">
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  Profil de campagne
+                </span>
+                <span className="font-mono-num text-[11.5px] text-[var(--text-muted)]">
+                  {watchedConfig.design.n_variants} sq. · {enabledStageCount}/11 étapes
+                </span>
+              </div>
+
+              <label className="min-w-0">
+                <span className="mb-1 block text-[11.5px] font-medium text-[var(--text-muted)]">
+                  Profil ou preset
+                </span>
+                <select
+                  value={unifiedProfileValue}
+                  onChange={(e) => handleUnifiedProfileChange(e.target.value)}
+                  aria-label="Choisir un profil de campagne ou un preset"
+                  className="ui-select h-9 w-full truncate px-2.5 text-[12.5px] font-medium"
+                >
+                  <option value="">Personnalisé</option>
+                  <optgroup label="Profils rapides">
+                    <option value="profile:express">Express — 3 squelettes</option>
+                    <option value="profile:standard">Standard — 6 squelettes</option>
+                    <option value="profile:a100_prod">Production — 12 squelettes</option>
+                  </optgroup>
+                  {presets.length > 0 && (
+                    <optgroup label="Presets enregistrés">
+                      {presets.map((p) => (
+                        <option key={p.id} value={`preset:${p.id}`}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+              </label>
+            </div>
+
+            {/* Segment 3 (2 cols): Minimal Calibrated Duration & Auto-VRAM Readout */}
+            <div className="flex flex-col justify-between gap-2 px-5 py-4 lg:col-span-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[12px] font-medium text-[var(--text-secondary)]">
+                  <Clock className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  Estimation
+                </span>
+                {estimate.warnings.length > 0 && (
+                  <span
+                    className="inline-flex shrink-0 items-center text-[var(--status-warn)]"
+                    title={estimate.warnings.join(" · ")}
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                  </span>
+                )}
+              </div>
+
+              <div className="font-display-num text-[24px] font-bold leading-none tracking-[-0.03em] text-[var(--text-primary)]">
+                {formatEstDuration(estimate.totalMinutes).replace(/^~/, "")}
+              </div>
+
+              <div className="font-mono-num truncate text-[12px] text-[var(--text-muted)]">
+                ~{estimate.peakVramGb} Go VRAM ·{" "}
+                <span className="text-[var(--text-secondary)]">
+                  {detectedGpu ? GPU_PROFILES[detectedGpu].label : "auto"}
+                </span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Main 2-Column Full-Height Configuration Workspace (Zero Console Clutter!) */}
+        <div className="flex min-h-0 flex-1 gap-4 overflow-hidden">
+          <div className="hidden h-full w-[248px] shrink-0 md:block xl:w-[272px]">
             <PipelineDag
               selectedStage={selectedStage}
               onSelectStage={setSelectedStage}
               stageEnabled={stageEnabled}
               onToggleStage={handleToggleStage}
               errorsByStage={errorsByStage}
-              activeJobStatus={liveJobStatus}
             />
           </div>
-        )}
 
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden">
-          {consoleState === "collapsed" ? (
-            <>
-              <div className="bento-card flex min-h-0 flex-1 flex-col overflow-hidden">
-                <ParameterPanel
-                  form={form}
-                  selectedStage={selectedStage}
-                  targets={targets}
-                  ligands={ligands}
-                  errorsByStage={errorsByStage}
-                />
-              </div>
-              <div className="bento-card shrink-0 overflow-hidden">
-                <LiveConsole
-                  draftConfig={watchedConfig}
-                  isValid={totalErrors === 0}
-                  collapsed
-                  onToggleCollapse={() => setConsoleState("split")}
-                  onJobStatusChange={setLiveJobStatus}
-                />
-              </div>
-            </>
-          ) : consoleState === "expanded" ? (
-            <div className="bento-card flex min-h-0 flex-1 flex-col overflow-hidden">
-              <LiveConsole
-                draftConfig={watchedConfig}
-                isValid={totalErrors === 0}
-                expanded
-                onToggleCollapse={() => setConsoleState("collapsed")}
-                onToggleExpand={() => setConsoleState("split")}
-                onJobStatusChange={setLiveJobStatus}
-              />
-            </div>
-          ) : (
-            <PanelGroup direction="vertical" autoSaveId="optobind-pipeline-v-v4">
-              <Panel defaultSize={58} minSize={24}>
-                <div className="bento-card flex h-full min-h-0 flex-col overflow-hidden">
-                  <ParameterPanel
-                    form={form}
-                    selectedStage={selectedStage}
-                    targets={targets}
-                    ligands={ligands}
-                    errorsByStage={errorsByStage}
-                  />
-                </div>
-              </Panel>
-              <PanelResizeHandle />
-              <Panel defaultSize={42} minSize={20}>
-                <div className="bento-card flex h-full min-h-0 flex-col overflow-hidden">
-                  <LiveConsole
-                    draftConfig={watchedConfig}
-                    isValid={totalErrors === 0}
-                    onToggleCollapse={() => setConsoleState("collapsed")}
-                    onToggleExpand={() => setConsoleState("expanded")}
-                    onJobStatusChange={setLiveJobStatus}
-                  />
-                </div>
-              </Panel>
-            </PanelGroup>
-          )}
+          <div className="bento-card flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            <ParameterPanel
+              form={form}
+              selectedStage={selectedStage}
+              targets={targets}
+              ligands={ligands}
+              errorsByStage={errorsByStage}
+            />
+          </div>
         </div>
       </div>
 
@@ -820,29 +891,29 @@ export function PipelineBuilderView() {
           title="Enregistrer un preset"
           description="Sauvegardez l'ensemble de vos paramètres courants pour une reproductibilité totale."
         >
-          <div className="space-y-3">
+          <div className="space-y-3.5">
             <div>
-              <label className="mb-1 block text-[12px] font-medium text-[var(--text-secondary)]">
+              <label className="mb-1.5 block text-[12.5px] font-medium text-[var(--text-secondary)]">
                 Nom du preset
               </label>
               <input
                 type="text"
                 value={presetName}
                 onChange={(e) => setPresetName(e.target.value)}
-                placeholder="ex. Biosenseur Zn²⁺ Production"
-                className="h-[var(--control-height)] w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[12.5px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                placeholder="ex. Biosenseur Ca²⁺ Production"
+                className="h-9 w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-control)] px-3 text-[13px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
               />
             </div>
             <div>
-              <label className="mb-1 block text-[12px] font-medium text-[var(--text-secondary)]">
+              <label className="mb-1.5 block text-[12.5px] font-medium text-[var(--text-secondary)]">
                 Description (optionnelle)
               </label>
               <textarea
                 rows={2}
                 value={presetDesc}
                 onChange={(e) => setPresetDesc(e.target.value)}
-                placeholder="Objectif scientifique, compromis vitesse / précision..."
-                className="w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-2 text-[12.5px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                placeholder="Objectif scientifique, compromis vitesse / précision…"
+                className="w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-control)] px-3 py-2 text-[13px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
               />
             </div>
             <div className="flex justify-end gap-2 pt-2">

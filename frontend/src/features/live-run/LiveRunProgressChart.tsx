@@ -699,6 +699,15 @@ function buildStageChartSpec(
     };
   }
 
+  if (!telemetry.mdExecuted && telemetry.candidates.length > 0) {
+    return {
+      title: "Rapport final — Synthèse pLDDT vs mRMSD",
+      subtitle: "Aucune simulation MD 310 K sur ce run — vue consolidée des candidats exportés",
+      emptyMessage: "Aucun candidat structuré dans le rapport final.",
+      option: buildPlddtMrmsdScatter(telemetry.candidates, c),
+    };
+  }
+
   return {
     title: "OpenMM MD 310 K — Dynamique Moléculaire",
     subtitle: "Comparaison de stabilité du fluorophore entre états Holo et Apo",
@@ -772,10 +781,10 @@ export function LiveRunProgressChart({ stage, telemetry }: LiveRunProgressChartP
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <h3 className="truncate text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+          <h3 className="font-[var(--font-display)] truncate text-[15px] font-semibold leading-snug tracking-[-0.015em] text-[var(--text-primary)]">
             {spec.title}
           </h3>
-          <p className="truncate text-[11.5px] text-[var(--text-muted)]">{spec.subtitle}</p>
+          <p className="mt-0.5 truncate text-[12.5px] leading-snug text-[var(--text-secondary)]">{spec.subtitle}</p>
         </div>
 
         {telemetry.candidates.length > 0 && (
@@ -784,15 +793,15 @@ export function LiveRunProgressChart({ stage, telemetry }: LiveRunProgressChartP
               type="button"
               data-active={!showGlobal}
               onClick={() => setShowGlobal(false)}
-              className="seg-item h-6 px-2.5 text-[11px]"
+              className="seg-item h-7 px-2.5 text-[12px]"
             >
-              Étape : {stage.shortLabel}
+              {stage.shortLabel}
             </button>
             <button
               type="button"
               data-active={showGlobal}
               onClick={() => setShowGlobal(true)}
-              className="seg-item h-6 px-2.5 text-[11px]"
+              className="seg-item h-7 px-2.5 text-[12px]"
             >
               Nuage 3D global
             </button>

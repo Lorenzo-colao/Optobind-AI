@@ -16,7 +16,6 @@ import {
   RotateCcw,
   Search,
   SlidersHorizontal,
-  Sparkles,
 } from "lucide-react";
 import type { LigandFileInfo, TargetFileInfo } from "@/api/types";
 import {
@@ -85,16 +84,12 @@ function FieldRow({
     return (
       <div
         className={cn(
-          "flex items-center justify-between gap-4 rounded-[10px] px-3.5 py-2.5 transition-colors",
-          error
-            ? "bg-[var(--status-fail-soft)]/40 ring-1 ring-[var(--status-fail)]/40"
-            : isModified
-              ? "bg-[var(--accent-soft)]/45"
-              : "bg-[var(--bg-subtle)]/70",
+          "flex items-center justify-between gap-4 py-3 transition-colors",
+          error && "rounded-[9px] bg-[var(--status-fail-soft)]/35 px-3",
         )}
       >
         <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
             {isModified && (
               <span
                 className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]"
@@ -103,24 +98,24 @@ function FieldRow({
             )}
             <label
               htmlFor={def.path}
-              className="truncate text-[12.5px] font-medium text-[var(--text-primary)]"
+              className="truncate text-[13px] font-medium text-[var(--text-primary)]"
             >
               {def.label}
             </label>
             <InfoTooltip
               content={
                 <div className="space-y-1">
-                  <div className="font-code text-[10.5px] text-[var(--text-muted)]">{def.path}</div>
+                  <div className="font-code text-[11px] text-[var(--text-muted)]">{def.path}</div>
                   <div>{def.description}</div>
                 </div>
               }
             >
-              <span className="inline-flex h-4 w-4 shrink-0 cursor-help items-center justify-center rounded-full bg-[var(--bg-hover)] text-[10px] font-medium text-[var(--text-muted)]">
+              <span className="inline-flex h-4 w-4 shrink-0 cursor-help items-center justify-center rounded-full text-[11px] text-[var(--text-muted)]/80 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]">
                 ?
               </span>
             </InfoTooltip>
           </div>
-          <p className="mt-0.5 truncate text-[11.5px] text-[var(--text-muted)]">
+          <p className="mt-0.5 text-[12px] leading-snug text-[var(--text-muted)]">
             {def.description}
           </p>
         </div>
@@ -157,12 +152,8 @@ function FieldRow({
   return (
     <div
       className={cn(
-        "flex flex-col gap-1.5 rounded-[10px] px-3.5 py-2.5 transition-colors",
-        error
-          ? "bg-[var(--status-fail-soft)]/35 ring-1 ring-[var(--status-fail)]/40"
-          : isModified
-            ? "bg-[var(--accent-soft)]/35"
-            : "bg-[var(--bg-subtle)]/65",
+        "flex flex-col gap-1.5",
+        error && "rounded-[9px] bg-[var(--status-fail-soft)]/30 p-2.5 ring-1 ring-[var(--status-fail)]/35",
       )}
     >
       <div className="flex items-center justify-between gap-2">
@@ -175,19 +166,19 @@ function FieldRow({
           )}
           <label
             htmlFor={def.path}
-            className="truncate text-[12.5px] font-medium text-[var(--text-primary)]"
+            className="truncate text-[13px] font-medium text-[var(--text-primary)]"
           >
             {def.label}
           </label>
           <InfoTooltip
             content={
               <div className="space-y-1">
-                <div className="font-code text-[10.5px] text-[var(--text-muted)]">{def.path}</div>
+                <div className="font-code text-[11px] text-[var(--text-muted)]">{def.path}</div>
                 <div>{def.description}</div>
               </div>
             }
           >
-            <span className="inline-flex h-4 w-4 shrink-0 cursor-help items-center justify-center rounded-full bg-[var(--bg-hover)] text-[10px] font-medium text-[var(--text-muted)]">
+            <span className="inline-flex h-4 w-4 shrink-0 cursor-help items-center justify-center rounded-full text-[11px] text-[var(--text-muted)]/80 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]">
               ?
             </span>
           </InfoTooltip>
@@ -202,11 +193,11 @@ function FieldRow({
               aria-label={`Réinitialiser ${def.label}`}
               className="cursor-pointer rounded-md p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
             >
-              <RotateCcw className="h-3 w-3" />
+              <RotateCcw className="h-3.5 w-3.5" />
             </button>
           )}
           {def.unit && (
-            <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
+            <span className="font-mono-num text-[11.5px] text-[var(--text-muted)]">
               {def.unit}
             </span>
           )}
@@ -218,7 +209,7 @@ function FieldRow({
         name={def.path}
         render={({ field }) => {
           const inputClass =
-            "font-mono-num h-[var(--control-height)] w-full rounded-[8px] border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors focus:border-[var(--accent)] focus:outline-none";
+            "font-mono-num h-9 w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-control)] px-3 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors hover:border-[var(--border-strong)] focus:border-[var(--accent)] focus:bg-[var(--bg-surface)] focus:outline-none";
 
           if (def.kind === "select") {
             return (
@@ -358,16 +349,9 @@ export function ParameterPanel({
   const minLength = watchedConfig.design.min_length;
   const maxLength = watchedConfig.design.max_length;
   const scoringWeights = watchedConfig.scoring_weights;
-  const currentTargetPath = watchedConfig.inputs.target;
-  const currentContigs = watchedConfig.rfdiffusion.contigs;
 
   const lengthErr =
     getFieldError(form, "design.min_length") || getFieldError(form, "design.max_length");
-
-  const selectedTargetInfo = useMemo(
-    () => targets.find((t) => t.path === currentTargetPath) ?? null,
-    [targets, currentTargetPath],
-  );
 
   const modifiedPaths = useMemo(() => {
     const set = new Set<string>();
@@ -455,7 +439,7 @@ export function ParameterPanel({
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)]">
       {/* Clean single-row parameter toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border)] px-5 py-3">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border)] px-6 py-3">
         <div className="flex flex-1 flex-wrap items-center gap-2">
           <div className="relative min-w-[200px] max-w-[300px] flex-1">
             <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
@@ -464,41 +448,35 @@ export function ParameterPanel({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Rechercher un paramètre…"
-              className="h-8 w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-subtle)] pr-3 pl-8 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:bg-[var(--bg-surface)] focus:outline-none"
+              className="h-8 w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-track)] pr-3 pl-8.5 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:bg-[var(--bg-surface)] focus:outline-none"
             />
           </div>
 
           <button
             type="button"
+            data-active={onlyModified}
             onClick={() => setOnlyModified((v) => !v)}
-            className={cn(
-              "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[9px] border px-3 text-[12px] font-medium transition-colors",
-              onlyModified
-                ? "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
-                : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-            )}
+            className="pill-toggle h-8 text-[12px]"
           >
             <Filter className="h-3.5 w-3.5" />
             <span>Modifiés</span>
-            <span className="font-mono-num rounded-full bg-[var(--bg-surface)] px-1.5 text-[10.5px]">
-              {modifiedPaths.size}
-            </span>
+            {modifiedPaths.size > 0 && (
+              <span className="font-mono-num text-[11px] opacity-80">
+                {modifiedPaths.size}
+              </span>
+            )}
           </button>
         </div>
 
         <div className="flex items-center gap-2">
           <button
             type="button"
+            data-active={showScoringWeights}
             onClick={() => {
               setViewMode("form");
               setShowScoringWeights((v) => !v);
             }}
-            className={cn(
-              "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[9px] border px-3 text-[12px] font-medium transition-colors",
-              showScoringWeights
-                ? "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
-                : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-            )}
+            className="pill-toggle h-8 text-[12px]"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
             <span>Pondérations</span>
@@ -507,30 +485,22 @@ export function ParameterPanel({
             )}
           </button>
 
-          <div className="flex items-center gap-0.5 rounded-[9px] bg-[var(--bg-subtle)] p-1">
+          <div className="seg-track">
             <button
               type="button"
+              data-active={viewMode === "form"}
               onClick={() => setViewMode("form")}
-              className={cn(
-                "h-6 cursor-pointer rounded-[6px] px-2.5 text-[11.5px] font-medium transition-all",
-                viewMode === "form"
-                  ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
-              )}
+              className="seg-item h-7 px-3 text-[12px]"
             >
               Éditeur
             </button>
             <button
               type="button"
+              data-active={viewMode === "yaml"}
               onClick={() => setViewMode("yaml")}
-              className={cn(
-                "inline-flex h-6 cursor-pointer items-center gap-1 rounded-[6px] px-2.5 text-[11.5px] font-medium transition-all",
-                viewMode === "yaml"
-                  ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
-              )}
+              className="seg-item h-7 px-3 text-[12px]"
             >
-              <Code2 className="h-3 w-3" />
+              <Code2 className="h-3.5 w-3.5" />
               YAML
             </button>
           </div>
@@ -539,16 +509,16 @@ export function ParameterPanel({
 
       {/* Body: Live YAML Preview OR Clean Airy Stage Settings */}
       {viewMode === "yaml" ? (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-5">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-6">
           <div className="mb-3 flex shrink-0 items-center justify-between">
-            <div className="flex items-center gap-2 text-[13px]">
+            <div className="flex items-center gap-2.5 text-[13.5px]">
               <Code2 className="h-4 w-4 text-[var(--accent)]" />
-              <span className="font-semibold text-[var(--text-primary)]">
+              <span className="font-[var(--font-display)] font-semibold text-[var(--text-primary)]">
                 Configuration YAML active
               </span>
-              <Badge mono tone="neutral">
-                {modifiedPaths.size} modifié{modifiedPaths.size > 1 ? "s" : ""}
-              </Badge>
+              <span className="font-mono-num text-[12px] text-[var(--text-muted)]">
+                · {modifiedPaths.size} modifié{modifiedPaths.size > 1 ? "s" : ""}
+              </span>
             </div>
             <Button size="sm" variant="secondary" onClick={handleCopyYaml}>
               {copiedYaml ? (
@@ -564,41 +534,13 @@ export function ParameterPanel({
               )}
             </Button>
           </div>
-          <pre className="font-code min-h-0 flex-1 overflow-auto rounded-[12px] border border-[var(--border)] bg-[var(--bg-canvas)] p-4 text-[12px] leading-relaxed text-[var(--text-primary)] select-all">
+          <pre className="font-code min-h-0 flex-1 overflow-auto rounded-[12px] border border-[var(--border)] bg-[var(--bg-canvas)] p-5 text-[12px] leading-[1.65] text-[var(--text-primary)] select-all">
             {liveYamlText}
           </pre>
         </div>
       ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
-          <div className="mx-auto flex max-w-[1120px] flex-col gap-6">
-            {/* Smart Embedded Contigs Sync Hint */}
-            {selectedTargetInfo?.embedded_contigs &&
-              currentContigs !== selectedTargetInfo.embedded_contigs && (
-                <div className="flex items-center justify-between gap-3 rounded-[10px] bg-[var(--accent-soft)] px-3.5 py-2.5 text-[12px]">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                    <span className="truncate text-[var(--text-primary)]">
-                      Contigs intégrés dans <strong>{selectedTargetInfo.name}</strong> :{" "}
-                      <code className="font-code font-semibold text-[var(--accent)]">
-                        {selectedTargetInfo.embedded_contigs}
-                      </code>
-                    </span>
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    className="shrink-0"
-                    onClick={() =>
-                      form.setValue("rfdiffusion.contigs", selectedTargetInfo.embedded_contigs!, {
-                        shouldDirty: true,
-                        shouldValidate: true,
-                      })
-                    }
-                  >
-                    Appliquer
-                  </Button>
-                </div>
-              )}
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
+          <div className="mx-auto flex max-w-[1040px] flex-col gap-7">
 
             {/* Optional Scoring Weights Drawer */}
             {showScoringWeights && (
@@ -732,9 +674,14 @@ export function ParameterPanel({
               </section>
             )}
 
-            {/* Clean Stage Sections (no heavy cards-inside-cards!) */}
+            {/* Clean Stage Sections (Linear / Stripe Settings aesthetic — zero nested cards) */}
             {visibleStages.map((stage, stageIdx) => {
-              const stageFields = PARAMETER_FIELDS.filter((f) => f.stage === stage.id);
+              const stageFields = PARAMETER_FIELDS.filter(
+                (f) =>
+                  f.stage === stage.id &&
+                  // Target PDB & Fluorophore SDF live prominently in the top Campaign Setup Ribbon
+                  (needle.length > 0 || onlyModified || (f.path !== "inputs.target" && f.path !== "inputs.ligand")),
+              );
               const showAdv =
                 Boolean(advancedByStage[stage.id]) || needle.length > 0 || onlyModified;
               const filtered = stageFields.filter((f) => {
@@ -764,13 +711,13 @@ export function ParameterPanel({
               return (
                 <section
                   key={stage.id}
-                  className={cn(stageIdx > 0 && "border-t border-[var(--border)] pt-6")}
+                  className={cn(stageIdx > 0 && "border-t border-[var(--border)] pt-7")}
                 >
-                  {/* Stage Header */}
-                  <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+                  {/* Editorial Stage Header */}
+                  <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h2 className="text-[16px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <h2 className="font-[var(--font-display)] text-[17px] font-semibold leading-snug tracking-[-0.02em] text-[var(--text-primary)]">
                           {stage.label}
                         </h2>
                         {modCount > 0 && (
@@ -785,7 +732,7 @@ export function ParameterPanel({
                           </Badge>
                         )}
                       </div>
-                      <p className="mt-1 text-[12.5px] text-[var(--text-muted)]">
+                      <p className="mt-1 text-[13px] leading-snug text-[var(--text-secondary)]">
                         {stage.description}
                       </p>
                     </div>
@@ -793,39 +740,45 @@ export function ParameterPanel({
                     {advCount > 0 && !needle && !onlyModified && (
                       <button
                         type="button"
+                        data-active={showAdv}
                         onClick={() => toggleStageAdvanced(stage.id)}
-                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[9px] bg-[var(--bg-subtle)] px-3 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        className="pill-toggle h-8 text-[12px]"
                       >
                         {showAdv ? (
                           <ChevronDown className="h-3.5 w-3.5 text-[var(--accent)]" />
                         ) : (
                           <ChevronRight className="h-3.5 w-3.5" />
                         )}
-                        <span>Paramètres avancés ({advCount})</span>
+                        <span>Avancé ({advCount})</span>
                       </button>
                     )}
                   </div>
 
-                  <div className="space-y-5">
+                  <div className="space-y-6">
                     {/* Dual-thumb AA Length slider inside stage 1 (boltzgen) */}
                     {stage.id === "boltzgen" &&
                       !onlyModified &&
                       (!needle || "longueur min_length max_length aa".includes(needle)) && (
-                        <div className="rounded-[10px] bg-[var(--bg-subtle)]/70 px-4 py-3">
+                        <div className="rounded-[12px] border border-[var(--border)]/80 bg-[var(--bg-subtle)]/35 px-5 py-4">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center gap-1.5">
-                              <span className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                              <span className="text-[13px] font-medium text-[var(--text-primary)]">
                                 Longueur cible du squelette
                               </span>
                               <InfoTooltip content="Plage de longueur en acides aminés (30–500 AA) vérifiée en temps réel face aux contigs.">
-                                <span className="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-[var(--bg-hover)] text-[10px] text-[var(--text-muted)]">
+                                <span className="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)]">
                                   ?
                                 </span>
                               </InfoTooltip>
                             </div>
-                            <Badge tone={lengthErr ? "fail" : "accent"} mono>
+                            <span
+                              className={cn(
+                                "font-mono-num text-[13px] font-semibold",
+                                lengthErr ? "text-[var(--status-fail)]" : "text-[var(--accent)]",
+                              )}
+                            >
                               {minLength} – {maxLength} AA
-                            </Badge>
+                            </span>
                           </div>
                           <Slider
                             value={[minLength, maxLength]}
@@ -846,15 +799,15 @@ export function ParameterPanel({
                               }
                             }}
                             aria-label="Longueur cible en acides aminés"
-                            className="mt-2"
+                            className="mt-3"
                           />
-                          <div className="font-mono-num mt-1 flex justify-between text-[11px] text-[var(--text-muted)]">
+                          <div className="font-mono-num mt-1.5 flex justify-between text-[11.5px] text-[var(--text-muted)]">
                             <span>30 AA</span>
                             <span>265 AA</span>
                             <span>500 AA</span>
                           </div>
                           {lengthErr && (
-                            <div className="mt-1.5 flex items-center gap-1.5 text-[11.5px] text-[var(--status-fail)]">
+                            <div className="mt-2 flex items-center gap-1.5 text-[12px] text-[var(--status-fail)]">
                               <AlertCircle className="h-3.5 w-3.5" />
                               <span>{lengthErr}</span>
                             </div>
@@ -862,32 +815,62 @@ export function ParameterPanel({
                         </div>
                       )}
 
-                    {Array.from(groups.entries()).map(([groupName, fields]) => (
-                      <div key={groupName} className="space-y-2.5">
-                        <div className="text-[12px] font-semibold text-[var(--text-secondary)]">
-                          {groupName}
+                    {Array.from(groups.entries()).map(([groupName, fields], gIdx) => {
+                      const boolFields = fields.filter((f) => f.kind === "boolean");
+                      const inputFields = fields.filter((f) => f.kind !== "boolean");
+                      return (
+                        <div
+                          key={groupName}
+                          className={cn("space-y-3.5", gIdx > 0 && "border-t border-[var(--border)]/60 pt-5")}
+                        >
+                          <div className="text-[12px] font-semibold tracking-[-0.005em] text-[var(--text-secondary)]">
+                            {groupName}
+                          </div>
+                          {inputFields.length > 0 && (
+                            <div className="grid grid-cols-1 gap-x-5 gap-y-4 md:grid-cols-2">
+                              {inputFields.map((def) => (
+                                <FieldRow
+                                  key={def.path}
+                                  def={def}
+                                  form={form}
+                                  targets={targets}
+                                  ligands={ligands}
+                                  isModified={modifiedPaths.has(def.path)}
+                                  onResetField={() => {
+                                    const defVal = get(DEFAULT_PIPELINE_CONFIG, def.path);
+                                    form.setValue(def.path, defVal as never, {
+                                      shouldDirty: true,
+                                      shouldValidate: true,
+                                    });
+                                  }}
+                                />
+                              ))}
+                            </div>
+                          )}
+                          {boolFields.length > 0 && (
+                            <div className="divide-y divide-[var(--border)]/50 border-t border-[var(--border)]/50">
+                              {boolFields.map((def) => (
+                                <FieldRow
+                                  key={def.path}
+                                  def={def}
+                                  form={form}
+                                  targets={targets}
+                                  ligands={ligands}
+                                  isModified={modifiedPaths.has(def.path)}
+                                  onResetField={() => {
+                                    const defVal = get(DEFAULT_PIPELINE_CONFIG, def.path);
+                                    form.setValue(def.path, defVal as never, {
+                                      shouldDirty: true,
+                                      shouldValidate: true,
+                                    });
+                                  }}
+                                />
+                              ))}
+                            </div>
+                          )}
                         </div>
-                        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                          {fields.map((def) => (
-                            <FieldRow
-                              key={def.path}
-                              def={def}
-                              form={form}
-                              targets={targets}
-                              ligands={ligands}
-                              isModified={modifiedPaths.has(def.path)}
-                              onResetField={() => {
-                                const defVal = get(DEFAULT_PIPELINE_CONFIG, def.path);
-                                form.setValue(def.path, defVal as never, {
-                                  shouldDirty: true,
-                                  shouldValidate: true,
-                                });
-                              }}
-                            />
-                          ))}
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </section>
               );

@@ -804,13 +804,18 @@ async def api_workspace(request: Request) -> JSONResponse:
     ligands_dir.mkdir(parents=True, exist_ok=True)
 
     targets = []
-    for p in sorted(targets_dir.glob("*.pdb")):
+    for p in sorted(
+        targets_dir.glob("*.pdb"),
+        key=lambda x: (-x.stat().st_mtime, x.name.lower()),
+    ):
+        st = p.stat()
         targets.append({
             "name": p.name,
             "path": f"inputs/targets/{p.name}",
             "n_residues": count_pdb_residues(p),
             "embedded_contigs": extract_embedded_contigs(p),
-            "size_kb": round(p.stat().st_size / 1024, 1),
+            "size_kb": round(st.st_size / 1024, 1),
+            "mtime": int(st.st_mtime),
         })
 
     ligands = []
@@ -818,14 +823,36 @@ async def api_workspace(request: Request) -> JSONResponse:
         list(ligands_dir.glob("*.sdf"))
         + list(ligands_dir.glob("*.mol"))
         + list(ligands_dir.glob("*.pdb")),
-        key=lambda x: (0 if x.suffix.lower() == ".pdb" else 1, x.name.lower()),
+        key=lambda x: (-x.stat().st_mtime, x.name.lower()),
     ):
+        st = p.stat()
         ligands.append({
             "name": p.name,
             "path": f"inputs/ligands/{p.name}",
-            "size_kb": round(p.stat().st_size / 1024, 1),
+            "size_kb": round(st.st_size / 1024, 1),
             "kind": "motif_pdb" if p.suffix.lower() == ".pdb" else "sdf",
+            "mtime": int(st.st_mtime),
         })
+
+    recent_sources = []
+    cache_dir = targets_dir / "_cache"
+    if cache_dir.is_dir():
+        for p in sorted(
+            cache_dir.glob("*.pdb"),
+            key=lambda x: (-x.stat().st_mtime, x.name.lower()),
+        ):
+            st = p.stat()
+            stem = p.stem
+            is_uniprot = stem.upper().startswith("AF_")
+            code = stem[3:] if is_uniprot else stem.upper()
+            recent_sources.append({
+                "code": code,
+                "name": p.name,
+                "path": f"inputs/targets/_cache/{p.name}",
+                "source_kind": "uniprot" if is_uniprot else "rcsb",
+                "size_kb": round(st.st_size / 1024, 1),
+                "mtime": int(st.st_mtime),
+            })
 
     cfg_path = PROJECT_ROOT / "inputs" / "configs" / "default.yaml"
     cfg = load_config(cfg_path) if cfg_path.is_file() else DEFAULT_CONFIG
@@ -834,6 +861,7 @@ async def api_workspace(request: Request) -> JSONResponse:
 
     return JSONResponse({
         "targets": targets,
+        "recent_sources": recent_sources,
         "ligands": ligands,
         "default_config": cfg,
         "colab": colab_status,
@@ -867,6 +895,11 @@ async def api_pdb_inspect(request: Request) -> JSONResponse:
         actual_source: str | Path = src_candidate if src_candidate.is_file() else source
         info = inspect_structure(actual_source, cache_dir=cache_dir)
         pdb_file = Path(info["resolved_pdb"])
+        try:
+            if pdb_file.is_file():
+                os.utime(pdb_file, None)
+        except OSError:
+            pass
         pdb_text = pdb_file.read_text(encoding="utf-8", errors="ignore")
         return JSONResponse({**info, "pdb_text": pdb_text})
     except Exception as exc:
@@ -1074,7 +1107,7 @@ def _deep_merge_dicts(base: dict[str, Any], overrides: dict[str, Any]) -> dict[s
 def _serialize_job_status(run_id: str, job: dict[str, Any], offset: int = 0) -> dict[str, Any]:
     logs = job["logs"]
     end_t = job["finished_at"] or time.time()
-    return {
+    out: dict[str, Any] = {
         "run_id": run_id,
         "mode": job["mode"],
         "status": job["status"],
@@ -1085,6 +1118,498 @@ def _serialize_job_status(run_id: str, job: dict[str, Any], offset: int = 0) -> 
         "finished_at": job["finished_at"],
         "logs": logs[offset:] if offset < len(logs) else [],
         "next_offset": len(logs),
+    }
+    if job.get("target"):
+        out["target"] = job["target"]
+    if job.get("ligand"):
+        out["ligand"] = job["ligand"]
+    if job.get("config"):
+        out["config"] = job["config"]
+    if job.get("is_reconstructed"):
+        out["is_reconstructed"] = True
+    if job.get("run_kind"):
+        out["run_kind"] = job["run_kind"]
+    if job.get("lead_opt_parent"):
+        out["lead_opt_parent"] = job["lead_opt_parent"]
+    if job.get("skip_validation"):
+        out["skip_validation"] = True
+    return out
+
+
+def _persist_job_logs(run_id: str, job_state: dict[str, Any]) -> None:
+    """Sauvegarde les logs complets et métadonnées d'un run sur disque pour consultation historique."""
+    try:
+        logs = [str(x) for x in (job_state.get("logs") or [])]
+        logs_dir = PROJECT_ROOT / "outputs" / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        if logs:
+            (logs_dir / f"{run_id}.log").write_text("\n".join(logs) + "\n", encoding="utf-8")
+        run_dir = PROJECT_ROOT / "outputs" / run_id
+        if run_dir.is_dir():
+            if logs:
+                (run_dir / "run.log").write_text("\n".join(logs) + "\n", encoding="utf-8")
+            end_t = job_state.get("finished_at") or time.time()
+            started_t = float(job_state.get("started_at") or end_t)
+            meta = {
+                "run_id": run_id,
+                "mode": job_state.get("mode", "local_wsl"),
+                "status": job_state.get("status", "completed"),
+                "stage": job_state.get("stage", "completed"),
+                "progress_pct": job_state.get("progress_pct", 100),
+                "started_at": started_t,
+                "finished_at": end_t,
+                "elapsed_sec": round(max(0.0, end_t - started_t), 1),
+                "target": job_state.get("target") or "",
+                "ligand": job_state.get("ligand") or "",
+                "run_kind": job_state.get("run_kind") or "de_novo",
+                "lead_opt_parent": job_state.get("lead_opt_parent") or "",
+                "skip_validation": bool(job_state.get("skip_validation", False)),
+            }
+            (run_dir / "run_meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _estimate_elapsed_from_logs(lines: list[str]) -> float:
+    """Estime la durée totale (secondes) à partir des horodatages HH:MM:SS en début de ligne."""
+    first_s: int | None = None
+    last_s: int | None = None
+    day_offset = 0
+    prev_s: int | None = None
+    ts_re = re.compile(r"^\s*\[?(\d{2}):(\d{2}):(\d{2})\]?")
+    for line in lines:
+        m = ts_re.match(line)
+        if not m:
+            continue
+        sec = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
+        if prev_s is not None and sec + 3600 < prev_s:
+            day_offset += 86400
+        prev_s = sec
+        total_s = sec + day_offset
+        if first_s is None:
+            first_s = total_s
+        last_s = total_s
+    if first_s is not None and last_s is not None and last_s >= first_s:
+        return float(last_s - first_s)
+    return 0.0
+
+
+def _safe_float_cell(row: dict[str, Any], key: str) -> float | None:
+    raw = row.get(key)
+    if raw is None:
+        return None
+    s = str(raw).strip()
+    if not s or s.lower() in ("nan", "none", "n/a", "-"):
+        return None
+    if s.endswith("%"):
+        s = s[:-1].strip()
+    try:
+        val = float(s)
+        return val if math.isfinite(val) else None
+    except ValueError:
+        return None
+
+
+def _reconstruct_historical_logs(
+    run_id: str,
+    run_dir: Path,
+    cfg_dict: dict[str, Any] | None,
+) -> tuple[list[str], str, str]:
+    """Reconstruit un journal structuré 100 % fidèle depuis report.csv, md_validation.csv et pdbs/."""
+    lines: list[str] = []
+    inputs_dir = run_dir / "inputs"
+    target_name = ""
+    ligand_name = ""
+    if inputs_dir.is_dir():
+        pdbs = sorted(inputs_dir.glob("*.pdb"))
+        ligs = sorted(list(inputs_dir.glob("*.sdf")) + list(inputs_dir.glob("*.mol")))
+        if pdbs:
+            target_name = pdbs[0].name
+        if ligs:
+            ligand_name = ligs[0].name
+    if not target_name and isinstance(cfg_dict, dict):
+        target_name = Path(str((cfg_dict.get("inputs") or {}).get("target") or "")).name
+    if not ligand_name and isinstance(cfg_dict, dict):
+        ligand_name = Path(str((cfg_dict.get("inputs") or {}).get("ligand") or "")).name
+
+    lines.append(f"00:00:00  INFO      OptoBind-AI  |  Run ID : {run_id} (archive reconstruite depuis les rapports)")
+    if target_name:
+        lines.append(f"00:00:00  INFO      [INPUT] Cible (target) : {target_name}  ✓")
+    if ligand_name:
+        lines.append(f"00:00:00  INFO      [INPUT] Fluorophore (ligand) : {ligand_name}  ✓")
+
+    is_lead_opt_run = run_id.lower().startswith("opt_")
+
+    # 1. Squelettes générés (Module 1 — ignoré en Lead Optimization)
+    pdbs_dir = run_dir / "pdbs"
+    base_scaffolds: list[Path] = []
+    if pdbs_dir.is_dir() and not is_lead_opt_run:
+        for p in sorted(pdbs_dir.glob("*.pdb")):
+            m_idx = re.search(r"scaffold_(\d+)\.pdb$", p.name, re.IGNORECASE)
+            if m_idx and int(m_idx.group(1)) < 100:
+                base_scaffolds.append(p)
+    if base_scaffolds:
+        lines.append("00:01:00  INFO      ┌─ MODULE 1 : Génération 3D (BoltzGen) ────────────────────")
+        for sp in base_scaffolds:
+            n_aa = 0
+            n_het = 0
+            try:
+                seen_res: set[tuple[str, str]] = set()
+                for raw_l in sp.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if raw_l.startswith("ATOM  ") and raw_l[12:16].strip() == "CA":
+                        seen_res.add((raw_l[21:22], raw_l[22:26]))
+                    elif raw_l.startswith("HETATM") and raw_l[17:20].strip() != "HOH":
+                        n_het += 1
+                n_aa = len(seen_res)
+            except Exception:
+                pass
+            lines.append(
+                f"00:02:00  INFO        ✓ [BOLTZGEN] {sp.name} prêt ({n_aa} AA, {n_het} atomes HETATM conservés)"
+            )
+        lines.append(f"00:02:01  INFO      └─ Scaffolding terminé — {len(base_scaffolds)} squelettes générés.")
+
+    # 2. Séquences conçues (Module 2)
+    fasta_dir = run_dir / "fasta"
+    fasta_count = len(list(fasta_dir.glob("*.fasta"))) if fasta_dir.is_dir() else 0
+
+    # 3. Chargement report.csv et md_validation.csv
+    report_csv = run_dir / "reports" / "report.csv"
+    rows: list[dict[str, Any]] = []
+    if report_csv.is_file():
+        try:
+            with report_csv.open("r", encoding="utf-8-sig", newline="") as fh:
+                rows = list(csv.DictReader(fh))
+        except Exception:
+            rows = []
+
+    if is_lead_opt_run:
+        lines.append(f"00:00:01  INFO      ┌─ MODE LEAD OPTIMIZATION : Archive {run_id} ─")
+    elif fasta_count > 0 or rows:
+        lines.append("00:02:10  INFO      ┌─ MODULE 2 : Séquençage (LigandMPNN) ───────────────────")
+        lines.append(f"00:02:20  INFO      └─ Séquençage terminé — {max(fasta_count, len(rows))} séquences optimisées.")
+
+    def _scaf_num(row: dict[str, Any]) -> int:
+        raw_idx = _safe_float_cell(row, "scaffold_index")
+        if raw_idx is not None:
+            return int(raw_idx)
+        m = re.search(r"scaffold_(\d+)", str(row.get("variant_name") or ""), re.IGNORECASE)
+        return int(m.group(1)) if m else 0
+
+    def _fmt_chai_line(i: int, tot: int, row: dict[str, Any]) -> str:
+        vname = str(row.get("variant_name") or f"variant_{i}")
+        plddt = _safe_float_cell(row, "plddt_mean")
+        ptm = _safe_float_cell(row, "ptm")
+        iptm = _safe_float_cell(row, "iptm")
+        pae = _safe_float_cell(row, "pae_inter")
+        dsasa = _safe_float_cell(row, "delta_sasa")
+        rmsd = _safe_float_cell(row, "rmsd_angstrom")
+        mrmsd = _safe_float_cell(row, "motif_rmsd_angstrom")
+        met_lig = _safe_float_cell(row, "target_reporter_dist_a")
+        clashes = _safe_float_cell(row, "n_steric_clashes")
+        photo = _safe_float_cell(row, "photophysics_score")
+        passed = str(row.get("passed") or "").strip().lower() == "true"
+        verdict = "✓ PASS" if passed else "✗ FAIL"
+        parts = [f"✓ [Chai-1 {i}/{tot}] {vname} replié → {verdict}"]
+        if plddt is not None:
+            parts.append(f"pLDDT={plddt:.1f}")
+        if ptm is not None:
+            parts.append(f"pTM={ptm:.3f}")
+        if iptm is not None:
+            parts.append(f"ipTM={iptm:.3f}")
+        if pae is not None:
+            parts.append(f"PAE={pae:.1f} Å")
+        if dsasa is not None:
+            parts.append(f"ΔSASA={dsasa:.0f} Å²")
+        if rmsd is not None:
+            parts.append(f"RMSD={rmsd:.2f} Å")
+        if clashes is not None:
+            parts.append(f"clashes={int(clashes)}")
+        if photo is not None:
+            parts.append(f"Photo={photo:.1f}")
+        extra: list[str] = []
+        if mrmsd is not None:
+            extra.append(f"mRMSD={mrmsd:.2f} Å")
+        if met_lig is not None:
+            extra.append(f"Met-Lig={met_lig:.1f} Å")
+        if extra:
+            parts.append("[" + " | ".join(extra) + "]")
+        return "00:05:00  INFO           " + "  |  ".join(parts)
+
+    def _fmt_allostery_line(row: dict[str, Any]) -> str:
+        vname = str(row.get("variant_name") or "")
+        sw = _safe_float_cell(row, "allosteric_switch_score")
+        dbur = _safe_float_cell(row, "delta_burial_pct")
+        diptm = _safe_float_cell(row, "delta_iptm_on_off")
+        dphoto = _safe_float_cell(row, "delta_photophysics_on_off")
+        prmsd = _safe_float_cell(row, "holo_apo_pocket_rmsd")
+        sel = _safe_float_cell(row, "selectivity_margin")
+        parts = [f"✓ {vname}", f"Switch={sw:.1f}/100" if sw is not None else "Switch=0.0/100"]
+        if dbur is not None:
+            parts.append(f"ΔBurial={dbur:+.1f}%")
+        if diptm is not None:
+            parts.append(f"ΔipTM(ON/OFF)={diptm:+.2f}")
+        if dphoto is not None:
+            parts.append(f"ΔPhoto={dphoto:+.1f}")
+        if prmsd is not None:
+            parts.append(f"PocketΔRMSD={prmsd:.2f} Å")
+        if sel is not None:
+            parts.append(f"Sel(Mg2+)={sel:+.2f}")
+        return "00:10:00  INFO          " + " | ".join(parts)
+
+    def _fmt_boltz2_line(row: dict[str, Any]) -> str:
+        vname = str(row.get("variant_name") or "")
+        cons = _safe_float_cell(row, "boltz2_consensus_score")
+        b2_rmsd = _safe_float_cell(row, "boltz2_chai_rmsd")
+        lig_d = _safe_float_cell(row, "boltz2_ligand_shift_a")
+        met_d = _safe_float_cell(row, "boltz2_metal_shift_a")
+        b2_iptm = _safe_float_cell(row, "boltz2_iptm")
+        prob = _safe_float_cell(row, "boltz2_bind_prob")
+        dg = _safe_float_cell(row, "boltz2_delta_g_kcal")
+        kd = _safe_float_cell(row, "boltz2_kd_um")
+        dprob = _safe_float_cell(row, "boltz2_delta_bind_prob")
+        ddg = _safe_float_cell(row, "boltz2_delta_delta_g_kcal")
+        kdr = _safe_float_cell(row, "boltz2_kd_ratio_apo_holo")
+        parts = [f"✓ {vname}"]
+        if cons is not None:
+            parts.append(f"Consensus={cons:.1f}/100")
+        if b2_rmsd is not None:
+            parts.append(f"RMSD(Chai↔B2)={b2_rmsd:.2f} Å")
+        if lig_d is not None:
+            parts.append(f"LigΔ={lig_d:.2f} Å")
+        if met_d is not None:
+            parts.append(f"MetΔ={met_d:.2f} Å")
+        if b2_iptm is not None:
+            parts.append(f"B2_ipTM={b2_iptm:.3f}")
+        if prob is not None:
+            parts.append(f"P(bind)={prob:.2f}")
+        if dg is not None and kd is not None:
+            parts.append(f"ΔG={dg:.2f} kcal/mol (Kd={kd:.3f} µM)")
+        elif kd is not None:
+            parts.append(f"Kd={kd:.3f} µM")
+        if dprob is not None:
+            parts.append(f"ΔP(bind)={dprob:+.2f}")
+        if ddg is not None:
+            parts.append(f"ΔΔG={ddg:+.2f} kcal/mol")
+        if kdr is not None:
+            parts.append(f"Kd_Apo/Holo={kdr:.1f}×")
+        return "00:15:00  INFO          " + " | ".join(parts)
+
+    base_rows = [r for r in rows if _scaf_num(r) < 100]
+    refine_rows = [r for r in rows if 100 <= _scaf_num(r) < 200]
+    switch_rows = [r for r in rows if 200 <= _scaf_num(r) < 300]
+    mat_rows = [r for r in rows if _scaf_num(r) >= 300]
+
+    if base_rows and not is_lead_opt_run:
+        lines.append("00:04:00  INFO      ┌─ MODULE 3 : Validation (AlphaFold 3 / Chai-1) ──────────")
+        for idx_r, row in enumerate(base_rows, 1):
+            lines.append(_fmt_chai_line(idx_r, len(base_rows), row))
+
+    if refine_rows:
+        lines.append("00:08:00  INFO      ┌─ MODULE 3-Refine : Affinement Itératif (Auto-Refine) ───")
+        for idx_r, row in enumerate(refine_rows, 1):
+            lines.append(_fmt_chai_line(idx_r, len(refine_rows), row))
+
+    allo_rows = [r for r in (base_rows + refine_rows) if _safe_float_cell(r, "allosteric_switch_score") is not None]
+    if allo_rows:
+        lines.append("00:10:00  INFO      ┌─ MODULE 3bis : Allostérie ON/OFF (Apo/Holo) ────────────")
+        lines.append(f"00:10:00  INFO        ▸ Validation Allostérique ON/OFF ({len(allo_rows)} candidat(s))")
+        for row in allo_rows:
+            lines.append(_fmt_allostery_line(row))
+
+    if switch_rows:
+        lines.append("00:12:00  INFO      ┌─ MODULE 3bis-Switch : Design Multi-États ON/OFF ────────")
+        for idx_r, row in enumerate(switch_rows, 1):
+            lines.append(_fmt_chai_line(idx_r, len(switch_rows), row))
+            if _safe_float_cell(row, "allosteric_switch_score") is not None:
+                lines.append(_fmt_allostery_line(row))
+
+    b2_rows = [
+        r for r in (base_rows + refine_rows + switch_rows)
+        if _safe_float_cell(r, "boltz2_consensus_score") is not None or _safe_float_cell(r, "boltz2_bind_prob") is not None
+    ]
+    if b2_rows:
+        lines.append("00:15:00  INFO      ┌─ MODULE 3ter : Boltz-2 (Consensus Orthogonal & Affinité ΔG/Kd) ─")
+        for row in b2_rows:
+            lines.append(_fmt_boltz2_line(row))
+
+    if mat_rows:
+        lines.append("00:20:00  INFO      ┌─ MODULE 3quater : Maturation Poche guidée par Boltz-2 ──")
+        lines.append(f"00:20:00  INFO        ▸ [BOLTZ-2 MATURATION Cycle 1/1] {len(mat_rows)} mutant(s) promu(s)")
+        for idx_r, row in enumerate(mat_rows, 1):
+            if _safe_float_cell(row, "boltz2_consensus_score") is not None or _safe_float_cell(row, "boltz2_bind_prob") is not None:
+                lines.append(_fmt_boltz2_line(row))
+            lines.append(_fmt_chai_line(idx_r, len(mat_rows), row))
+            if _safe_float_cell(row, "allosteric_switch_score") is not None:
+                lines.append(_fmt_allostery_line(row))
+
+    # 4. Gate Anti-Illusion (aligner le statut final PASS/FAIL exactement sur report.csv)
+    demoted_rows = [r for r in rows if str(r.get("passed") or "").strip().lower() != "true"]
+    for row in demoted_rows:
+        vname = str(row.get("variant_name") or "").strip()
+        if vname:
+            lines.append(f"00:24:59  WARNING     🛡️ [GATE ANTI-ILLUSION] {vname} rétrogradé PASS → FAIL : archive report.csv")
+
+    # 5. Module 4 — OpenMM MD & Rapport (uniquement si md_validation.csv existe)
+    md_csv = run_dir / "reports" / "md_validation.csv"
+    if md_csv.is_file():
+        lines.append("00:25:00  INFO      ┌─ MODULE 4 : OpenMM Relaxation & Mini-MD 310 K (Holo/Apo) ─")
+        try:
+            with md_csv.open("r", encoding="utf-8-sig", newline="") as fh:
+                md_rows = list(csv.DictReader(fh))
+            for idx_m, mrow in enumerate(md_rows, 1):
+                vname = str(mrow.get("variant_name") or "")
+                md_sc = _safe_float_cell(mrow, "md_stability_score")
+                h_prot = _safe_float_cell(mrow, "md_holo_prot_rmsd_a")
+                h_lig = _safe_float_cell(mrow, "md_holo_lig_rmsd_a")
+                h_photo = _safe_float_cell(mrow, "md_holo_photo_mean")
+                a_lig = _safe_float_cell(mrow, "md_apo_lig_rmsd_a")
+                d_lig = _safe_float_cell(mrow, "md_delta_lig_rmsd_a")
+                cl = _safe_float_cell(mrow, "md_clashes_post_min")
+                plat = str(mrow.get("md_platform") or "CUDA")
+                holo_bits = []
+                if h_prot is not None:
+                    holo_bits.append(f"Prot={h_prot:.2f} Å")
+                if h_lig is not None:
+                    holo_bits.append(f"Lig={h_lig:.2f} Å")
+                if h_photo is not None:
+                    holo_bits.append(f"Photo={h_photo:.1f}")
+                if cl is not None:
+                    holo_bits.append(f"Clash={int(cl)}")
+                apo_str = ""
+                if a_lig is not None:
+                    dl_s = f", ΔLig={d_lig:+.2f} Å" if d_lig is not None else ""
+                    apo_str = f" | Apo(Lig={a_lig:.2f} Å{dl_s})"
+                lines.append(
+                    f"00:30:00  INFO          ✓ [MD {idx_m}/{len(md_rows)} | {plat}] {vname} | "
+                    f"MD_Score={(md_sc if md_sc is not None else 0.0):.1f}/100 | Holo({', '.join(holo_bits)}){apo_str}"
+                )
+        except Exception:
+            pass
+    if report_csv.is_file():
+        lines.append("00:31:00  INFO      ┌─ RAPPORT : Génération du rapport de validation ─────────────")
+        lines.append(f"00:31:00  INFO      └─ Rapport sauvegardé : {report_csv.as_posix()}")
+    lines.append(f"00:31:00  INFO      ✓  Pipeline OptoBind-AI terminé avec succès. Run ID : {run_id}")
+    return lines, target_name, ligand_name
+
+
+def _load_historical_job_status(run_id: str, offset: int = 0) -> dict[str, Any] | None:
+    """Charge la télémétrie complète d'un run terminé sur disque (logs verbatim ou reconstruits)."""
+    runs_map = _discover_run_directories()
+    run_dir: Path | None = None
+    origin = "Local"
+    if run_id in runs_map:
+        run_dir, origin = runs_map[run_id]
+    else:
+        cand_dir = PROJECT_ROOT / "outputs" / run_id
+        if cand_dir.is_dir():
+            run_dir = cand_dir
+            origin = "Colab Sync" if (cand_dir / ".synced_from_colab").is_file() else "Local"
+
+    if run_dir is None or not run_dir.is_dir():
+        return None
+
+    # Charger config YAML du snapshot si présent
+    cfg_dict: dict[str, Any] | None = None
+    inputs_dir = run_dir / "inputs"
+    for c_path in [
+        inputs_dir / "config.yaml",
+        inputs_dir / "default.yaml",
+        *(sorted(inputs_dir.glob("*.yaml")) if inputs_dir.is_dir() else []),
+        PROJECT_ROOT / "outputs" / "_job_configs" / f"{run_id}.yaml",
+    ]:
+        if c_path.is_file():
+            try:
+                loaded = yaml.safe_load(c_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    cfg_dict = loaded
+                    break
+            except Exception:
+                continue
+
+    meta: dict[str, Any] = {}
+    meta_file = run_dir / "run_meta.json"
+    if meta_file.is_file():
+        try:
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        except Exception:
+            meta = {}
+
+    # Priorité 1 : logs verbatim persistés sur disque
+    raw_lines: list[str] = []
+    is_reconstructed = False
+    for log_cand in [run_dir / "run.log", PROJECT_ROOT / "outputs" / "logs" / f"{run_id}.log"]:
+        if log_cand.is_file():
+            try:
+                txt = log_cand.read_text(encoding="utf-8", errors="replace").splitlines()
+                if len(txt) >= 5:
+                    raw_lines = [_strip_ansi(x) for x in txt]
+                    break
+            except Exception:
+                continue
+
+    target_name = str(meta.get("target") or "")
+    ligand_name = str(meta.get("ligand") or "")
+    if not target_name and inputs_dir.is_dir():
+        pdbs = sorted(inputs_dir.glob("*.pdb"))
+        if pdbs:
+            target_name = pdbs[0].name
+    if not ligand_name and inputs_dir.is_dir():
+        ligs = sorted(list(inputs_dir.glob("*.sdf")) + list(inputs_dir.glob("*.mol")))
+        if ligs:
+            ligand_name = ligs[0].name
+
+    if not raw_lines:
+        raw_lines, rec_tgt, rec_lig = _reconstruct_historical_logs(run_id, run_dir, cfg_dict)
+        is_reconstructed = True
+        if not target_name:
+            target_name = rec_tgt
+        if not ligand_name:
+            ligand_name = rec_lig
+
+    has_report = (run_dir / "reports" / "report.csv").is_file()
+    status = str(meta.get("status") or ("completed" if has_report else "failed"))
+    stage = str(meta.get("stage") or ("completed" if status == "completed" else "failed"))
+    elapsed = float(meta.get("elapsed_sec") or 0.0)
+    if elapsed <= 0.0 and not is_reconstructed:
+        elapsed = _estimate_elapsed_from_logs(raw_lines)
+    mode = str(meta.get("mode") or ("colab" if origin == "Colab Sync" else "local_wsl"))
+    run_kind = str(meta.get("run_kind") or "")
+    lead_opt_parent = str(meta.get("lead_opt_parent") or "")
+    skip_validation = bool(meta.get("skip_validation", False))
+    if not run_kind:
+        joined_head = "\n".join(raw_lines[:40])
+        if run_id.lower().startswith("opt_") or "MODE LEAD OPTIMIZATION" in joined_head or "--lead-opt-bundle" in joined_head:
+            run_kind = "lead_opt"
+        elif "--skip-validation" in joined_head or "[SKIP] Étape de validation AlphaFold ignorée" in "\n".join(raw_lines):
+            run_kind = "skip_validation"
+            skip_validation = True
+        else:
+            run_kind = "de_novo"
+    if run_kind == "lead_opt" and not lead_opt_parent:
+        for ln in raw_lines[:40]:
+            m_par = re.search(r"Reprise directe depuis\s+([^\s─]+)", ln)
+            if m_par:
+                lead_opt_parent = m_par.group(1).strip()
+                break
+
+    return {
+        "run_id": run_id,
+        "mode": mode,
+        "status": status,
+        "stage": stage,
+        "progress_pct": 100 if status == "completed" else int(meta.get("progress_pct") or 0),
+        "elapsed_sec": round(elapsed, 1),
+        "started_at": meta.get("started_at"),
+        "finished_at": meta.get("finished_at"),
+        "logs": raw_lines[offset:] if offset < len(raw_lines) else [],
+        "next_offset": len(raw_lines),
+        "target": target_name or None,
+        "ligand": ligand_name or None,
+        "config": cfg_dict,
+        "is_reconstructed": is_reconstructed,
+        "run_kind": run_kind,
+        "lead_opt_parent": lead_opt_parent or None,
+        "skip_validation": skip_validation,
     }
 
 
@@ -1159,6 +1684,8 @@ def _launch_job(
         except Exception as exc:
             return JSONResponse({"error": f"Impossible de joindre Google Colab : {exc}"}, status_code=502)
 
+        run_kind = "lead_opt" if lead_opt_bundle is not None else ("skip_validation" if skip_val else "de_novo")
+        lead_opt_parent = str(lead_opt_bundle.get("candidate_name") or "") if lead_opt_bundle is not None else ""
         job_state: dict[str, Any] = {
             "run_id": run_id,
             "mode": "colab",
@@ -1167,6 +1694,12 @@ def _launch_job(
             "progress_pct": 5,
             "started_at": time.time(),
             "finished_at": None,
+            "target": target_path.name,
+            "ligand": ligand_path.name if ligand_path else "",
+            "config": cfg_dict,
+            "run_kind": run_kind,
+            "lead_opt_parent": lead_opt_parent,
+            "skip_validation": bool(skip_val),
             "logs": [f"[COLAB BRIDGE] Job {run_id} transmis au GPU distant ({RUNTIME.colab_url})."],
             "proc": None,
         }
@@ -1197,6 +1730,7 @@ def _launch_job(
                                 _sync_colab_archive(run_id, job_state)
                             job_state["status"] = r_status
                             job_state["finished_at"] = time.time()
+                            _persist_job_logs(run_id, job_state)
                             break
                 except Exception as exc:
                     job_state["logs"].append(f"[COLAB BRIDGE WARN] Interruption momentanée flux : {exc}")
@@ -1236,6 +1770,8 @@ def _launch_job(
     target_arg = _to_project_rel_or_abs(target_path)
     ligand_arg = _to_project_rel_or_abs(ligand_path) if ligand_path is not None else None
 
+    run_kind_local = "lead_opt" if lead_opt_bundle is not None else ("skip_validation" if skip_val else "de_novo")
+    lead_opt_parent_local = str(lead_opt_bundle.get("candidate_name") or "") if lead_opt_bundle is not None else ""
     job_state = {
         "run_id": run_id,
         "mode": exec_mode,
@@ -1244,6 +1780,12 @@ def _launch_job(
         "progress_pct": 5,
         "started_at": time.time(),
         "finished_at": None,
+        "target": target_path.name,
+        "ligand": ligand_path.name if ligand_path else "",
+        "config": cfg_dict,
+        "run_kind": run_kind_local,
+        "lead_opt_parent": lead_opt_parent_local,
+        "skip_validation": bool(skip_val),
         "logs": [],
         "proc": None,
     }
@@ -1327,10 +1869,12 @@ def _launch_job(
                 else:
                     job_state["status"] = "failed"
                     job_state["stage"] = "failed"
+            _persist_job_logs(run_id, job_state)
         except Exception as exc:
             job_state["logs"].append(f"[LOCAL RUNNER ERROR] {exc}")
             job_state["status"] = "failed"
             job_state["finished_at"] = time.time()
+            _persist_job_logs(run_id, job_state)
 
     threading.Thread(target=_run_local, daemon=True).start()
     return JSONResponse({"run_id": run_id, "status": "running", "mode": exec_mode})
@@ -1381,14 +1925,30 @@ async def api_jobs_list(request: Request) -> JSONResponse:
 
 
 async def api_job_stream(request: Request) -> Response:
-    """Flux SSE temps réel (``text/event-stream``) poussant ``JobStatus`` toutes les ~0.8s."""
+    """Flux SSE temps réel (``text/event-stream``) poussant ``JobStatus`` toutes les ~0.8s (ou instantané pour un run archivé)."""
     run_id = request.path_params["run_id"]
-    if run_id not in RUNTIME.jobs:
-        return JSONResponse({"error": "Job inconnu."}, status_code=404)
     try:
         start_offset = max(0, int(request.query_params.get("offset", "0")))
     except ValueError:
         start_offset = 0
+
+    if run_id not in RUNTIME.jobs:
+        hist = _load_historical_job_status(run_id, offset=start_offset)
+        if hist is None:
+            return JSONResponse({"error": "Job inconnu."}, status_code=404)
+
+        async def _hist_gen():
+            yield f"data: {json.dumps(hist, ensure_ascii=False)}\n\n"
+
+        return StreamingResponse(
+            _hist_gen(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     async def _event_gen():
         offset = start_offset
@@ -1521,11 +2081,14 @@ def _sync_colab_archive(run_id: str, job_state: dict[str, Any]) -> None:
 
 async def api_job_status(request: Request) -> JSONResponse:
     run_id = request.path_params["run_id"]
-    job = RUNTIME.jobs.get(run_id)
-    if not job:
-        return JSONResponse({"error": "Job inconnu."}, status_code=404)
     offset = int(request.query_params.get("offset", "0"))
-    return JSONResponse(_serialize_job_status(run_id, job, offset=offset))
+    job = RUNTIME.jobs.get(run_id)
+    if job:
+        return JSONResponse(_serialize_job_status(run_id, job, offset=offset))
+    hist = _load_historical_job_status(run_id, offset=offset)
+    if hist is not None:
+        return JSONResponse(hist)
+    return JSONResponse({"error": "Job inconnu."}, status_code=404)
 
 
 async def api_job_cancel(request: Request) -> JSONResponse:

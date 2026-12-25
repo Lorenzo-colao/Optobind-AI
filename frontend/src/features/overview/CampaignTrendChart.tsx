@@ -25,17 +25,36 @@ function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
-/** Human-friendly horizontal X-axis label (no ugly tilted middle-truncated IDs). */
-function formatAxisRunLabel(run: RunSummary, index: number): string {
-  const versionMatch = /_v(\d+)$/i.exec(run.run_id);
-  if (versionMatch) {
-    return `v${versionMatch[1]}`;
-  }
-  if (run.timestamp && run.timestamp > 0) {
-    const d = new Date(run.timestamp * 1000);
-    return d.toLocaleDateString("fr-FR", { day: "numeric", month: "short" }).replace(".", "");
-  }
-  return `#${index + 1}`;
+/** Consistent, non-duplicate horizontal X-axis labels (date + HH:MM when same day repeats). */
+function formatUniqueAxisLabels(ordered: RunSummary[]): string[] {
+  const dayCounts = new Map<string, number>();
+  const dayKeys = ordered.map((run) => {
+    if (run.timestamp && run.timestamp > 0) {
+      const d = new Date(run.timestamp * 1000);
+      const day = d
+        .toLocaleDateString("fr-FR", { day: "numeric", month: "short" })
+        .replace(".", "");
+      dayCounts.set(day, (dayCounts.get(day) ?? 0) + 1);
+      return day;
+    }
+    return "";
+  });
+
+  const seenDay = new Map<string, number>();
+  return ordered.map((run, idx) => {
+    const day = dayKeys[idx];
+    if (day && run.timestamp && run.timestamp > 0) {
+      const totalOnDay = dayCounts.get(day) ?? 1;
+      const n = (seenDay.get(day) ?? 0) + 1;
+      seenDay.set(day, n);
+      if (totalOnDay === 1) return day;
+      if (n === 1) return day;
+      const d = new Date(run.timestamp * 1000);
+      return d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+    }
+    const compact = run.run_id.replace(/^(camp|opt|run)_/i, "");
+    return compact.length > 9 ? `${compact.slice(0, 8)}…` : compact || `#${idx + 1}`;
+  });
 }
 
 export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTrendChartProps) {
@@ -121,7 +140,7 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
     if (!chart) return;
     const c = readThemeColors();
 
-    const labels = ordered.map((r, i) => formatAxisRunLabel(r, i));
+    const labels = formatUniqueAxisLabels(ordered);
     const values = ordered.map((r) =>
       metric === "best_score"
         ? Number((r.best_score || 0).toFixed(1))
@@ -149,7 +168,7 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
     const areaGradient = new echarts.graphic.LinearGradient(0, 0, 0, 1, [
       {
         offset: 0,
-        color: isPassMetric ? "rgba(56, 217, 192, 0.24)" : "rgba(104, 160, 255, 0.24)",
+        color: isPassMetric ? "rgba(56, 217, 192, 0.22)" : "rgba(104, 160, 255, 0.22)",
       },
       {
         offset: 1,
@@ -157,11 +176,14 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
       },
     ]);
 
+    const barColor =
+      theme === "dark" ? "rgba(148, 163, 184, 0.28)" : "rgba(100, 116, 139, 0.22)";
+
     const option: echarts.EChartsOption = {
       animation: true,
-      animationDuration: 280,
+      animationDuration: 260,
       backgroundColor: "transparent",
-      grid: { top: 28, right: 44, bottom: 32, left: 46 },
+      grid: { top: 26, right: 44, bottom: 26, left: 44 },
       dataZoom: [
         {
           id: "zoom-x",
@@ -185,10 +207,10 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
           lineStyle: { color: c.borderStrong, width: 1, type: "dashed" },
         },
         backgroundColor: c.bgSurface,
-        borderColor: c.border,
+        borderColor: c.borderStrong,
         borderWidth: 1,
         padding: [10, 14],
-        extraCssText: "border-radius: 12px; box-shadow: 0 12px 32px rgba(15,23,42,0.16);",
+        extraCssText: "border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,0.28);",
         textStyle: {
           color: c.textPrimary,
           fontSize: 12,
@@ -197,13 +219,15 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
         formatter: (params: unknown) => {
           const arr = Array.isArray(params) ? params : [params];
           const first = arr[0] as { dataIndex?: number } | undefined;
-          const r = typeof first?.dataIndex === "number" ? orderedRef.current[first.dataIndex] : null;
+          const r =
+            typeof first?.dataIndex === "number" ? orderedRef.current[first.dataIndex] : null;
           if (!r) return "";
           const dt = r.timestamp
-            ? new Date(r.timestamp * 1000).toLocaleDateString("fr-FR", {
+            ? new Date(r.timestamp * 1000).toLocaleString("fr-FR", {
                 day: "numeric",
                 month: "short",
-                year: "numeric",
+                hour: "2-digit",
+                minute: "2-digit",
               })
             : "—";
           return `<div style="min-width:210px;font-variant-numeric:tabular-nums;">
@@ -225,7 +249,7 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
               <span>${r.n_passed} / ${r.n_validated} / ${r.n_total}</span>
             </div>
             <div style="margin-top:7px;padding-top:6px;border-top:1px solid ${c.border};color:${c.textMuted};font-size:11px;">
-              Cliquer pour explorer cette campagne
+              Cliquer pour ouvrir dans l’Explorateur
             </div>
           </div>`;
         },
@@ -240,7 +264,7 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
           fontSize: 11,
           fontWeight: 500,
           rotate: 0,
-          margin: 12,
+          margin: 10,
           hideOverlap: true,
           fontFamily: CHART_FONT,
         },
@@ -255,7 +279,7 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
             fontSize: 11,
             fontWeight: 500,
             align: "left",
-            padding: [0, 0, 0, -28],
+            padding: [0, 0, 0, -26],
             fontFamily: CHART_FONT,
           },
           min: yMin,
@@ -264,11 +288,11 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
           splitNumber: 4,
           axisLine: { show: false },
           axisTick: { show: false },
-          splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.65 } },
+          splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.55 } },
           axisLabel: {
             color: c.textMuted,
             fontSize: 11,
-            margin: 10,
+            margin: 8,
             fontFamily: CHART_FONT,
           },
         },
@@ -281,7 +305,7 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
             fontSize: 11,
             fontWeight: 500,
             align: "right",
-            padding: [0, -24, 0, 0],
+            padding: [0, -22, 0, 0],
             fontFamily: CHART_FONT,
           },
           min: 0,
@@ -293,8 +317,8 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
           axisLabel: {
             color: c.textMuted,
             fontSize: 11,
-            margin: 10,
-            opacity: 0.75,
+            margin: 8,
+            opacity: 0.85,
             fontFamily: CHART_FONT,
           },
         },
@@ -306,9 +330,9 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
           yAxisIndex: 1,
           barMaxWidth: 16,
           data: validatedCounts,
-          itemStyle: { color: c.borderStrong, opacity: 0.24, borderRadius: [5, 5, 0, 0] },
+          itemStyle: { color: barColor, borderRadius: [4, 4, 0, 0] },
           emphasis: {
-            itemStyle: { color: c.accent, opacity: 0.22 },
+            itemStyle: { color: c.accent, opacity: 0.42 },
           },
           z: 1,
         },
@@ -316,23 +340,23 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
           name: metricLabel,
           type: "line",
           yAxisIndex: 0,
-          smooth: 0.35,
-          showSymbol: false,
+          smooth: 0.32,
+          showSymbol: true,
           symbol: "circle",
-          symbolSize: 8,
+          symbolSize: 5,
           data: values,
-          lineStyle: { color: lineColor, width: 2.5, cap: "round" },
+          lineStyle: { color: lineColor, width: 2.25, cap: "round" },
           itemStyle: {
             color: c.bgSurface,
             borderColor: lineColor,
-            borderWidth: 2.5,
+            borderWidth: 2,
           },
           emphasis: {
             scale: true,
             itemStyle: {
               color: lineColor,
               borderColor: c.bgSurface,
-              borderWidth: 2.5,
+              borderWidth: 2,
             },
           },
           areaStyle: {
@@ -343,7 +367,7 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
               ? {
                   symbol: ["none", "none"],
                   silent: true,
-                  lineStyle: { color: c.warn, type: "dashed", width: 1.2, opacity: 0.65 },
+                  lineStyle: { color: c.warn, type: "dashed", width: 1.2, opacity: 0.6 },
                   label: {
                     formatter: `Seuil ${threshold}`,
                     color: c.warn,
@@ -377,19 +401,15 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
 
   return (
     <section className={cn("bento-card flex flex-col overflow-hidden", className)}>
-      <div className="flex flex-wrap items-center justify-between gap-3 px-5 pt-4 pb-1">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-[var(--accent-soft)] text-[var(--accent)]">
-            <TrendingUp className="h-4 w-4" />
-          </div>
-          <div>
-            <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
-              Progression inter-campagnes
-            </h2>
-            <p className="text-[12px] text-[var(--text-muted)]">
-              {ordered.length} derniers runs validés · Ctrl + molette pour zoomer
-            </p>
-          </div>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)]/70 px-5 py-3">
+        <div className="flex items-center gap-2">
+          <TrendingUp className="h-4 w-4 text-[var(--accent)]" />
+          <h2 className="font-[var(--font-display)] text-[14px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+            Progression inter-campagnes
+          </h2>
+          <span className="font-mono-num text-[11.5px] text-[var(--text-muted)]">
+            · {ordered.length} derniers runs
+          </span>
         </div>
 
         <div className="flex items-center gap-2">
@@ -404,7 +424,7 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
               Reset
             </button>
           )}
-          <div className="flex items-center gap-0.5 rounded-[10px] bg-[var(--bg-subtle)] p-1">
+          <div className="seg-track">
             {(
               [
                 ["best_score", "Score"],
@@ -415,13 +435,9 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
               <button
                 key={id}
                 type="button"
+                data-active={metric === id}
                 onClick={() => setMetric(id)}
-                className={cn(
-                  "h-7 cursor-pointer rounded-[7px] px-3 text-[12px] font-medium transition-all",
-                  metric === id
-                    ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
-                )}
+                className="seg-item h-7 px-2.5 text-[12px]"
               >
                 {label}
               </button>
@@ -430,12 +446,12 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
         </div>
       </div>
 
-      {ordered.length === 0 ? (
-        <div className="flex min-h-[240px] flex-1 items-center justify-center text-[13px] text-[var(--text-muted)]">
-          Aucune campagne avec designs validés 3D dans le filtre courant.
+      {!hasData ? (
+        <div className="flex h-[170px] items-center justify-center px-6 text-center text-[12.5px] text-[var(--text-muted)]">
+          Lancez une campagne avec validation 3D pour visualiser la courbe de progression.
         </div>
       ) : (
-        <div ref={elRef} className="min-h-[255px] flex-1 w-full px-3 pb-2" />
+        <div ref={elRef} className="h-[176px] w-full cursor-pointer px-2 pb-1" />
       )}
     </section>
   );

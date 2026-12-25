@@ -331,15 +331,37 @@ export function VariantInspector({
     onSuccess: (res) => {
       setOptError(null);
       setOptPopoverOpen(false);
-      setLiveJobStatus(null);
       setLiveJobError(null);
+      const execMode = (res.mode as ExecMode) || resolvedOptMode;
+      setLiveJobStatus({
+        run_id: res.run_id,
+        mode: execMode,
+        status: "starting",
+        stage: "initializing",
+        progress_pct: 5,
+        elapsed_sec: 0,
+        logs: [`[INFO] Lancement Lead Optimization depuis ${variantName}…`],
+        next_offset: 0,
+        run_kind: "lead_opt",
+        lead_opt_parent: variantName,
+      });
       setActiveJobId(res.run_id);
       setActiveJobMeta({
         runId: res.run_id,
-        execMode: (res.mode as ExecMode) || resolvedOptMode,
-        target: `LeadOpt:${shortVariantLabel(variantName, runId)}`,
-        ligand: "DFHBI-1T",
-        config: draftConfig,
+        execMode,
+        target: "",
+        ligand: "",
+        config: {
+          ...draftConfig,
+          boltz2: { ...draftConfig.boltz2, enabled: true, check_apo: optCheckB2Apo },
+          refinement: {
+            ...draftConfig.refinement,
+            enabled: true,
+            boltz2_maturation: true,
+            maturation_cycles: optCycles,
+          },
+          md: { ...draftConfig.md, enabled: optRunMd },
+        },
         startedAt: Date.now(),
       });
       setActiveView("live-run");
@@ -761,58 +783,38 @@ export function VariantInspector({
 
   return (
     <div className={cn("flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)]", className)}>
-      {/* Editorial Inspector Header */}
-      <div className="shrink-0 space-y-3 border-b border-[var(--border)] px-4 pt-3.5 pb-0">
-        {/* Identity & Actions Row */}
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0 space-y-0.5">
-            <div className="flex items-center gap-2">
-              <h3
-                className="font-[var(--font-display)] truncate text-[15.5px] font-semibold leading-snug tracking-[-0.02em] text-[var(--text-primary)]"
-                title={variant.variant_name}
-              >
-                {shortVariantLabel(variant.variant_name, runId)}
-              </h3>
+      {/* Editorial Inspector Header — 2 Spacious Rows (Never Crushes Variant Name) */}
+      <div className="shrink-0 space-y-2.5 border-b border-[var(--border)] px-4 pt-3.5 pb-0">
+        {/* Row 1: Full Variant Identity + Prev/Next & Expand */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <h3
+              className="font-[var(--font-display)] truncate text-[16px] font-semibold leading-snug tracking-[-0.02em] text-[var(--text-primary)]"
+              title={variant.variant_name}
+            >
+              {shortVariantLabel(variant.variant_name, runId)}
+            </h3>
+            <span
+              className={cn(
+                "inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold tracking-[0.02em]",
+                isPass
+                  ? "bg-[var(--status-pass-soft)] text-[var(--status-pass)]"
+                  : "bg-[var(--status-fail-soft)] text-[var(--status-fail)]",
+              )}
+            >
               <span
                 className={cn(
-                  "inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[10.5px] font-semibold tracking-[0.03em]",
-                  isPass
-                    ? "bg-[var(--status-pass-soft)] text-[var(--status-pass)]"
-                    : "bg-[var(--status-fail-soft)] text-[var(--status-fail)]",
+                  "h-1.5 w-1.5 rounded-full",
+                  isPass ? "bg-[var(--status-pass)]" : "bg-[var(--status-fail)]",
                 )}
-              >
-                <span
-                  className={cn(
-                    "h-1.5 w-1.5 rounded-full",
-                    isPass ? "bg-[var(--status-pass)]" : "bg-[var(--status-fail)]",
-                  )}
-                />
-                {isPass ? "PASS" : "FAIL"}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--text-muted)]">
-              {rankIndex !== null && totalCount > 0 && (
-                <span className="font-mono-num">
-                  #{rankIndex + 1} sur {totalCount}
-                </span>
-              )}
-              {rankIndex !== null && totalCount > 0 && seqLen > 0 && (
-                <span className="opacity-45">·</span>
-              )}
-              {seqLen > 0 && <span className="font-mono-num">{seqLen} AA</span>}
-              {variant.mw_kda !== null && variant.mw_kda !== undefined && (
-                <>
-                  <span className="opacity-45">·</span>
-                  <span className="font-mono-num">{fmtMetric(variant.mw_kda, 1, " kDa")}</span>
-                </>
-              )}
-            </div>
+              />
+              {isPass ? "PASS" : "FAIL"}
+            </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5 pt-0.5">
+          <div className="flex shrink-0 items-center gap-1.5">
             {rankIndex !== null && totalCount > 0 && (
-              <div className="inline-flex items-center rounded-[8px] bg-[var(--bg-subtle)]/70 p-0.5">
+              <div className="inline-flex items-center rounded-[8px] border border-[var(--border)] bg-[var(--bg-track)]/70 p-0.5">
                 <button
                   type="button"
                   onClick={onPrevVariant}
@@ -836,13 +838,57 @@ export function VariantInspector({
               </div>
             )}
 
+            {onToggleFocus3D && (
+              <button
+                type="button"
+                onClick={onToggleFocus3D}
+                title={isFocus3D ? "Revenir à la vue équilibrée" : "Agrandir l’inspecteur 3D"}
+                aria-label={isFocus3D ? "Réduire l’inspecteur 3D" : "Agrandir l’inspecteur 3D"}
+                className={cn(
+                  "flex h-7 w-7 cursor-pointer items-center justify-center rounded-[8px] border transition-colors",
+                  isFocus3D
+                    ? "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "border-[var(--border)] bg-[var(--bg-control)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]",
+                )}
+              >
+                {isFocus3D ? (
+                  <Minimize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Row 2: Single-Line Metadata + Dedicated Action Buttons */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="font-mono-num flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-[11.5px] text-[var(--text-muted)]">
+            {rankIndex !== null && totalCount > 0 && (
+              <span>
+                #{rankIndex + 1}/{totalCount}
+              </span>
+            )}
+            {rankIndex !== null && totalCount > 0 && seqLen > 0 && (
+              <span className="opacity-45">·</span>
+            )}
+            {seqLen > 0 && <span>{seqLen} AA</span>}
+            {variant.mw_kda !== null && variant.mw_kda !== undefined && (
+              <>
+                <span className="opacity-45">·</span>
+                <span>{fmtMetric(variant.mw_kda, 1, " kDa")}</span>
+              </>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
             <Popover.Root open={optPopoverOpen} onOpenChange={setOptPopoverOpen}>
               <Popover.Trigger asChild>
                 <button
                   type="button"
                   disabled={!variant.has_predicted_pdb}
                   title="Lancer une Lead Optimization ciblée (Maturation photoLock + Boltz-2 ΔΔG + OpenMM MD) depuis ce candidat"
-                  className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] bg-[var(--accent)] px-2.5 text-[11.5px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                  className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] bg-[var(--accent-solid)] px-2.5 text-[12px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
                   <span>Optimiser</span>
@@ -973,62 +1019,36 @@ export function VariantInspector({
                     : "Ajouter à la comparaison"
               }
               className={cn(
-                "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 text-[11.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+                "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] border px-2.5 text-[12px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40",
                 inCompare
-                  ? "bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-inset ring-[var(--accent)]/35"
-                  : "bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+                  ? "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "border-[var(--border)] bg-[var(--bg-control)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]",
               )}
             >
               <GitCompareArrows className="h-3.5 w-3.5" />
               <span>{inCompare ? "Comparée" : "Comparer"}</span>
             </button>
-
-            {onToggleFocus3D && (
-              <button
-                type="button"
-                onClick={onToggleFocus3D}
-                title={isFocus3D ? "Revenir à la vue équilibrée" : "Agrandir l’inspecteur 3D"}
-                aria-label={isFocus3D ? "Réduire l’inspecteur 3D" : "Agrandir l’inspecteur 3D"}
-                className={cn(
-                  "flex h-7 w-7 cursor-pointer items-center justify-center rounded-[8px] transition-colors",
-                  isFocus3D
-                    ? "bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-inset ring-[var(--accent)]/35"
-                    : "bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
-                )}
-              >
-                {isFocus3D ? (
-                  <Minimize2 className="h-3.5 w-3.5" />
-                ) : (
-                  <Maximize2 className="h-3.5 w-3.5" />
-                )}
-              </button>
-            )}
           </div>
         </div>
 
-        {/* Hierarchical 5-Metric Strip — Hero Score + 4 Calm Supporting Tiles */}
-        <div className="grid grid-cols-[1.22fr_repeat(4,minmax(0,1fr))] gap-2">
-          {/* Hero Score Tile */}
+        {/* Unified Single-Surface 5-Metric Strip (Properly Spaced Units & Hairline Dividers) */}
+        <div className="grid grid-cols-5 divide-x divide-[var(--border)]/65 overflow-hidden rounded-[10px] border border-[var(--border)]/80 bg-[var(--bg-track)]/45">
+          {/* Hero Score Segment */}
           <div
-            className="flex flex-col justify-between rounded-[10px] bg-[var(--bg-subtle)]/80 px-3 py-2 ring-1 ring-inset ring-[var(--border)]/55"
+            className="flex flex-col justify-between px-2.5 py-2"
             title={
               scoreVal !== null
                 ? `Score composite global : ${scoreVal.toFixed(1)} / 100`
                 : "Score composite indisponible"
             }
           >
-            <span className="text-[10.5px] font-medium text-[var(--text-muted)]">Score</span>
-            <div className="mt-0.5 flex items-baseline gap-0.5">
-              <span className="font-display-num text-[17px] font-bold leading-none tracking-[-0.025em] text-[var(--text-primary)]">
+            <span className="truncate text-[11px] font-medium text-[var(--text-muted)]">Score</span>
+            <div className="mt-1 flex items-baseline gap-0.5 whitespace-nowrap">
+              <span className="font-display-num text-[16px] font-bold leading-none tracking-[-0.025em] text-[var(--accent)]">
                 {scoreVal !== null ? scoreVal.toFixed(1) : "—"}
               </span>
-              {scoreVal !== null && (
-                <span className="font-mono-num text-[10px] font-medium text-[var(--text-muted)]">
-                  /100
-                </span>
-              )}
             </div>
-            <div className="mt-1.5 h-[3px] w-full overflow-hidden rounded-full bg-[var(--border)]/70">
+            <div className="mt-1.5 h-[2.5px] w-full overflow-hidden rounded-full bg-[var(--border)]/70">
               <div
                 className="h-full rounded-full bg-[var(--accent-solid)] transition-[width] duration-300"
                 style={{ width: `${scorePct}%` }}
@@ -1036,15 +1056,15 @@ export function VariantInspector({
             </div>
           </div>
 
-          {/* 4 Calm Supporting Metric Tiles */}
+          {/* 4 Calm Supporting Metrics */}
           {supportingKpis.map((kpi) => (
             <div
               key={kpi.key}
               title={kpi.tooltip}
-              className="flex flex-col justify-between rounded-[10px] bg-[var(--bg-subtle)]/45 px-2.5 py-2 transition-colors hover:bg-[var(--bg-subtle)]/75"
+              className="flex flex-col justify-between px-2.5 py-2"
             >
               <div className="flex items-center justify-between gap-1">
-                <span className="truncate text-[10.5px] font-medium text-[var(--text-muted)]">
+                <span className="truncate text-[11px] font-medium text-[var(--text-muted)]">
                   {kpi.label}
                 </span>
                 {kpi.dotColor && (
@@ -1054,7 +1074,7 @@ export function VariantInspector({
                   />
                 )}
               </div>
-              <div className="mt-1 flex items-baseline">
+              <div className="mt-1 flex items-baseline whitespace-nowrap">
                 <span
                   className={cn(
                     "font-display-num text-[15px] font-semibold leading-none tracking-[-0.015em]",
@@ -1066,7 +1086,7 @@ export function VariantInspector({
                   {kpi.value}
                 </span>
                 {kpi.unit && (
-                  <span className="ml-0.5 text-[10.5px] font-medium text-[var(--text-muted)]">
+                  <span className="ml-1 text-[11px] font-medium text-[var(--text-muted)]">
                     {kpi.unit}
                   </span>
                 )}
@@ -1423,27 +1443,36 @@ export function VariantInspector({
                 onCollapse={() => setRibbonOpen(false)}
               />
             ) : (
-              <div className="flex items-center justify-between gap-2 rounded-[10px] border border-[var(--border)] bg-[var(--bg-track)]/75 px-3 py-1.5 text-[11.5px]">
+              <div className="flex items-center justify-between gap-2 rounded-[10px] border border-[var(--border)]/80 bg-[var(--bg-track)]/60 px-3 py-1.5 text-[12px]">
                 <button
                   type="button"
                   onClick={() => setRibbonOpen(true)}
-                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 overflow-hidden text-left text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 overflow-hidden text-left text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
                   <span className="font-mono-num shrink-0 whitespace-nowrap font-semibold text-[var(--text-primary)]">
                     Séquence · {sequence.length} AA
                   </span>
-                  <span className="hidden items-center gap-2 whitespace-nowrap text-[11px] text-[var(--text-muted)] xl:inline-flex">
-                    <span className="inline-flex items-center gap-1">
+                  <span className="font-mono-num hidden items-center gap-2 whitespace-nowrap text-[11px] text-[var(--text-muted)] xl:inline-flex">
+                    <span
+                      className="inline-flex items-center gap-1"
+                      title={`${(diagnosticsQuery.data?.motif_positions ?? []).length} résidus de motif`}
+                    >
                       <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-                      Motif {(diagnosticsQuery.data?.motif_positions ?? []).length}
+                      {(diagnosticsQuery.data?.motif_positions ?? []).length}
                     </span>
-                    <span className="inline-flex items-center gap-1">
+                    <span
+                      className="inline-flex items-center gap-1"
+                      title={`${(diagnosticsQuery.data?.pocket_positions ?? []).length} résidus de poche`}
+                    >
                       <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-pass)]" />
-                      Poche {(diagnosticsQuery.data?.pocket_positions ?? []).length}
+                      {(diagnosticsQuery.data?.pocket_positions ?? []).length}
                     </span>
-                    <span className="inline-flex items-center gap-1">
+                    <span
+                      className="inline-flex items-center gap-1"
+                      title={`${(diagnosticsQuery.data?.liability_positions ?? []).length} alertes séquence`}
+                    >
                       <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-fail)]" />
-                      Liab. {(diagnosticsQuery.data?.liability_positions ?? []).length}
+                      {(diagnosticsQuery.data?.liability_positions ?? []).length}
                     </span>
                   </span>
                 </button>

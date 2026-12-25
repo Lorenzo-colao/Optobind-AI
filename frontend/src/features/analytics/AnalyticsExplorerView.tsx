@@ -10,6 +10,7 @@ import {
   FolderArchive,
   ListOrdered,
   Loader2,
+  Radio,
   RefreshCw,
   RotateCcw,
   Search,
@@ -26,7 +27,7 @@ import {
 import { api, isApiMockMode } from "@/api/client";
 import type { ExportFormat, VariantRow } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
-import { Badge, Button, PanelHeader, Skeleton, cn } from "@/ui/design-system";
+import { Badge, Button, Skeleton, cn } from "@/ui/design-system";
 import { DistributionHistograms } from "./DistributionHistograms";
 import { ScatterParetoChart } from "./ScatterParetoChart";
 import { VirtualizedVariantTable } from "./VirtualizedVariantTable";
@@ -139,16 +140,19 @@ const LAYOUT_OPTIONS: Array<{
   id: LayoutMode;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
-  hLayout: [number, number];
 }> = [
-  { id: "ranking", label: "Liste", icon: ListOrdered, hLayout: [46, 54] },
-  { id: "charts", label: "Graphiques", icon: BarChart3, hLayout: [56, 44] },
-  { id: "table", label: "Tableur", icon: Table2, hLayout: [100, 0] },
+  { id: "ranking", label: "Liste", icon: ListOrdered },
+  { id: "charts", label: "Graphiques", icon: BarChart3 },
+  { id: "table", label: "Tableur", icon: Table2 },
 ];
 
 export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewProps) {
   const currentRunId = useStudioStore((s) => s.currentRunId);
   const setCurrentRunId = useStudioStore((s) => s.setCurrentRunId);
+  const setActiveView = useStudioStore((s) => s.setActiveView);
+  const setActiveJobId = useStudioStore((s) => s.setActiveJobId);
+  const setLiveJobStatus = useStudioStore((s) => s.setLiveJobStatus);
+  const setLiveJobError = useStudioStore((s) => s.setLiveJobError);
   const selectedVariantId = useStudioStore((s) => s.selectedVariantId);
   const setSelectedVariantId = useStudioStore((s) => s.setSelectedVariantId);
   const activeFilters = useStudioStore((s) => s.activeFilters);
@@ -159,7 +163,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
   const compareSelection = useStudioStore((s) => s.compareSelection);
   const [layoutMode, setLayoutMode] = React.useState<LayoutMode>("ranking");
   const [expanded3D, setExpanded3D] = React.useState(false);
-  const [funnelStage, setFunnelStage] = React.useState<FunnelStage>("all");
+  const [funnelStage, setFunnelStage] = React.useState<FunnelStage>("validated");
   const [exportingSubset, setExportingSubset] = React.useState<ExportFormat | null>(null);
 
   const hGroupRef = React.useRef<ImperativePanelGroupHandle | null>(null);
@@ -182,9 +186,9 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
     }
   }, [runsQuery.data, currentRunId, setCurrentRunId]);
 
-  // Reset funnel stage when switching runs
+  // Default to validated 3D designs when switching runs (hides empty Pending rows)
   React.useEffect(() => {
-    setFunnelStage("all");
+    setFunnelStage("validated");
   }, [currentRunId]);
 
   const detailQuery = useQuery({
@@ -217,13 +221,18 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
     return allRows.find((r) => isPassed(r)) ?? allRows[0];
   }, [allRows]);
 
+  const effectiveFunnelStage: FunnelStage =
+    funnelStage === "validated" && funnelCounts.validated === 0 ? "all" : funnelStage;
+
   const filteredRows = React.useMemo(() => {
     const base = applyFilters(allRows, activeFilters);
-    if (funnelStage === "allostery") return base.filter(hasAllostery);
-    if (funnelStage === "boltz2") return base.filter(hasBoltz2);
-    if (funnelStage === "md") return base.filter(hasMd);
+    if (effectiveFunnelStage === "validated") return base.filter(isValidated);
+    if (effectiveFunnelStage === "passed") return base.filter(isPassed);
+    if (effectiveFunnelStage === "allostery") return base.filter(hasAllostery);
+    if (effectiveFunnelStage === "boltz2") return base.filter(hasBoltz2);
+    if (effectiveFunnelStage === "md") return base.filter(hasMd);
     return base;
-  }, [allRows, activeFilters, funnelStage]);
+  }, [allRows, activeFilters, effectiveFunnelStage]);
 
   const selectedVariant = React.useMemo(() => {
     if (!selectedVariantId) return null;
@@ -293,50 +302,38 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
   const applyLayoutMode = React.useCallback((mode: LayoutMode) => {
     setLayoutMode(mode);
     setExpanded3D(false);
-    const preset = LAYOUT_OPTIONS.find((o) => o.id === mode);
-    if (!preset) return;
-    if (mode !== "table") {
-      window.requestAnimationFrame(() => {
-        try {
-          hGroupRef.current?.setLayout(preset.hLayout);
-        } catch {
-          /* ignore if panel group not mounted yet */
-        }
-      });
-    }
   }, []);
 
   const toggleExpand3D = React.useCallback(() => {
     setExpanded3D((prev) => {
       const next = !prev;
-      const preset = LAYOUT_OPTIONS.find((o) => o.id === layoutMode);
       window.requestAnimationFrame(() => {
         try {
-          hGroupRef.current?.setLayout(next ? [32, 68] : (preset?.hLayout ?? [46, 54]));
+          hGroupRef.current?.setLayout(next ? [32, 68] : [47, 53]);
         } catch {
           /* ignore */
         }
       });
       return next;
     });
-  }, [layoutMode]);
+  }, []);
 
   const handleFunnelClick = (stage: FunnelStage) => {
     setFunnelStage(stage);
-    if (stage === "all") {
-      updateFilters({ status: "all" });
-    } else if (stage === "validated") {
-      updateFilters({ status: "validated" });
-    } else if (stage === "passed") {
-      updateFilters({ status: "passed" });
-    } else {
-      updateFilters({ status: "validated" });
-    }
+    updateFilters({ status: "all" });
   };
 
   const handleResetAllFilters = () => {
     resetFilters();
-    setFunnelStage("all");
+    setFunnelStage(funnelCounts.validated > 0 ? "validated" : "all");
+  };
+
+  const handleOpenLiveRun = () => {
+    if (!currentRunId) return;
+    setLiveJobError(null);
+    setLiveJobStatus(null);
+    setActiveJobId(currentRunId);
+    setActiveView("live-run");
   };
 
   const activeThresholdCount = [
@@ -349,9 +346,11 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
     activeFilters.maxMdLig,
   ].filter((v) => v !== null).length;
 
+  const isNonDefaultStage =
+    effectiveFunnelStage !== (funnelCounts.validated > 0 ? "validated" : "all");
+
   const totalActiveFilterCount =
-    countActiveFilters(activeFilters) +
-    (funnelStage !== "all" && funnelStage !== "validated" && funnelStage !== "passed" ? 1 : 0);
+    countActiveFilters(activeFilters) + (isNonDefaultStage ? 1 : 0);
 
   const runs = runsQuery.data ?? [];
 
@@ -445,161 +444,177 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[var(--bg-canvas)]">
-      {/* Top Bar with Run Picker, Workspace Layout Switcher & Exports */}
-      <PanelHeader
-        title="Explorateur"
-        subtitle={
-          detailQuery.data?.summary
-            ? `${detailQuery.data.summary.n_total} designs · ${detailQuery.data.summary.n_validated} validés 3D · ${detailQuery.data.summary.n_passed} PASS`
-            : "Analyse Pareto, superposition Holo↔Apo et inspection 3D"
-        }
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Run selector */}
-            <select
-              value={currentRunId ?? ""}
-              onChange={(e) => setCurrentRunId(e.target.value || null)}
-              aria-label="Sélectionner un run"
-              className="ui-select font-mono-num h-[var(--control-height)] max-w-[250px] truncate whitespace-nowrap pl-3 text-[12px] leading-none"
-            >
-              {runs.length === 0 && <option value="">Aucun run disponible</option>}
-              {runs.map((r) => (
-                <option key={r.run_id} value={r.run_id}>
-                  {r.run_id} ({r.n_passed}/{r.n_total})
-                </option>
-              ))}
-            </select>
+      {/* Editorial Command Header matching Vue d'ensemble, Cible & Contigs, Pipeline Studio & Live Run */}
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-4 border-b border-[var(--border)] bg-[var(--bg-surface)] px-7 py-4">
+        <div className="min-w-0 space-y-1">
+          <h1 className="font-[var(--font-display)] text-[20px] font-bold leading-tight tracking-[-0.025em] text-[var(--text-primary)]">
+            Explorateur
+          </h1>
+          <p className="font-mono-num text-[12.5px] leading-snug text-[var(--text-secondary)]">
+            {detailQuery.data?.summary
+              ? `${detailQuery.data.summary.n_validated} validés 3D · ${detailQuery.data.summary.n_passed} PASS · ${detailQuery.data.summary.n_total} designs au total`
+              : "Classement des candidats, analyse Pareto et inspection 3D"}
+          </p>
+        </div>
 
-            {/* Workspace Layout Switcher */}
-            <div
-              role="group"
-              aria-label="Disposition de l’explorateur"
-              className="seg-track hidden md:inline-flex"
-            >
-              {LAYOUT_OPTIONS.map((opt) => {
-                const Icon = opt.icon;
-                const active = layoutMode === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => applyLayoutMode(opt.id)}
-                    className={cn(
-                      "relative inline-flex h-[26px] cursor-pointer items-center gap-1.5 rounded-[7px] px-2.5 text-[11.5px] font-medium transition-colors",
-                      active
-                        ? "text-[var(--text-primary)]"
-                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
-                    )}
-                    title={`Vue ${opt.label}`}
-                  >
-                    {active && (
-                      <motion.span
-                        layoutId="explorer-layout-pill"
-                        transition={{ type: "spring", stiffness: 420, damping: 34, mass: 0.9 }}
-                        className="absolute inset-0 rounded-[7px] bg-[var(--bg-pill-active)] shadow-[var(--shadow-pill-active)]"
-                      />
-                    )}
-                    <Icon className={cn("relative z-10 h-3.5 w-3.5", active && "text-[var(--accent)]")} />
-                    <span className="relative z-10 hidden xl:inline">{opt.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {/* Run selector */}
+          <select
+            value={currentRunId ?? ""}
+            onChange={(e) => setCurrentRunId(e.target.value || null)}
+            aria-label="Sélectionner un run"
+            className="ui-select font-mono-num h-9 max-w-[235px] truncate pl-3 text-[12.5px]"
+          >
+            {runs.length === 0 && <option value="">Aucun run disponible</option>}
+            {runs.map((r) => (
+              <option key={r.run_id} value={r.run_id}>
+                {r.run_id} ({r.n_validated} val. · {r.n_passed} PASS)
+              </option>
+            ))}
+          </select>
 
-            <Button
-              size="icon"
-              variant="secondary"
-              onClick={handleRefresh}
-              title="Rafraîchir les données du run"
-              aria-label="Rafraîchir"
-              className="h-[var(--control-height)] w-[var(--control-height)]"
-            >
-              <RefreshCw
-                className={cn(
-                  "h-3.5 w-3.5",
-                  (runsQuery.isFetching || detailQuery.isFetching) && "animate-spin",
-                )}
-              />
-            </Button>
-
-            {/* Unified Single Export Popover (filtered/selected variants + full run report) */}
-            <Popover.Root>
-              <Popover.Trigger asChild>
-                <Button size="sm" variant="secondary" disabled={!currentRunId} className="h-[var(--control-height)]">
-                  {exportingSubset ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Download className="h-3.5 w-3.5" />
+          {/* Workspace Layout Switcher */}
+          <div
+            role="group"
+            aria-label="Disposition de l’explorateur"
+            className="seg-track hidden md:inline-flex"
+          >
+            {LAYOUT_OPTIONS.map((opt) => {
+              const Icon = opt.icon;
+              const active = layoutMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => applyLayoutMode(opt.id)}
+                  className={cn(
+                    "relative inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[7px] px-2.5 text-[12px] font-medium transition-colors",
+                    active
+                      ? "text-[var(--text-primary)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
                   )}
-                  <span className="hidden sm:inline">Exporter</span>
-                  <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
-                </Button>
-              </Popover.Trigger>
-              <Popover.Portal>
-                <Popover.Content
-                  align="end"
-                  sideOffset={6}
-                  className="z-50 w-[235px] rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5 text-[12px] text-[var(--text-primary)]"
-                  style={{ boxShadow: "var(--shadow-popover)" }}
+                  title={`Vue ${opt.label}`}
                 >
-                  <div className="px-2 py-1 text-[10.5px] font-semibold text-[var(--text-muted)]">
-                    {compareSelection.length > 0
-                      ? `Sélection (${compareSelection.length} designs)`
-                      : `Liste filtrée (${filteredRows.length} designs)`}
-                  </div>
-                  {(
-                    [
-                      ["fasta", "Séquences FASTA (.fasta)"],
-                      ["csv", "Tableau CSV filtré (.csv)"],
-                      ["pdb_zip", "Structures PDB (.zip)"],
-                    ] as Array<[ExportFormat, string]>
-                  ).map(([fmt, label]) => (
-                    <button
-                      key={fmt}
-                      type="button"
-                      disabled={exportingSubset !== null || subsetExportTargets.length === 0}
-                      onClick={() => handleExportSubset(fmt)}
-                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[11.5px] hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                    >
-                      <span>{label}</span>
-                      {exportingSubset === fmt && <Loader2 className="h-3 w-3 animate-spin" />}
-                    </button>
-                  ))}
-
-                  <div className="my-1.5 border-t border-[var(--border)]" />
-                  <div className="px-2 py-1 text-[10.5px] font-semibold text-[var(--text-muted)]">
-                    Rapport complet du run
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => currentRunId && triggerRunDownload(currentRunId, "csv")}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[11.5px] hover:bg-[var(--bg-hover)]"
-                  >
-                    <Download className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                    <span>Rapport CSV complet</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => currentRunId && triggerRunDownload(currentRunId, "xlsx")}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[11.5px] hover:bg-[var(--bg-hover)]"
-                  >
-                    <FileSpreadsheet className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                    <span>Classeur Excel (.xlsx)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => currentRunId && triggerRunDownload(currentRunId, "zip")}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[11.5px] hover:bg-[var(--bg-hover)]"
-                  >
-                    <FolderArchive className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                    <span>Archive ZIP complète</span>
-                  </button>
-                </Popover.Content>
-              </Popover.Portal>
-            </Popover.Root>
+                  {active && (
+                    <motion.span
+                      layoutId="explorer-layout-pill"
+                      transition={{ type: "spring", stiffness: 420, damping: 34, mass: 0.9 }}
+                      className="absolute inset-0 rounded-[7px] bg-[var(--bg-pill-active)] shadow-[var(--shadow-pill-active)]"
+                    />
+                  )}
+                  <Icon className={cn("relative z-10 h-3.5 w-3.5", active && "text-[var(--accent)]")} />
+                  <span className="relative z-10 hidden xl:inline">{opt.label}</span>
+                </button>
+              );
+            })}
           </div>
-        }
-      />
+
+          {currentRunId && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={handleOpenLiveRun}
+              title="Ouvrir le suivi de cette campagne dans Run en direct"
+              className="h-9 px-3 text-[12.5px]"
+            >
+              <Radio className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span className="hidden lg:inline">Suivi</span>
+            </Button>
+          )}
+
+          <Button
+            size="icon"
+            variant="secondary"
+            onClick={handleRefresh}
+            title="Rafraîchir les données du run"
+            aria-label="Rafraîchir"
+            className="h-9 w-9"
+          >
+            <RefreshCw
+              className={cn(
+                "h-3.5 w-3.5",
+                (runsQuery.isFetching || detailQuery.isFetching) && "animate-spin",
+              )}
+            />
+          </Button>
+
+          {/* Unified Single Export Popover */}
+          <Popover.Root>
+            <Popover.Trigger asChild>
+              <Button size="sm" variant="secondary" disabled={!currentRunId} className="h-9 px-3 text-[12.5px]">
+                {exportingSubset ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+                <span className="hidden sm:inline">Exporter</span>
+                <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+              </Button>
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content
+                align="end"
+                sideOffset={6}
+                className="z-50 w-[235px] rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5 text-[12px] text-[var(--text-primary)]"
+                style={{ boxShadow: "var(--shadow-popover)" }}
+              >
+                <div className="px-2 py-1 text-[10.5px] font-semibold text-[var(--text-muted)]">
+                  {compareSelection.length > 0
+                    ? `Sélection (${compareSelection.length} designs)`
+                    : `Liste filtrée (${filteredRows.length} designs)`}
+                </div>
+                {(
+                  [
+                    ["fasta", "Séquences FASTA (.fasta)"],
+                    ["csv", "Tableau CSV filtré (.csv)"],
+                    ["pdb_zip", "Structures PDB (.zip)"],
+                  ] as Array<[ExportFormat, string]>
+                ).map(([fmt, label]) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    disabled={exportingSubset !== null || subsetExportTargets.length === 0}
+                    onClick={() => handleExportSubset(fmt)}
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[11.5px] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                  >
+                    <span>{label}</span>
+                    {exportingSubset === fmt && <Loader2 className="h-3 w-3 animate-spin" />}
+                  </button>
+                ))}
+
+                <div className="my-1.5 border-t border-[var(--border)]" />
+                <div className="px-2 py-1 text-[10.5px] font-semibold text-[var(--text-muted)]">
+                  Rapport complet du run
+                </div>
+                <button
+                  type="button"
+                  onClick={() => currentRunId && triggerRunDownload(currentRunId, "csv")}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[11.5px] hover:bg-[var(--bg-hover)]"
+                >
+                  <Download className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  <span>Rapport CSV complet</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => currentRunId && triggerRunDownload(currentRunId, "xlsx")}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[11.5px] hover:bg-[var(--bg-hover)]"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  <span>Classeur Excel (.xlsx)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => currentRunId && triggerRunDownload(currentRunId, "zip")}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[11.5px] hover:bg-[var(--bg-hover)]"
+                >
+                  <FolderArchive className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  <span>Archive ZIP complète</span>
+                </button>
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
+        </div>
+      </header>
 
       {/* Reusable crisp single-row Search + Unified Filter Popover (lives INSIDE the left pane — no extra stacked bar!) */}
       {(() => {
@@ -632,14 +647,13 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
               <Popover.Trigger asChild>
                 <button
                   type="button"
-                  data-active={funnelStage !== "all" || activeThresholdCount > 0}
+                  data-active={isNonDefaultStage || activeThresholdCount > 0}
                   className="pill-toggle h-8 px-2.5 text-[11.5px]"
                   title="Filtrer les designs par étape du pipeline ou seuils numériques"
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5" />
-                  <span className="text-[var(--text-muted)]">Filtre :</span>
                   <span className="font-medium text-[var(--text-primary)]">
-                    {STAGE_LABELS[funnelStage]}
+                    {STAGE_LABELS[effectiveFunnelStage]}
                   </span>
                   <span className="font-mono-num text-[11px] text-[var(--accent)]">
                     ({filteredRows.length})
@@ -687,7 +701,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
                           { id: "passed", label: "PASS", count: funnelCounts.passed },
                         ] as const
                       ).map((step) => {
-                        const active = funnelStage === step.id;
+                        const active = effectiveFunnelStage === step.id;
                         const disabled = step.count === 0 && step.id !== "all";
                         return (
                           <button
@@ -875,7 +889,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
             {activeChipsRow}
 
             {/* Main Content — Calm 2-Zone Master-Detail Split */}
-            <div className="min-h-0 flex-1 overflow-hidden px-6 pb-5">
+            <div className="min-h-0 flex-1 overflow-hidden px-7 py-4">
               {runsQuery.isLoading || (currentRunId && detailQuery.isLoading) ? (
                 <div className="grid h-full grid-cols-1 gap-4 lg:grid-cols-2">
                   <Skeleton className="h-full w-full rounded-[14px]" />
@@ -920,10 +934,10 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
                 <PanelGroup
                   ref={hGroupRef}
                   direction="horizontal"
-                  autoSaveId="optobind-explorer-h-v6"
+                  autoSaveId="optobind-explorer-h-v7"
                 >
                   {/* Left Pane: Full-height Liste OR Full-height Graphiques */}
-                  <Panel defaultSize={46} minSize={30}>
+                  <Panel defaultSize={47} minSize={30}>
                     {layoutMode === "ranking" ? (
                       <div className="bento-card h-full min-h-0 overflow-hidden">
                         <VirtualizedVariantTable
@@ -950,7 +964,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
                   <PanelResizeHandle />
 
                   {/* Right Pane: Serene Hero 3D Variant Inspector */}
-                  <Panel defaultSize={54} minSize={32}>
+                  <Panel defaultSize={53} minSize={34}>
                     <div className="bento-card h-full min-h-0 overflow-hidden">
                       {inspectorSlot({
                         runId: currentRunId,

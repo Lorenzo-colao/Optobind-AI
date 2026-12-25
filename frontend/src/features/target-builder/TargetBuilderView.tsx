@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   AlertCircle,
@@ -12,13 +12,12 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Crosshair,
   Download,
   FileCode2,
   FlaskConical,
-  FolderOpen,
   Hammer,
-  Info,
   Layers,
   Link2,
   Loader2,
@@ -27,14 +26,13 @@ import {
   Search,
   Sparkles,
   Upload,
+  X,
 } from "lucide-react";
 import { api } from "@/api/client";
 import { ApiError, type PdbBuildResult, type PdbInspectResult } from "@/api/types";
-import { validateContigsAgainstLength } from "@/schemas/pipelineConfig";
 import { useStudioStore } from "@/store/useStudioStore";
-import { Badge, Button, InfoTooltip, PanelHeader, Slider, Switch, cn } from "@/ui/design-system";
+import { Button, InfoTooltip, Slider, Switch, cn } from "@/ui/design-system";
 import type { MolstarFocusTarget } from "@/features/viewer-3d/MolstarViewport";
-import { ContigEditor } from "./ContigEditor";
 import {
   analyzePdbGeometry,
   BIOSENSOR_TEMPLATES,
@@ -74,33 +72,33 @@ type GeometryTab = "coordination" | "gaps" | "summary";
 const MODE_CARDS: Array<{
   id: ExtractionMode;
   label: string;
-  desc: string;
+  shortDesc: string;
   icon: typeof Atom;
 }> = [
   {
     id: "metal_site",
     label: "Site métallique",
-    desc: "Extrait un ion (Ca²⁺, Zn²⁺…) + ses résidus coordinateurs",
+    shortDesc: "Ion + coordinateurs",
     icon: Atom,
   },
   {
     id: "ligand_pocket",
     label: "Poche ligand",
-    desc: "Extrait une petite molécule présente dans le PDB + sa poche",
+    shortDesc: "Molécule + poche",
     icon: FlaskConical,
   },
   {
     id: "domain",
-    label: "Domaine protéique",
-    desc: "Garde une chaîne ou plage de résidus (mode binder)",
+    label: "Domaine",
+    shortDesc: "Chaîne / plage AA",
     icon: Layers,
   },
 ];
 
-const WIZARD_STEPS: Array<{ id: WizardStep; title: string; short: string }> = [
-  { id: 1, title: "1. PDB source", short: "Entrée" },
-  { id: 2, title: "2. Site & Fluo", short: "Extraction" },
-  { id: 3, title: "3. Construire", short: "Générer" },
+const WIZARD_STEPS: Array<{ id: WizardStep; title: string }> = [
+  { id: 1, title: "Source" },
+  { id: 2, title: "Site & Fluo" },
+  { id: 3, title: "Construire" },
 ];
 
 const SPRING = { type: "spring" as const, stiffness: 420, damping: 34, mass: 0.9 };
@@ -113,15 +111,15 @@ function normalizeServerGaps(raw: Array<Record<string, unknown>> | undefined): G
     const to = String(g.to ?? g.end ?? g.res_b ?? g.next ?? "—");
     const fromNum = parseInt(from.replace(/[^\d]/g, ""), 10);
     const toNum = parseInt(to.replace(/[^\d]/g, ""), 10);
-    const minLinker = dist > 4.4 ? Math.max(1, Math.ceil(dist / 3.4)) : null;
+    const minLinker = dist > 4.4 ? Math.max(2, Math.ceil(dist / 3.2)) : null;
     const note = String(
       g.note ??
         g.recommended ??
         (g.min_aa
-          ? `Linker ≈ ${g.min_aa}–${g.max_aa ?? g.min_aa} AA`
+          ? `Linker prévu : ${g.min_aa}–${g.max_aa ?? g.min_aa} AA`
           : minLinker !== null
-            ? `Linker ≥ ${minLinker}–${minLinker + 3} AA`
-            : "Gap détecté"),
+            ? `Linker conseillé : ${minLinker}–${minLinker + 3} AA`
+            : "Rupture détectée"),
     );
     return {
       from,
@@ -150,6 +148,7 @@ function readFileAsBase64(file: File): Promise<string> {
 }
 
 export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
+  const queryClient = useQueryClient();
   const mockMode = useStudioStore((s) => s.mockMode);
   const draftConfig = useStudioStore((s) => s.draftConfig);
   const setActiveView = useStudioStore((s) => s.setActiveView);
@@ -158,6 +157,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
 
   const [step, setStep] = useState<WizardStep>(1);
   const [source, setSource] = useState(draftConfig.inputs.target || "1CLL");
+  const [recentFilter, setRecentFilter] = useState("");
   const [mode, setMode] = useState<ExtractionMode>("metal_site");
   const [selectedEntity, setSelectedEntity] = useState<string>("");
   const [residueRange, setResidueRange] = useState("");
@@ -176,7 +176,6 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
 
   const pipelineMinLen = draftConfig.design.min_length || 120;
   const pipelineMaxLen = draftConfig.design.max_length || 150;
-  const [contigs, setContigs] = useState("auto");
 
   const [inspectResult, setInspectResult] = useState<PdbInspectResult | null>(null);
   const [buildResult, setBuildResult] = useState<PdbBuildResult | null>(null);
@@ -185,7 +184,6 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
   const [previewFilename, setPreviewFilename] = useState("target.pdb");
   const [highlightedResidue, setHighlightedResidue] = useState<number | null>(null);
   const [focusTarget, setFocusTarget] = useState<MolstarFocusTarget | null>(null);
-  const [showAdvancedContigs, setShowAdvancedContigs] = useState(false);
   const [geomTab, setGeomTab] = useState<GeometryTab>("coordination");
   const [auditOpen, setAuditOpen] = useState(true);
   const [focus3D, setFocus3D] = useState(false);
@@ -205,8 +203,76 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
     staleTime: 15_000,
   });
 
-  const targets = workspaceQuery.data?.targets ?? [];
-  const ligands = workspaceQuery.data?.ligands ?? [];
+  // Already sorted most-recent first by backend; reinforce client-side when mtime is present
+  const targets = useMemo(() => {
+    const list = [...(workspaceQuery.data?.targets ?? [])];
+    list.sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0) || a.name.localeCompare(b.name));
+    return list;
+  }, [workspaceQuery.data?.targets]);
+
+  const recentSources = useMemo(() => {
+    const list = [...(workspaceQuery.data?.recent_sources ?? [])];
+    list.sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0) || a.code.localeCompare(b.code));
+    return list;
+  }, [workspaceQuery.data?.recent_sources]);
+
+  type UnifiedRecentItem =
+    | {
+        key: string;
+        kind: "target";
+        label: string;
+        meta: string;
+        path: string;
+        mtime: number;
+      }
+    | {
+        key: string;
+        kind: "source";
+        label: string;
+        meta: string;
+        code: string;
+        path: string;
+        mtime: number;
+      };
+
+  const unifiedRecents = useMemo<UnifiedRecentItem[]>(() => {
+    const items: UnifiedRecentItem[] = [
+      ...targets.map((t) => ({
+        key: `target:${t.path}`,
+        kind: "target" as const,
+        label: t.name,
+        meta: `${t.n_residues} AA`,
+        path: t.path,
+        mtime: t.mtime ?? 0,
+      })),
+      ...recentSources.map((s) => ({
+        key: `source:${s.code}`,
+        kind: "source" as const,
+        label: s.code,
+        meta: s.source_kind === "uniprot" ? "UniProt" : "RCSB",
+        code: s.code,
+        path: s.path,
+        mtime: s.mtime ?? 0,
+      })),
+    ];
+    items.sort((a, b) => b.mtime - a.mtime || a.label.localeCompare(b.label));
+    return items;
+  }, [targets, recentSources]);
+
+  const filteredRecents = useMemo(() => {
+    const q = recentFilter.trim().toLowerCase();
+    if (!q) return unifiedRecents;
+    return unifiedRecents.filter(
+      (item) =>
+        item.label.toLowerCase().includes(q) || item.meta.toLowerCase().includes(q),
+    );
+  }, [unifiedRecents, recentFilter]);
+
+  const ligands = useMemo(() => {
+    const list = [...(workspaceQuery.data?.ligands ?? [])];
+    list.sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0) || a.name.localeCompare(b.name));
+    return list;
+  }, [workspaceQuery.data?.ligands]);
 
   // Load preview for current target on mount if available
   useEffect(() => {
@@ -275,19 +341,16 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
         setPreviewText(prev.pdb_text);
         setPreviewFormat(prev.format);
         setPreviewFilename(prev.filename);
-        setContigs(prev.embedded_contigs || tpl.contigsHint);
         setStep(3);
-        setSuccessMsg(`Template « ${tpl.name} » prêt depuis ${matchingTarget.name}.`);
+        setSuccessMsg(`Template « ${tpl.name} » chargé (${matchingTarget.name}).`);
       } catch {
-        setContigs(tpl.contigsHint);
         setStep(3);
         setSuccessMsg(`Template « ${tpl.name} » appliqué.`);
       }
     } else {
       setSource(tpl.sourceCode);
-      setContigs(tpl.contigsHint);
       setStep(1);
-      setSuccessMsg(`Template « ${tpl.name} » pré-rempli (${tpl.sourceCode}). Cliquez sur Inspecter.`);
+      setSuccessMsg(`Template « ${tpl.name} » pré-rempli (${tpl.sourceCode}).`);
     }
   };
 
@@ -303,8 +366,6 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
       const res = await api.inspectPdb(targetSrc);
       setInspectResult(res);
       setBuildResult(null);
-      setContigs("auto");
-      setShowAdvancedContigs(false);
       setPreviewText(res.pdb_text);
       setPreviewFormat("pdb");
       setPreviewFilename(res.resolved_pdb.split(/[\\/]/).pop() || `${targetSrc}.pdb`);
@@ -353,8 +414,9 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
       }
 
       setSuccessMsg(
-        `Structure inspectée : ${res.chains?.length ?? 0} chaîne(s), ${res.metals?.length ?? 0} ion(s), ${res.ligands?.length ?? 0} ligand(s).`,
+        `Inspecté : ${res.chains?.length ?? 0} chaîne(s), ${res.metals?.length ?? 0} ion(s), ${res.ligands?.length ?? 0} ligand(s).`,
       );
+      queryClient.invalidateQueries({ queryKey: ["workspace"] });
       setStep(2);
     } catch (err) {
       setErr(err);
@@ -374,9 +436,6 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
       setPreviewText(prev.pdb_text);
       setPreviewFormat(prev.format);
       setPreviewFilename(prev.filename);
-      setContigs("auto");
-      setShowAdvancedContigs(false);
-      setSuccessMsg(`PDB existant chargé (${prev.filename}) — prêt pour le pipeline ou modifiable.`);
     } catch (err) {
       setErr(err);
     }
@@ -391,7 +450,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
       const b64 = await readFileAsBase64(file);
       const uploaded = await api.uploadFile("target", file.name, b64);
       setSource(uploaded.path);
-      workspaceQuery.refetch();
+      await queryClient.invalidateQueries({ queryKey: ["workspace"] });
       await handleInspect(uploaded.path);
     } catch (err) {
       setErr(err);
@@ -412,8 +471,10 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
       const res = await api.fetchPubchem(pubchemQuery.trim());
       setLigandPath(res.path);
       setPubchemQuery("");
-      workspaceQuery.refetch();
-      setSuccessMsg(`Fluorophore .sdf téléchargé : ${res.name} (${res.n_heavy_atoms} atomes).`);
+      await queryClient.invalidateQueries({ queryKey: ["workspace"] });
+      setSuccessMsg(
+        `${res.name} (${res.n_heavy_atoms} atomes) téléchargé et enregistré dans vos fluorophores récents.`,
+      );
     } catch (err) {
       setErr(err);
     } finally {
@@ -457,8 +518,8 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
       setSource(res.output_pdb);
       setHighlightedResidue(null);
       if (res.ligand_sdf) setLigandPath(res.ligand_sdf);
-      workspaceQuery.refetch();
-      setSuccessMsg(`PDB créé : ${res.output_pdb} — vérifiez en 3D puis envoyez au Pipeline Studio.`);
+      await queryClient.invalidateQueries({ queryKey: ["workspace"] });
+      setSuccessMsg(`PDB créé : ${res.output_pdb.split(/[\\/]/).pop()}`);
     } catch (err) {
       setErr(err);
     } finally {
@@ -479,18 +540,8 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const contigValidation = useMemo(
-    () => validateContigsAgainstLength(contigs, pipelineMinLen, pipelineMaxLen),
-    [contigs, pipelineMinLen, pipelineMaxLen],
-  );
-
   const handleApplyToPipeline = () => {
     clearFeedback();
-    if (!contigValidation.ok) {
-      setErrorMsg(contigValidation.error || "Contigs invalides.");
-      setStep(3);
-      return;
-    }
     const cur = useStudioStore.getState().draftConfig;
     const resolvedTarget = buildResult?.output_pdb || source.trim();
     const resolvedLigand = biosensorMode
@@ -505,7 +556,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
       },
       rfdiffusion: {
         ...cur.rfdiffusion,
-        contigs: contigs.trim() || "auto",
+        contigs: "auto",
         boltzgen_allosteric_distance: reporterDistance,
         boltzgen_lock_fluorophore: biosensorMode,
       },
@@ -565,12 +616,10 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
         return {
           id: l.id,
           label: `${rname} · Chaîne ${l.chain}:${seq ?? "?"}`,
-          meta: [
-            nAtoms ? `${nAtoms} at.` : null,
-            nPocket ? `${nPocket} rés. poche` : null,
-          ]
-            .filter(Boolean)
-            .join(" · ") || "ligand",
+          meta:
+            [nAtoms ? `${nAtoms} at.` : null, nPocket ? `${nPocket} rés. poche` : null]
+              .filter(Boolean)
+              .join(" · ") || "ligand",
           detail: pocketPreview || undefined,
           focus: {
             auth_asym_id: l.chain,
@@ -605,7 +654,6 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
     return geomReport.gaps;
   }, [buildResult, geomReport.gaps]);
 
-  // If a specific metal ion is selected (e.g. CA:A:151 on 1CLL), show its coordination sphere first!
   const allCoordBonds = useMemo(() => {
     if (mode === "metal_site" && selectedEntity && geomReport.metals.length > 1) {
       const matched = geomReport.metals.find(
@@ -618,18 +666,13 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
     return geomReport.metals.flatMap((m) => m.bonds);
   }, [geomReport.metals, mode, selectedEntity]);
 
-  const defaultChain = useMemo(() => {
-    if (mode === "domain" && selectedEntity && /^[A-Za-z]$/.test(selectedEntity)) {
-      return selectedEntity.toUpperCase();
-    }
-    const c0 = inspectResult?.chains?.[0];
-    return (c0?.chain ?? c0?.id ?? "A").toUpperCase().slice(0, 1);
-  }, [mode, selectedEntity, inspectResult]);
-
   const hasLoadedTarget = Boolean(previewText);
+  const metalPretty = geomReport.metals[0]
+    ? ION_PRETTY[geomReport.metals[0].element] || geomReport.metals[0].element
+    : null;
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)]">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-canvas)]">
       <input
         ref={fileInputRef}
         type="file"
@@ -638,72 +681,77 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
         className="hidden"
       />
 
-      {/* Airy Header matching Vue d'ensemble & Pipeline Studio */}
-      <PanelHeader
-        title="Cible & Contigs"
-        subtitle="1 seul PDB source (+ 1 fluorophore .sdf en mode biosenseur) → génère le PDB prêt pour un run"
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Clean Templates dropdown (replaces cluttered ribbon bar) */}
-            <Popover.Root>
-              <Popover.Trigger asChild>
-                <Button variant="secondary" size="sm">
-                  <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
-                  <span>Templates</span>
-                  <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
-                </Button>
-              </Popover.Trigger>
-              <Popover.Portal>
-                <Popover.Content
-                  align="end"
-                  sideOffset={6}
-                  className="z-50 w-[300px] space-y-1 rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-2 text-[12px]"
-                  style={{ boxShadow: "var(--shadow-popover)" }}
-                >
-                  <div className="px-2 py-1 text-[11px] font-medium text-[var(--text-muted)]">
-                    Exemples prêts à l&apos;emploi
-                  </div>
-                  {BIOSENSOR_TEMPLATES.map((tpl) => (
-                    <button
-                      key={tpl.id}
-                      type="button"
-                      onClick={() => applyTemplate(tpl)}
-                      className="flex w-full cursor-pointer flex-col gap-0.5 rounded-[8px] px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
-                    >
-                      <span className="font-semibold text-[var(--text-primary)]">{tpl.name}</span>
-                      <span className="text-[11px] text-[var(--text-muted)]">{tpl.subtitle}</span>
-                    </button>
-                  ))}
-                </Popover.Content>
-              </Popover.Portal>
-            </Popover.Root>
+      {/* Editorial Command Header matching Pipeline Studio & Live Run */}
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-4 border-b border-[var(--border)] bg-[var(--bg-surface)] px-7 py-4">
+        <div className="min-w-0 space-y-1">
+          <h1 className="font-[var(--font-display)] text-[20px] font-bold leading-tight tracking-[-0.025em] text-[var(--text-primary)]">
+            Cible &amp; Contigs
+          </h1>
+          <p className="text-[12.5px] leading-snug text-[var(--text-secondary)]">
+            Préparez votre structure cible et son fluorophore avant de lancer la campagne.
+          </p>
+        </div>
 
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={handleApplyToPipeline}
-              disabled={!contigValidation.ok || !source.trim()}
-            >
-              <span>Envoyer au Pipeline</span>
-              <ArrowRight className="h-3.5 w-3.5" />
-            </Button>
-          </div>
-        }
-      />
+        <div className="flex shrink-0 items-center gap-2.5">
+          <Popover.Root>
+            <Popover.Trigger asChild>
+              <Button variant="secondary" size="sm" className="h-9 px-3 text-[12.5px]">
+                <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <span>Templates</span>
+                <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+              </Button>
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content
+                align="end"
+                sideOffset={6}
+                className="z-50 w-[300px] space-y-1 rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-2 text-[12.5px]"
+                style={{ boxShadow: "var(--shadow-popover)" }}
+              >
+                <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]">
+                  Modèles biosenseurs prêts à l&apos;emploi
+                </div>
+                {BIOSENSOR_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => applyTemplate(tpl)}
+                    className="flex w-full cursor-pointer flex-col gap-0.5 rounded-[8px] px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                  >
+                    <span className="font-semibold text-[var(--text-primary)]">{tpl.name}</span>
+                    <span className="text-[11.5px] text-[var(--text-muted)]">{tpl.subtitle}</span>
+                  </button>
+                ))}
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
 
-      {/* Main 2-Column Bento Workspace */}
-      <div className="flex min-h-0 flex-1 gap-4 overflow-hidden px-6 pb-5">
-        {/* LEFT COLUMN: Clean 3-Step Guided PDB Builder Card */}
+          <Button
+            variant="primary"
+            size="sm"
+            className="h-9 px-4 text-[13px] font-semibold"
+            onClick={handleApplyToPipeline}
+            disabled={!source.trim()}
+          >
+            <span>Envoyer au Pipeline</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      </header>
+
+      {/* Main 2-Column Workspace */}
+      <div className="flex min-h-0 flex-1 gap-4 overflow-hidden px-7 py-4">
+        {/* LEFT COLUMN: Clean 3-Step Guided Builder */}
         {!focus3D && (
-          <section className="bento-card flex h-full min-h-0 w-[470px] shrink-0 flex-col overflow-hidden">
-            {/* 3-Step Segmented Stepper Header */}
+          <section className="bento-card flex h-full min-h-0 w-[440px] shrink-0 flex-col overflow-hidden">
+            {/* Numbered Stepper Header */}
             <div className="shrink-0 border-b border-[var(--border)] px-4 py-3">
               <div className="seg-track grid w-full grid-cols-3">
                 {WIZARD_STEPS.map((s) => {
                   const active = step === s.id;
                   const done =
                     (s.id === 1 && hasLoadedTarget) ||
-                    (s.id === 2 && Boolean(selectedEntity || (biosensorMode && ligandPath))) ||
+                    (s.id === 2 && Boolean(inspectResult && selectedEntity)) ||
                     (s.id === 3 && Boolean(buildResult));
                   return (
                     <button
@@ -724,9 +772,18 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                           className="absolute inset-0 rounded-[7px] bg-[var(--bg-pill-active)] shadow-[var(--shadow-pill-active)]"
                         />
                       )}
-                      {done && !active && (
-                        <Check className="relative z-10 h-3 w-3 text-[var(--status-pass)]" />
-                      )}
+                      <span
+                        className={cn(
+                          "font-mono-num relative z-10 inline-flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-full text-[10.5px] font-semibold",
+                          done && !active
+                            ? "bg-[var(--status-pass-soft)] text-[var(--status-pass)]"
+                            : active
+                              ? "bg-[var(--accent-solid)] text-white"
+                              : "bg-[var(--bg-hover)] text-[var(--text-muted)]",
+                        )}
+                      >
+                        {done && !active ? <Check className="h-2.5 w-2.5" /> : s.id}
+                      </span>
                       <span className="relative z-10 truncate">{s.title}</span>
                     </button>
                   );
@@ -770,10 +827,10 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
               </div>
             )}
 
-            {/* Step Body (scrollable, spacious, focused) */}
-            <div className="min-h-0 flex-1 overflow-y-auto p-5">
+            {/* Step Body */}
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               <AnimatePresence mode="wait" initial={false}>
-                {/* ==================== STEP 1 : 1 SEUL PDB SOURCE ==================== */}
+                {/* ==================== STEP 1 : SOURCE & RÉCENTS ==================== */}
                 {step === 1 && (
                   <motion.div
                     key="step-1"
@@ -781,24 +838,13 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                     animate={{ opacity: 1, x: 0 }}
                     exit={{ opacity: 0, x: 6 }}
                     transition={{ duration: 0.14 }}
-                    className="space-y-5"
+                    className="flex min-h-0 flex-1 flex-col gap-4 p-5"
                   >
-                    {/* Ultra-clear 1-PDB explanation */}
-                    <div className="flex items-start gap-2.5 rounded-[10px] bg-[var(--accent-soft)] px-3.5 py-2.5 text-[12px] leading-relaxed text-[var(--text-secondary)]">
-                      <Info className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" />
-                      <div>
-                        <strong className="text-[var(--text-primary)]">1 seul PDB en entrée.</strong>{" "}
-                        Choisissez la protéine d&apos;origine (code RCSB, UniProt ou fichier local).
-                        Le fluorophore (<code className="font-code">.sdf</code>) s&apos;ajoute à l&apos;étape 2.
-                      </div>
-                    </div>
-
-                    {/* Option A: Fetch / Inspect / Upload a new source PDB */}
-                    <div className="space-y-2.5">
-                      <label className="block text-[13px] font-semibold text-[var(--text-primary)]">
-                        Créer depuis un code RCSB / UniProt ou un fichier
+                    {/* RCSB / UniProt Input */}
+                    <div className="shrink-0 space-y-2">
+                      <label className="block text-[12.5px] font-semibold text-[var(--text-primary)]">
+                        Code RCSB, UniProt ou chemin
                       </label>
-
                       <div className="flex gap-2">
                         <input
                           type="text"
@@ -808,118 +854,206 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                             if (e.key === "Enter") handleInspect();
                           }}
                           placeholder="ex. 1CLL, 2CBA, P0DP23…"
-                          className="h-9 flex-1 rounded-[9px] border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:bg-[var(--bg-surface)] focus:outline-none"
+                          className="font-mono-num h-9 min-w-0 flex-1 rounded-[9px] border border-[var(--border)] bg-[var(--bg-control)] px-3 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
                         />
                         <Button
                           variant="primary"
-                          size="md"
+                          size="sm"
+                          className="h-9 shrink-0 px-3.5 text-[12.5px]"
                           onClick={() => handleInspect()}
                           disabled={inspecting || mockMode}
                         >
                           {inspecting ? (
-                            <Loader2 className="h-4 w-4 animate-spin" />
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
                           ) : (
-                            <Search className="h-4 w-4" />
+                            <Search className="h-3.5 w-3.5" />
                           )}
                           <span>Inspecter</span>
                         </Button>
                       </div>
+                    </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
-                          <span>Exemples :</span>
-                          {["1CLL", "2CBA", "1A1L", "1STP"].map((code) => (
-                            <button
-                              key={code}
-                              type="button"
-                              onClick={() => {
-                                setSource(code);
-                                if (!mockMode) handleInspect(code);
-                              }}
-                              className="cursor-pointer rounded-[6px] bg-[var(--bg-subtle)] px-2 py-0.5 font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
-                            >
-                              {code}
-                            </button>
-                          ))}
+                    {/* Inspected Summary Strip (when just inspected) */}
+                    {inspectResult && (
+                      <div className="flex shrink-0 items-center justify-between rounded-[9px] border border-[var(--status-pass)]/30 bg-[var(--status-pass-soft)]/45 px-3.5 py-2 text-[12px]">
+                        <span className="font-medium text-[var(--text-primary)]">
+                          Structure inspectée
+                        </span>
+                        <span className="font-mono-num text-[11.5px] text-[var(--text-secondary)]">
+                          {inspectResult.chains?.length ?? 0} ch. ·{" "}
+                          <strong className="text-[var(--accent)]">
+                            {inspectResult.metals?.length ?? 0} ion(s)
+                          </strong>{" "}
+                          · {inspectResult.ligands?.length ?? 0} lig.
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Merged "Récents" Scrollable List (Built PDBs + Cached RCSB/UniProt Codes) */}
+                    <div className="flex min-h-0 flex-1 flex-col border-t border-[var(--border)]/70 pt-4">
+                      <div className="mb-2.5 flex shrink-0 items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <Clock className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                          <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                            Récents
+                          </span>
+                          <span className="font-mono-num text-[11.5px] text-[var(--text-muted)]">
+                            ({unifiedRecents.length})
+                          </span>
                         </div>
 
                         <Button
                           variant="secondary"
                           size="sm"
+                          className="h-7 px-2.5 text-[11.5px]"
                           disabled={uploading || mockMode}
                           onClick={() => fileInputRef.current?.click()}
                         >
                           {uploading ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            <Loader2 className="h-3 w-3 animate-spin" />
                           ) : (
-                            <Upload className="h-3.5 w-3.5" />
+                            <Upload className="h-3 w-3" />
                           )}
                           <span>Importer .pdb</span>
                         </Button>
                       </div>
-                    </div>
 
-                    {/* Inspected Summary Pill if just inspected */}
-                    {inspectResult && (
-                      <div className="rounded-[10px] border border-[var(--status-pass)]/30 bg-[var(--status-pass-soft)]/50 p-3.5 space-y-2">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
-                            Structure analysée
-                          </span>
-                          <Badge tone="pass">Prête</Badge>
+                      {unifiedRecents.length > 6 && (
+                        <div className="relative mb-2 shrink-0">
+                          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                          <input
+                            type="text"
+                            value={recentFilter}
+                            onChange={(e) => setRecentFilter(e.target.value)}
+                            placeholder="Filtrer (1CLL, Ca3…)"
+                            className="h-8 w-full rounded-[8px] border border-[var(--border)] bg-[var(--bg-track)] pr-7 pl-8 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                          />
+                          {recentFilter && (
+                            <button
+                              type="button"
+                              onClick={() => setRecentFilter("")}
+                              className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                              aria-label="Effacer le filtre"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          )}
                         </div>
-                        <div className="grid grid-cols-3 gap-2 text-center">
-                          <div className="rounded-[8px] bg-[var(--bg-surface)] py-1.5">
-                            <div className="font-display-num text-[16px] font-bold text-[var(--text-primary)]">
-                              {inspectResult.chains?.length ?? 0}
-                            </div>
-                            <div className="text-[11px] text-[var(--text-muted)]">Chaîne(s)</div>
-                          </div>
-                          <div className="rounded-[8px] bg-[var(--bg-surface)] py-1.5">
-                            <div className="font-display-num text-[16px] font-bold text-[var(--accent)]">
-                              {inspectResult.metals?.length ?? 0}
-                            </div>
-                            <div className="text-[11px] text-[var(--text-muted)]">Ion(s)</div>
-                          </div>
-                          <div className="rounded-[8px] bg-[var(--bg-surface)] py-1.5">
-                            <div className="font-display-num text-[16px] font-bold text-[var(--status-pass)]">
-                              {inspectResult.ligands?.length ?? 0}
-                            </div>
-                            <div className="text-[11px] text-[var(--text-muted)]">Ligand(s)</div>
+                      )}
+
+                      {unifiedRecents.length === 0 ? (
+                        <div className="flex flex-col items-center justify-center gap-2 rounded-[10px] border border-dashed border-[var(--border)] p-5 text-center text-[12px] text-[var(--text-muted)]">
+                          <span>Aucun PDB récent pour l&apos;instant.</span>
+                          <div className="flex flex-wrap justify-center gap-1.5">
+                            {["1CLL", "2CBA", "1A1L", "1STP"].map((code) => (
+                              <button
+                                key={code}
+                                type="button"
+                                onClick={() => {
+                                  setSource(code);
+                                  if (!mockMode) handleInspect(code);
+                                }}
+                                className="font-mono-num cursor-pointer rounded-[6px] border border-[var(--border)] bg-[var(--bg-control)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                              >
+                                {code}
+                              </button>
+                            ))}
                           </div>
                         </div>
-                      </div>
-                    )}
+                      ) : (
+                        <div className="min-h-0 flex-1 overflow-y-auto rounded-[10px] border border-[var(--border)]/80 bg-[var(--bg-track)]/45 divide-y divide-[var(--border)]/50">
+                          {filteredRecents.length === 0 ? (
+                            <div className="px-3 py-6 text-center text-[12px] text-[var(--text-muted)]">
+                              Aucun élément correspondant à « {recentFilter} ».
+                            </div>
+                          ) : (
+                            filteredRecents.map((item) => {
+                              const active =
+                                item.kind === "source"
+                                  ? source.trim().toUpperCase() === item.code.toUpperCase() ||
+                                    source === item.path
+                                  : source === item.path;
+                              return (
+                                <div
+                                  key={item.key}
+                                  className={cn(
+                                    "group flex items-center justify-between gap-2 px-3 py-2 transition-colors",
+                                    active
+                                      ? "bg-[var(--accent-soft)]/80"
+                                      : "hover:bg-[var(--bg-hover)]/65",
+                                  )}
+                                >
+                                  <button
+                                    type="button"
+                                    disabled={item.kind === "source" && (inspecting || mockMode)}
+                                    onClick={() => {
+                                      if (item.kind === "source") {
+                                        setSource(item.code);
+                                        handleInspect(item.code);
+                                      } else {
+                                        handleSelectExistingTarget(item.path);
+                                      }
+                                    }}
+                                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+                                  >
+                                    <span
+                                      className={cn(
+                                        "h-1.5 w-1.5 shrink-0 rounded-full",
+                                        active
+                                          ? "bg-[var(--accent)]"
+                                          : item.kind === "source"
+                                            ? "bg-[var(--accent)]/45"
+                                            : "bg-[var(--border-strong)]",
+                                      )}
+                                    />
+                                    <span
+                                      className={cn(
+                                        "font-mono-num truncate text-[12.5px]",
+                                        active
+                                          ? "font-semibold text-[var(--accent)]"
+                                          : "font-medium text-[var(--text-primary)]",
+                                      )}
+                                      title={item.label}
+                                    >
+                                      {item.label}
+                                    </span>
+                                  </button>
 
-                    {/* Divider */}
-                    <div className="flex items-center gap-3 text-[11.5px] text-[var(--text-muted)]">
-                      <div className="h-px flex-1 bg-[var(--border)]" />
-                      <span>ou ouvrir un PDB déjà construit</span>
-                      <div className="h-px flex-1 bg-[var(--border)]" />
-                    </div>
-
-                    {/* Option B: Pick an existing PDB from inputs/targets/ */}
-                    <div className="space-y-2">
-                      <label className="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
-                        <FolderOpen className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                        <span>Vos fichiers dans inputs/targets/ ({targets.length})</span>
-                      </label>
-                      <select
-                        value={targets.some((t) => t.path === source) ? source : ""}
-                        onChange={(e) => handleSelectExistingTarget(e.target.value)}
-                        className="h-9 w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[12.5px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                      >
-                        <option value="">— Sélectionner un PDB existant —</option>
-                        {targets.map((t) => (
-                          <option key={t.path} value={t.path}>
-                            {t.name} ({t.n_residues} AA)
-                          </option>
-                        ))}
-                      </select>
-                      <p className="text-[11.5px] text-[var(--text-muted)]">
-                        Si le PDB est déjà prêt (avec contigs intégrés), cliquez directement sur{" "}
-                        <strong className="text-[var(--text-secondary)]">Envoyer au Pipeline</strong> en haut à droite.
-                      </p>
+                                  <div className="flex shrink-0 items-center gap-2">
+                                    <span
+                                      className={cn(
+                                        "font-mono-num text-[11.5px]",
+                                        item.kind === "source"
+                                          ? "text-[var(--accent)]/85"
+                                          : "text-[var(--text-muted)]",
+                                      )}
+                                    >
+                                      {item.meta}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      disabled={inspecting || mockMode}
+                                      onClick={() => {
+                                        const targetArg =
+                                          item.kind === "source" ? item.code : item.path;
+                                        setSource(targetArg);
+                                        handleInspect(targetArg);
+                                      }}
+                                      title="Inspecter (étape 2)"
+                                      className={cn(
+                                        "cursor-pointer rounded-[6px] p-1 text-[var(--text-muted)] transition-opacity hover:bg-[var(--bg-control)] hover:text-[var(--accent)]",
+                                        active ? "opacity-100" : "opacity-0 group-hover:opacity-100",
+                                      )}
+                                    >
+                                      <Search className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      )}
                     </div>
                   </motion.div>
                 )}
@@ -932,14 +1066,14 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                     animate={{ opacity: 1, x: 0 }}
                     exit={{ opacity: 0, x: 6 }}
                     transition={{ duration: 0.14 }}
-                    className="space-y-5"
+                    className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5"
                   >
-                    {/* Extraction mode cards */}
+                    {/* Compact 3-Column Extraction Mode Selector */}
                     <div className="space-y-2">
-                      <label className="block text-[13px] font-semibold text-[var(--text-primary)]">
-                        Que voulez-vous extraire de ce PDB ?
+                      <label className="block text-[12.5px] font-semibold text-[var(--text-primary)]">
+                        Type d&apos;extraction
                       </label>
-                      <div className="space-y-2">
+                      <div className="grid grid-cols-3 gap-2">
                         {MODE_CARDS.map((m) => {
                           const Icon = m.icon;
                           const active = mode === m.id;
@@ -952,50 +1086,51 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                                 setSelectedEntity("");
                               }}
                               className={cn(
-                                "flex w-full cursor-pointer items-center gap-3 rounded-[10px] border px-3.5 py-2.5 text-left transition-all",
+                                "flex cursor-pointer flex-col items-start gap-1 rounded-[9px] border px-3 py-2.5 text-left transition-all",
                                 active
-                                  ? "border-[var(--accent)]/50 bg-[var(--accent-soft)]"
-                                  : "border-transparent bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)]",
+                                  ? "border-[var(--accent)]/55 bg-[var(--accent-soft)]"
+                                  : "border-[var(--border)] bg-[var(--bg-control)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-control-hover)]",
                               )}
                             >
-                              <div
+                              <Icon
                                 className={cn(
-                                  "flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px]",
-                                  active
-                                    ? "bg-[var(--accent-solid)] text-white"
-                                    : "bg-[var(--bg-surface)] text-[var(--text-muted)]",
+                                  "h-4 w-4",
+                                  active ? "text-[var(--accent)]" : "text-[var(--text-muted)]",
+                                )}
+                              />
+                              <span
+                                className={cn(
+                                  "text-[12px] font-semibold leading-tight",
+                                  active ? "text-[var(--accent)]" : "text-[var(--text-primary)]",
                                 )}
                               >
-                                <Icon className="h-4 w-4" />
-                              </div>
-                              <div className="min-w-0 flex-1">
-                                <div className="text-[13px] font-semibold text-[var(--text-primary)]">
-                                  {m.label}
-                                </div>
-                                <div className="text-[11.5px] text-[var(--text-muted)]">{m.desc}</div>
-                              </div>
+                                {m.label}
+                              </span>
+                              <span className="text-[11px] leading-tight text-[var(--text-muted)]">
+                                {m.shortDesc}
+                              </span>
                             </button>
                           );
                         })}
                       </div>
                     </div>
 
-                    {/* Entity Picker (ions / ligands / chains from Inspect) with instant 3D camera zoom */}
+                    {/* Entity Picker (ions / ligands / chains) with instant 3D camera zoom */}
                     {entities.length > 0 ? (
-                      <div className="space-y-2">
+                      <div className="space-y-2 border-t border-[var(--border)]/70 pt-4">
                         <div className="flex items-center justify-between">
                           <label className="block text-[12.5px] font-semibold text-[var(--text-primary)]">
                             {mode === "metal_site"
-                              ? "Quel ion métallique garder ?"
+                              ? "Ion métallique à verrouiller"
                               : mode === "ligand_pocket"
-                                ? "Quel ligand garder ?"
-                                : "Quelle chaîne garder ?"}
+                                ? "Ligand à extraire"
+                                : "Chaîne protéique"}
                           </label>
                           <span className="text-[11px] text-[var(--text-muted)]">
-                            Clic = zoomer en 3D
+                            Clic = zoom 3D
                           </span>
                         </div>
-                        <div className="max-h-56 space-y-1.5 overflow-y-auto rounded-[10px] bg-[var(--bg-subtle)] p-1.5">
+                        <div className="max-h-48 overflow-y-auto rounded-[10px] border border-[var(--border)]/80 bg-[var(--bg-track)]/45 divide-y divide-[var(--border)]/50">
                           {entities.map((ent) => {
                             const active = selectedEntity === ent.id;
                             return (
@@ -1008,10 +1143,10 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                                   setFocusTarget({ ...ent.focus, nonce: Date.now() });
                                 }}
                                 className={cn(
-                                  "flex w-full cursor-pointer flex-col gap-1 rounded-[8px] border px-3 py-2 text-left transition-all",
+                                  "flex w-full cursor-pointer flex-col gap-0.5 px-3 py-2 text-left transition-colors",
                                   active
-                                    ? "border-[var(--accent)]/45 bg-[var(--accent-soft)]"
-                                    : "border-transparent hover:bg-[var(--bg-hover)]",
+                                    ? "bg-[var(--accent-soft)]/80"
+                                    : "hover:bg-[var(--bg-hover)]/65",
                                 )}
                               >
                                 <div className="flex items-center justify-between gap-2">
@@ -1046,11 +1181,12 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                         </div>
                       </div>
                     ) : (
-                      <div className="flex items-center justify-between gap-2 rounded-[9px] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-[12px] text-[var(--text-muted)]">
-                        <span>Inspectez le PDB pour choisir un ion/ligand précis (sinon auto).</span>
+                      <div className="flex items-center justify-between gap-2 rounded-[9px] border border-[var(--border)] bg-[var(--bg-track)]/50 px-3.5 py-2.5 text-[12px] text-[var(--text-muted)]">
+                        <span>Inspectez le PDB pour choisir un site précis (sinon auto).</span>
                         <Button
                           size="sm"
                           variant="secondary"
+                          className="h-7 shrink-0 px-2.5 text-[11.5px]"
                           disabled={inspecting || mockMode}
                           onClick={() => handleInspect()}
                         >
@@ -1059,20 +1195,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                       </div>
                     )}
 
-                    {/* Mode-specific extraction options (only show what's actually used!) */}
-                    {mode === "metal_site" && selectedEntity && (
-                      <div className="flex items-start gap-2 rounded-[9px] bg-[var(--status-pass-soft)]/55 px-3.5 py-2.5 text-[12px] text-[var(--text-secondary)]">
-                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-pass)]" />
-                        <span>
-                          Les résidus coordinateurs de{" "}
-                          <strong className="text-[var(--text-primary)]">
-                            {entities.find((e) => e.id === selectedEntity)?.label ?? selectedEntity}
-                          </strong>{" "}
-                          seront extraits et verrouillés automatiquement.
-                        </span>
-                      </div>
-                    )}
-
+                    {/* Mode-specific options */}
                     {mode === "domain" && (
                       <div className="space-y-1.5">
                         <label className="block text-[12px] font-medium text-[var(--text-secondary)]">
@@ -1083,7 +1206,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                           value={residueRange}
                           onChange={(e) => setResidueRange(e.target.value)}
                           placeholder="Vide = chaîne entière"
-                          className="font-mono-num h-9 w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[12.5px] text-[var(--text-primary)]"
+                          className="font-mono-num h-9 w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-control)] px-3 text-[12.5px] text-[var(--text-primary)]"
                         />
                       </div>
                     )}
@@ -1093,7 +1216,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                         <div className="space-y-1">
                           <label className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-secondary)]">
                             <span>Résidus d&apos;ancrage</span>
-                            <InfoTooltip content="Nombre de résidus clés verrouillés autour du ligand (0 = poche 100 % de novo, 4 = recommandé).">
+                            <InfoTooltip content="Nombre de résidus clés verrouillés autour du ligand (0 = 100 % de novo, 4 = recommandé).">
                               <span className="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-[var(--bg-hover)] text-[10px]">
                                 ?
                               </span>
@@ -1109,11 +1232,8 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                                 Math.max(0, Math.min(12, Number(e.target.value) || 0)),
                               )
                             }
-                            className="font-mono-num h-9 w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[12.5px] text-[var(--text-primary)]"
+                            className="font-mono-num h-9 w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-control)] px-3 text-[12.5px] text-[var(--text-primary)]"
                           />
-                          <div className="text-[11px] text-[var(--text-muted)]">
-                            0 = 100 % de novo · 4 conseillé
-                          </div>
                         </div>
                         <div className="space-y-1">
                           <label className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-secondary)]">
@@ -1135,80 +1255,86 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                                 Math.max(2.5, Math.min(8.0, Number(e.target.value) || 4.5)),
                               )
                             }
-                            className="font-mono-num h-9 w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[12.5px] text-[var(--text-primary)]"
+                            className="font-mono-num h-9 w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-control)] px-3 text-[12.5px] text-[var(--text-primary)]"
                           />
-                          <div className="text-[11px] text-[var(--text-muted)]">
-                            Défaut 4.5 Å (contacts directs)
-                          </div>
                         </div>
                       </div>
                     )}
 
-                    {/* Biosensor Fluorophore (.sdf) Block — crystal clear it's a .sdf, NOT a 2nd PDB! */}
-                    <div className="space-y-3 rounded-[12px] border border-[var(--border)] bg-[var(--bg-subtle)]/55 p-4">
-                      <div className="flex items-start justify-between gap-3">
+                    {/* Fluorophore Biosensor Section (Flat Hairline Separation) */}
+                    <div className="space-y-3.5 border-t border-[var(--border)]/70 pt-4">
+                      <div className="flex items-center justify-between gap-3">
                         <div>
-                          <div className="text-[13px] font-semibold text-[var(--text-primary)]">
-                            Ajouter un fluorophore (.sdf ou motif .pdb)
+                          <div className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                            Fluorophore biosenseur
                           </div>
-                          <p className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
-                            Mode biosenseur : place un fluorophore seul (<code className="font-code">.sdf</code>) ou un motif 3D complet (<code className="font-code">.pdb</code> fluo + résidus d&apos;accroche) à côté du site.
+                          <p className="text-[11.5px] text-[var(--text-muted)]">
+                            Place un ligand <code className="font-code">.sdf</code> ou motif{" "}
+                            <code className="font-code">.pdb</code> près du site actif.
                           </p>
                         </div>
                         <Switch
                           checked={biosensorMode}
                           onCheckedChange={setBiosensorMode}
-                          aria-label="Activer le mode biosenseur"
+                          aria-label="Activer le fluorophore biosenseur"
                         />
                       </div>
 
                       {biosensorMode && (
-                        <div className="space-y-3 border-t border-[var(--border)] pt-3">
+                        <div className="space-y-3">
                           <div className="space-y-1.5">
                             <label className="block text-[12px] font-medium text-[var(--text-secondary)]">
-                              Fluorophore local (.sdf ou motif .pdb)
+                              Récents (.sdf ou motif .pdb)
                             </label>
                             <select
                               value={ligands.some((l) => l.path === ligandPath) ? ligandPath : ""}
                               onChange={(e) => {
                                 if (e.target.value) setLigandPath(e.target.value);
                               }}
-                              className="h-9 w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-[12.5px] text-[var(--text-primary)]"
+                              className="ui-select font-mono-num h-9 w-full truncate px-2.5 text-[12.5px]"
                             >
                               {!ligands.some((l) => l.path === ligandPath) && (
-                                <option value="">{ligandPath || "— Choisir un .sdf ou motif .pdb —"}</option>
+                                <option value="">
+                                  {ligandPath.split(/[\\/]/).pop() || "— Choisir un fluorophore —"}
+                                </option>
                               )}
                               {ligands.map((l) => {
                                 const isMotifPdb = l.name.toLowerCase().endsWith(".pdb");
                                 return (
                                   <option key={l.path} value={l.path}>
-                                    {isMotifPdb ? `[Motif 3D] ${l.name}` : l.name} ({l.size_kb.toFixed(1)} Ko)
+                                    {isMotifPdb ? `[Motif 3D] ${l.name}` : l.name} (
+                                    {l.size_kb.toFixed(1)} Ko)
                                   </option>
                                 );
                               })}
                             </select>
                             {ligandPath.toLowerCase().endsWith(".pdb") && (
-                              <p className="rounded-[7px] bg-[var(--accent-soft)]/70 px-2.5 py-1.5 text-[11px] leading-snug text-[var(--accent)]">
-                                Motif 3D complet : place le fluorophore et ses 4 résidus d&apos;accroche en bloc rigide à côté de la cible (0 clash) et génère les contigs multi-motifs automatiquement.
+                              <p className="text-[11.5px] leading-snug text-[var(--accent)]">
+                                Motif 3D : place le fluorophore et ses résidus d&apos;ancrage en
+                                bloc rigide à côté de la cible.
                               </p>
                             )}
                           </div>
 
                           <div className="space-y-1.5">
                             <label className="block text-[12px] font-medium text-[var(--text-secondary)]">
-                              Ou télécharger depuis PubChem (nom, CID ou SMILES)
+                              Télécharger depuis PubChem
                             </label>
                             <div className="flex gap-2">
                               <input
                                 type="text"
                                 value={pubchemQuery}
                                 onChange={(e) => setPubchemQuery(e.target.value)}
-                                placeholder="ex. DFHO, DFHBI-1T, 101889712"
-                                className="h-9 flex-1 rounded-[9px] border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") handleFetchPubchem();
+                                }}
+                                placeholder="DFHO, DFHBI-1T, CID ou SMILES…"
+                                className="h-9 min-w-0 flex-1 rounded-[9px] border border-[var(--border)] bg-[var(--bg-control)] px-3 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
                               />
                               <Button
                                 variant="secondary"
-                                size="md"
+                                size="sm"
+                                className="h-9 shrink-0 px-3 text-[12px]"
                                 onClick={handleFetchPubchem}
                                 disabled={fetchingLig || mockMode}
                               >
@@ -1221,7 +1347,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                             </div>
                           </div>
 
-                          <div className="space-y-1">
+                          <div className="space-y-1.5 pt-0.5">
                             <div className="flex items-center justify-between text-[12px]">
                               <span className="text-[var(--text-secondary)]">
                                 Distance cible ↔ fluorophore
@@ -1230,13 +1356,15 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                                 <span className="font-mono-num font-semibold text-[var(--accent)]">
                                   {reporterDistance.toFixed(1)} Å
                                 </span>
-                                <button
-                                  type="button"
-                                  onClick={() => setReporterDistance(6.8)}
-                                  className="cursor-pointer rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] hover:text-[var(--accent)]"
-                                >
-                                  6.8 Å
-                                </button>
+                                {Math.abs(reporterDistance - 6.8) > 0.05 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setReporterDistance(6.8)}
+                                    className="cursor-pointer rounded bg-[var(--bg-control)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--accent)]"
+                                  >
+                                    Défaut 6.8 Å
+                                  </button>
+                                )}
                               </div>
                             </div>
                             <Slider
@@ -1254,7 +1382,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                   </motion.div>
                 )}
 
-                {/* ==================== STEP 3 : TAILLE & CONSTRUCTION DU PDB ==================== */}
+                {/* ==================== STEP 3 : CONSTRUCTION DU PDB ==================== */}
                 {step === 3 && (
                   <motion.div
                     key="step-3"
@@ -1262,9 +1390,8 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                     animate={{ opacity: 1, x: 0 }}
                     exit={{ opacity: 0, x: 6 }}
                     transition={{ duration: 0.14 }}
-                    className="space-y-5"
+                    className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5"
                   >
-                    {/* Output filename */}
                     <div className="space-y-1.5">
                       <label className="block text-[12.5px] font-semibold text-[var(--text-primary)]">
                         Nom du fichier PDB à créer
@@ -1273,51 +1400,52 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                         type="text"
                         value={outputName}
                         onChange={(e) => setOutputName(e.target.value)}
-                        placeholder="Laisser vide = nom automatique (ex. 1cll_metal_site.pdb)"
-                        className="h-9 w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                        placeholder="Auto (ex. 1cll_metal_site.pdb)"
+                        className="font-mono-num h-9 w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-control)] px-3 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
                       />
                     </div>
 
-                    {/* Primary Build Action Card with 1-glance summary */}
-                    <div className="rounded-[12px] border border-[var(--accent)]/30 bg-[var(--accent-soft)]/50 p-4 space-y-3">
-                      <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11.5px]">
-                        <div className="truncate text-[var(--text-muted)]">
-                          Source :{" "}
-                          <strong className="text-[var(--text-primary)]">
-                            {source.split(/[\\/]/).pop() || "—"}
-                          </strong>
-                        </div>
-                        <div className="truncate text-[var(--text-muted)]">
-                          Site :{" "}
-                          <strong className="text-[var(--text-primary)]">
-                            {entities.find((e) => e.id === selectedEntity)?.label ??
-                              MODE_CARDS.find((m) => m.id === mode)?.label}
-                          </strong>
-                        </div>
-                        <div className="truncate text-[var(--text-muted)]">
-                          Fluo :{" "}
-                          <strong className="text-[var(--text-primary)]">
-                            {biosensorMode
-                              ? `${ligandPath.split(/[\\/]/).pop() || "auto"} (${reporterDistance.toFixed(1)} Å)`
-                              : "Aucun"}
-                          </strong>
-                        </div>
-                        <div className="truncate text-[var(--text-muted)]">
-                          Taille :{" "}
-                          <strong className="text-[var(--text-primary)]">
-                            {pipelineMinLen}–{pipelineMaxLen} AA (Pipeline)
-                          </strong>
-                        </div>
+                    {/* Clean Hairline Summary (Zero Clutter, No Redundant Advanced Contigs) */}
+                    <div className="divide-y divide-[var(--border)]/60 rounded-[10px] border border-[var(--border)]/80 bg-[var(--bg-track)]/45 text-[12.5px]">
+                      <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                        <span className="text-[var(--text-muted)]">Source</span>
+                        <span className="font-mono-num truncate font-medium text-[var(--text-primary)]">
+                          {source.split(/[\\/]/).pop() || "—"}
+                        </span>
                       </div>
+                      <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                        <span className="text-[var(--text-muted)]">Site verrouillé</span>
+                        <span className="truncate font-medium text-[var(--text-primary)]">
+                          {entities.find((e) => e.id === selectedEntity)?.label ??
+                            MODE_CARDS.find((m) => m.id === mode)?.label}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                        <span className="text-[var(--text-muted)]">Fluorophore</span>
+                        <span className="font-mono-num truncate font-medium text-[var(--text-primary)]">
+                          {biosensorMode
+                            ? `${ligandPath.split(/[\\/]/).pop() || "auto"} · ${reporterDistance.toFixed(1)} Å`
+                            : "Aucun"}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                        <span className="text-[var(--text-muted)]">Contigs &amp; taille</span>
+                        <span className="font-mono-num text-[var(--accent)]">
+                          Auto ({pipelineMinLen}–{pipelineMaxLen} AA)
+                        </span>
+                      </div>
+                    </div>
 
-                      <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-                        Le PDB généré contient uniquement ton site verrouillé{biosensorMode ? " + le fluorophore" : ""}. La taille finale en AA se règle librement dans <strong className="text-[var(--text-secondary)]">Pipeline Studio</strong> pour chaque run.
-                      </p>
+                    <p className="text-[12px] leading-relaxed text-[var(--text-muted)]">
+                      Les contigs s&apos;adaptent automatiquement à la longueur choisie dans{" "}
+                      <strong className="text-[var(--text-secondary)]">Pipeline Studio</strong>.
+                    </p>
 
+                    <div className="space-y-2.5 pt-1">
                       <Button
                         variant="primary"
                         size="md"
-                        className="w-full"
+                        className="h-10 w-full text-[13px] font-semibold"
                         onClick={handleBuild}
                         disabled={building || mockMode}
                       >
@@ -1333,55 +1461,12 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                         <Button
                           variant="secondary"
                           size="md"
-                          className="w-full"
-                          disabled={!contigValidation.ok}
+                          className="h-9 w-full text-[12.5px]"
                           onClick={handleApplyToPipeline}
                         >
-                          <span>Envoyer ce PDB vers Pipeline Studio</span>
-                          <ArrowRight className="h-4 w-4" />
+                          <span>Envoyer vers Pipeline Studio</span>
+                          <ArrowRight className="h-3.5 w-3.5" />
                         </Button>
-                      )}
-                    </div>
-
-                    {/* Clean collapsible Advanced Contigs disclosure (Auto by default!) */}
-                    <div className="rounded-[10px] border border-[var(--border)] bg-[var(--bg-subtle)]/40">
-                      <button
-                        type="button"
-                        onClick={() => setShowAdvancedContigs((v) => !v)}
-                        className="flex w-full cursor-pointer items-center justify-between gap-2 px-3.5 py-2.5 text-left"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span className="text-[12px] font-semibold text-[var(--text-secondary)]">
-                            Contigs avancés
-                          </span>
-                          <Badge
-                            tone={!contigValidation.ok ? "fail" : contigs === "auto" ? "accent" : "pass"}
-                            mono
-                          >
-                            {contigs === "auto" ? "Auto" : contigs.length > 22 ? `${contigs.slice(0, 22)}…` : contigs}
-                          </Badge>
-                        </div>
-                        <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-[var(--text-muted)]">
-                          <span>{showAdvancedContigs ? "Masquer" : "Modifier"}</span>
-                          {showAdvancedContigs ? (
-                            <ChevronUp className="h-3.5 w-3.5" />
-                          ) : (
-                            <ChevronDown className="h-3.5 w-3.5" />
-                          )}
-                        </span>
-                      </button>
-
-                      {(showAdvancedContigs || !contigValidation.ok) && (
-                        <div className="border-t border-[var(--border)] p-3.5">
-                          <ContigEditor
-                            value={contigs}
-                            onChange={setContigs}
-                            minLength={pipelineMinLen}
-                            maxLength={pipelineMaxLen}
-                            onFocusResidue={(res) => setHighlightedResidue(res)}
-                            defaultChain={defaultChain}
-                          />
-                        </div>
                       )}
                     </div>
                   </motion.div>
@@ -1389,7 +1474,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
               </AnimatePresence>
             </div>
 
-            {/* Clean Stepper Footer Navigation */}
+            {/* Stepper Footer Navigation */}
             <div className="flex shrink-0 items-center justify-between border-t border-[var(--border)] px-4 py-3">
               <Button
                 variant="ghost"
@@ -1418,7 +1503,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                 <Button
                   variant="secondary"
                   size="sm"
-                  disabled={!contigValidation.ok || !source.trim()}
+                  disabled={!source.trim()}
                   onClick={handleApplyToPipeline}
                 >
                   <span>Ouvrir Pipeline</span>
@@ -1429,47 +1514,51 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
           </section>
         )}
 
-        {/* RIGHT COLUMN: Live 3D Viewport + Collapsible Geometry Audit */}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden">
-          {/* Live 3D Preview Card */}
+        {/* RIGHT COLUMN: Live 3D Viewport + Geometry Audit */}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3.5 overflow-hidden">
+          {/* Live 3D Preview Card — Single-Line Header */}
           <section className="bento-card flex min-h-0 flex-1 flex-col overflow-hidden">
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-2.5">
-              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <div className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--border)] px-4">
+              <div className="flex min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap">
                 <span
-                  className="max-w-[190px] truncate text-[13px] font-semibold text-[var(--text-primary)]"
+                  className="font-mono-num max-w-[200px] truncate text-[13px] font-semibold text-[var(--text-primary)]"
                   title={previewFilename}
                 >
                   {previewFilename}
                 </span>
-                {geomReport.nResidues > 0 && <Badge mono>{geomReport.nResidues} AA</Badge>}
+                {geomReport.nResidues > 0 && (
+                  <span className="font-mono-num text-[12px] text-[var(--text-muted)]">
+                    · {geomReport.nResidues} AA
+                  </span>
+                )}
                 {geomReport.metals.length > 0 && (
-                  <Badge tone="accent" mono>
-                    {geomReport.metals[0].element} · CN={geomReport.metals[0].bonds.length}
-                  </Badge>
+                  <span className="font-mono-num text-[12px] font-medium text-[var(--accent)]">
+                    · {metalPretty} (CN {geomReport.metals[0].bonds.length})
+                  </span>
                 )}
                 {geomReport.ligands.length > 0 && (
-                  <Badge mono>
-                    {geomReport.ligands[0].resname} ({geomReport.ligands[0].nAtoms} at.)
-                  </Badge>
+                  <span className="font-mono-num text-[12px] text-[var(--text-secondary)]">
+                    · {geomReport.ligands[0].resname}
+                  </span>
                 )}
                 {geomReport.metalToLigandCenterA !== null && (
-                  <Badge
-                    tone={
+                  <span
+                    className={cn(
+                      "font-mono-num text-[12px] font-semibold",
                       geomReport.couplingStatus === "optimal"
-                        ? "pass"
+                        ? "text-[var(--status-pass)]"
                         : geomReport.couplingStatus === "close"
-                          ? "fail"
-                          : "warn"
-                    }
-                    mono
-                    title="Distance métal ↔ fluorophore (optimal : 5.0–10.5 Å)"
+                          ? "text-[var(--status-fail)]"
+                          : "text-[var(--status-warn)]",
+                    )}
+                    title="Distance centre métal ↔ fluorophore (optimal : 5.0–10.5 Å)"
                   >
-                    d(M↔L) {geomReport.metalToLigandCenterA.toFixed(1)} Å
-                  </Badge>
+                    · d(M↔L) {geomReport.metalToLigandCenterA.toFixed(1)} Å
+                  </span>
                 )}
               </div>
 
-              <div className="flex items-center gap-1">
+              <div className="flex shrink-0 items-center gap-1">
                 <Button
                   size="icon"
                   variant="ghost"
@@ -1489,12 +1578,16 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                   title={focus3D ? "Afficher l'assistant à gauche" : "Plein écran 3D"}
                   aria-label={focus3D ? "Afficher l'assistant" : "Plein écran 3D"}
                 >
-                  {focus3D ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+                  {focus3D ? (
+                    <Minimize2 className="h-3.5 w-3.5" />
+                  ) : (
+                    <Maximize2 className="h-3.5 w-3.5" />
+                  )}
                 </Button>
               </div>
             </div>
 
-            <div className="relative min-h-[240px] flex-1 overflow-hidden p-2.5">
+            <div className="relative min-h-[240px] flex-1 overflow-hidden p-2">
               {viewerSlot ? (
                 viewerSlot({
                   pdbText: previewText,
@@ -1514,19 +1607,29 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
             </div>
           </section>
 
-          {/* Compact Collapsible 3-Tab Geometry Audit Card */}
+          {/* Collapsible 3-Tab Geometry Audit Card */}
           <section
             className={cn(
               "bento-card flex shrink-0 flex-col overflow-hidden transition-all",
-              auditOpen ? "h-[205px]" : "h-auto",
+              auditOpen ? "h-[212px]" : "h-auto",
             )}
           >
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2">
               <div className="seg-track">
                 {(
                   [
-                    { id: "coordination", label: `Coordination (${allCoordBonds.length})`, icon: Atom },
-                    { id: "gaps", label: `Continuité Cα (${gapRows.length})`, icon: Link2 },
+                    {
+                      id: "coordination",
+                      label: `Coordination (${allCoordBonds.length})`,
+                      icon: Atom,
+                    },
+                    {
+                      id: "gaps",
+                      label: geomReport.hasBreaks
+                        ? `Pontages Cα (${gapRows.length})`
+                        : "Continuité Cα ✓",
+                      icon: Link2,
+                    },
                     { id: "summary", label: "Résumé", icon: FileCode2 },
                   ] as const
                 ).map((t) => {
@@ -1541,7 +1644,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                         setGeomTab(t.id);
                         setAuditOpen(true);
                       }}
-                      className="seg-item"
+                      className="seg-item h-7 px-2.5 text-[12px]"
                     >
                       <Icon className={cn("h-3.5 w-3.5", active && "text-[var(--accent)]")} />
                       <span>{t.label}</span>
@@ -1556,12 +1659,16 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                 className="inline-flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-1 text-[11.5px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 <span>{auditOpen ? "Réduire" : "Afficher"}</span>
-                {auditOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+                {auditOpen ? (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                )}
               </button>
             </div>
 
             {auditOpen && (
-              <div className="min-h-0 flex-1 overflow-y-auto border-t border-[var(--border)] px-4 py-2.5 text-[12px]">
+              <div className="min-h-0 flex-1 overflow-y-auto border-t border-[var(--border)] px-4 py-2.5 text-[12.5px]">
                 {geomTab === "coordination" &&
                   (allCoordBonds.length === 0 ? (
                     <div className="flex h-full items-center justify-center text-[var(--text-muted)]">
@@ -1570,19 +1677,19 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                   ) : (
                     <table className="w-full border-collapse text-left">
                       <thead>
-                        <tr className="border-b border-[var(--border)] text-[11px] font-medium text-[var(--text-muted)]">
+                        <tr className="border-b border-[var(--border)] text-[11.5px] font-medium text-[var(--text-muted)]">
                           <th className="py-1.5 pr-3">Résidu</th>
-                          <th className="py-1.5 pr-3">Atome</th>
+                          <th className="py-1.5 pr-3">Atome donneur</th>
                           <th className="py-1.5 pr-3 text-right">Distance</th>
                           <th className="py-1.5 text-right">3D</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[var(--border)]/60">
+                      <tbody className="divide-y divide-[var(--border)]/50">
                         {allCoordBonds.map((b, i) => (
                           <tr
                             key={`${b.chain}-${b.resseq}-${b.atomName}-${i}`}
                             onClick={() => setHighlightedResidue(b.resseq)}
-                            className="cursor-pointer transition-colors hover:bg-[var(--bg-hover)]/60"
+                            className="cursor-pointer transition-colors hover:bg-[var(--bg-hover)]/55"
                           >
                             <td className="font-mono-num py-1.5 pr-3 font-medium text-[var(--text-primary)]">
                               {b.resname} {b.chain}:{b.resseq}
@@ -1615,61 +1722,76 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                   (gapRows.length === 0 ? (
                     <div className="flex h-full items-center justify-center gap-2 text-[var(--status-pass)]">
                       <CheckCircle2 className="h-4 w-4" />
-                      <span>Aucun gap Cα (&gt; 4.4 Å) — squelette continu.</span>
+                      <span>Aucun pontage requis — squelette continu (~3.8 Å entre Cα).</span>
                     </div>
                   ) : (
-                    <table className="w-full border-collapse text-left">
-                      <thead>
-                        <tr className="border-b border-[var(--border)] text-[11px] font-medium text-[var(--text-muted)]">
-                          <th className="py-1.5 pr-3">Segment</th>
-                          <th className="py-1.5 pr-3 text-right">Distance Cα</th>
-                          <th className="py-1.5">Recommandation</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[var(--border)]/60">
-                        {gapRows.map((g, i) => (
-                          <tr
-                            key={`${g.from}-${g.to}-${i}`}
-                            onClick={() => g.fromResseq > 0 && setHighlightedResidue(g.fromResseq)}
-                            className="cursor-pointer hover:bg-[var(--bg-hover)]/60"
-                          >
-                            <td className="font-mono-num py-1.5 pr-3 font-medium text-[var(--text-primary)]">
-                              {g.from} → {g.to}
-                            </td>
-                            <td className="font-mono-num py-1.5 pr-3 text-right font-semibold text-[var(--status-warn)]">
-                              {g.distanceA.toFixed(1)} Å
-                            </td>
-                            <td className="py-1.5 text-[var(--text-secondary)]">{g.note}</td>
+                    <div className="space-y-2">
+                      {geomReport.hasBreaks && (
+                        <p className="text-[11.5px] text-[var(--text-muted)]">
+                          Résidus disjoints (distance Cα &gt; 4.4 Å vs 3.8 Å normal) — reliés
+                          automatiquement par BoltzGen.
+                        </p>
+                      )}
+                      <table className="w-full border-collapse text-left">
+                        <thead>
+                          <tr className="border-b border-[var(--border)] text-[11.5px] font-medium text-[var(--text-muted)]">
+                            <th className="py-1 pr-3">Segment</th>
+                            <th className="py-1 pr-3 text-right">Distance Cα</th>
+                            <th className="py-1">Pontage</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--border)]/50">
+                          {gapRows.map((g, i) => (
+                            <tr
+                              key={`${g.from}-${g.to}-${i}`}
+                              onClick={() => g.fromResseq > 0 && setHighlightedResidue(g.fromResseq)}
+                              className="cursor-pointer transition-colors hover:bg-[var(--bg-hover)]/55"
+                            >
+                              <td className="font-mono-num py-1.5 pr-3 font-medium text-[var(--text-primary)]">
+                                {g.from} → {g.to}
+                              </td>
+                              <td
+                                className={cn(
+                                  "font-mono-num py-1.5 pr-3 text-right font-semibold",
+                                  g.status === "ok"
+                                    ? "text-[var(--status-pass)]"
+                                    : "text-[var(--status-warn)]",
+                                )}
+                              >
+                                {g.distanceA.toFixed(1)} Å
+                              </td>
+                              <td className="py-1.5 text-[var(--text-secondary)]">{g.note}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   ))}
 
                 {geomTab === "summary" && (
-                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                    <div className="rounded-[9px] bg-[var(--bg-subtle)] px-3 py-2">
-                      <div className="text-[11px] text-[var(--text-muted)]">Résidus</div>
-                      <div className="font-display-num text-[16px] font-bold text-[var(--text-primary)]">
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <div className="py-1">
+                      <div className="text-[11.5px] text-[var(--text-muted)]">Résidus</div>
+                      <div className="font-display-num mt-0.5 text-[20px] font-bold text-[var(--text-primary)]">
                         {geomReport.nResidues} AA
                       </div>
                     </div>
-                    <div className="rounded-[9px] bg-[var(--bg-subtle)] px-3 py-2">
-                      <div className="text-[11px] text-[var(--text-muted)]">Ions</div>
-                      <div className="font-display-num text-[16px] font-bold text-[var(--accent)]">
+                    <div className="py-1">
+                      <div className="text-[11.5px] text-[var(--text-muted)]">Ions</div>
+                      <div className="font-display-num mt-0.5 text-[20px] font-bold text-[var(--accent)]">
                         {geomReport.metals.length}
                       </div>
                     </div>
-                    <div className="rounded-[9px] bg-[var(--bg-subtle)] px-3 py-2">
-                      <div className="text-[11px] text-[var(--text-muted)]">Ligands</div>
-                      <div className="font-display-num text-[16px] font-bold text-[var(--text-primary)]">
+                    <div className="py-1">
+                      <div className="text-[11.5px] text-[var(--text-muted)]">Ligands</div>
+                      <div className="font-display-num mt-0.5 text-[20px] font-bold text-[var(--text-primary)]">
                         {geomReport.ligands.length}
                       </div>
                     </div>
-                    <div className="rounded-[9px] bg-[var(--bg-subtle)] px-3 py-2">
-                      <div className="text-[11px] text-[var(--text-muted)]">Gaps Cα</div>
-                      <div className="font-display-num text-[16px] font-bold text-[var(--text-primary)]">
-                        {gapRows.length}
+                    <div className="py-1">
+                      <div className="text-[11.5px] text-[var(--text-muted)]">Pontages Cα</div>
+                      <div className="font-display-num mt-0.5 text-[20px] font-bold text-[var(--text-primary)]">
+                        {geomReport.hasBreaks ? gapRows.length : 0}
                       </div>
                     </div>
                   </div>

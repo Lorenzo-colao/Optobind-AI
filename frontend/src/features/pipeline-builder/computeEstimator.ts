@@ -145,12 +145,12 @@ export function estimateCampaignCost(
     : 0;
 
   const candidateSlices: Array<{ stage: StageId; label: string; minutes: number; color: string }> = [
-    { stage: "boltzgen", label: "BoltzGen", minutes: bgMin, color: "#4f46e5" },
-    { stage: "ligandmpnn", label: "MPNN", minutes: mpnnMin + prefilterMin, color: "#0ea5e9" },
-    { stage: "chai_hq", label: "Chai-1", minutes: chaiExpressMin + chaiHqMin + refineMin, color: "#38bdf8" },
-    { stage: "allostery", label: "Allostérie", minutes: allosteryMin + switchMin, color: "#f59e0b" },
-    { stage: "boltz2", label: "Boltz-2", minutes: b2Min + matMin, color: "#8b5cf6" },
-    { stage: "md_reporting", label: "MD 310 K", minutes: mdMin, color: "#10b981" },
+    { stage: "boltzgen", label: "BoltzGen", minutes: bgMin, color: "#3b6ef5" },
+    { stage: "ligandmpnn", label: "MPNN", minutes: mpnnMin + prefilterMin, color: "#5585f7" },
+    { stage: "chai_hq", label: "Chai-1", minutes: chaiExpressMin + chaiHqMin + refineMin, color: "#6da3ff" },
+    { stage: "allostery", label: "Allostérie", minutes: allosteryMin + switchMin, color: "#38bdf8" },
+    { stage: "boltz2", label: "Boltz-2", minutes: b2Min + matMin, color: "#2dd4bf" },
+    { stage: "md_reporting", label: "MD 310 K", minutes: mdMin, color: "#38d9c0" },
   ];
   const rawSlices = candidateSlices.filter((s) => s.minutes > 0.05);
 

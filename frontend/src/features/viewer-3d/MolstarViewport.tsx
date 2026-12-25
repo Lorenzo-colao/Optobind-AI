@@ -962,7 +962,7 @@ export function MolstarViewport({
 
       {/* Floating minimal toolbar — unified recessed glass tracks */}
       {hasData && !contextLost && !error && (
-        <div className="absolute top-2.5 left-2.5 z-20 flex flex-wrap items-center gap-1.5">
+        <div className="absolute top-2.5 right-12 left-2.5 z-20 flex flex-wrap items-center gap-1.5">
           {/* Focus group */}
           <div className="seg-track bg-[var(--bg-track)]/90 shadow-md backdrop-blur-md">
             <button

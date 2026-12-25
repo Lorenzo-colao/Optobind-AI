@@ -13,12 +13,24 @@ export interface TargetFileInfo {
   n_residues: number;
   embedded_contigs?: string | null;
   size_kb: number;
+  mtime?: number;
+}
+
+export interface RecentSourceInfo {
+  code: string;
+  name: string;
+  path: string;
+  source_kind: "rcsb" | "uniprot";
+  size_kb: number;
+  mtime?: number;
 }
 
 export interface LigandFileInfo {
   name: string;
   path: string;
   size_kb: number;
+  kind?: "sdf" | "motif_pdb";
+  mtime?: number;
 }
 
 export interface ColabHealth {
@@ -39,6 +51,7 @@ export interface ColabHealth {
 
 export interface WorkspaceInfo {
   targets: TargetFileInfo[];
+  recent_sources?: RecentSourceInfo[];
   ligands: LigandFileInfo[];
   default_config: Record<string, unknown>;
   colab: ColabHealth;
@@ -208,6 +221,13 @@ export interface JobStatus {
   gpu_name?: string;
   vram_used_mb?: number;
   vram_total_mb?: number;
+  target?: string | null;
+  ligand?: string | null;
+  config?: Record<string, unknown> | null;
+  is_reconstructed?: boolean;
+  run_kind?: "de_novo" | "lead_opt" | "skip_validation";
+  lead_opt_parent?: string | null;
+  skip_validation?: boolean;
 }
 
 export interface PresetItem {

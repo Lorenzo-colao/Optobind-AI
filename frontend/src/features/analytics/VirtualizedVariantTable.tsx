@@ -14,7 +14,6 @@ import {
   ArrowDown,
   ArrowRight,
   ArrowUp,
-  ArrowUpDown,
   ChevronDown,
   Columns3,
   GitCompareArrows,
@@ -27,7 +26,6 @@ import { plddtColor } from "@/features/viewer-3d/molstarLoader";
 import { Badge, cn } from "@/ui/design-system";
 import {
   COMPARE_TINTS,
-  DEFAULT_VISIBLE_COLUMNS,
   METRIC_CATALOG,
   METRIC_GROUPS,
   formatMetricValue,
@@ -46,13 +44,39 @@ export interface VirtualizedVariantTableProps {
   toolbarLeft?: React.ReactNode;
 }
 
-type ColumnPresetId = "essential" | "switch" | "boltz2" | "md" | "biophysics" | "custom";
+type ColumnPresetId = "essential" | "compact" | "switch" | "boltz2" | "md" | "biophysics" | "custom";
+
+const ESSENTIAL_COLUMNS: string[] = [
+  "variant_name",
+  "passed",
+  "composite_score",
+  "plddt_mean",
+  "motif_rmsd_angstrom",
+  "allosteric_switch_score",
+  "boltz2_consensus_score",
+  "md_stability_score",
+  "iptm",
+  "rmsd_angstrom",
+];
+
+const COMPACT_COLUMNS: string[] = [
+  "variant_name",
+  "passed",
+  "composite_score",
+  "plddt_mean",
+  "motif_rmsd_angstrom",
+];
 
 const COLUMN_PRESETS: Array<{ id: Exclude<ColumnPresetId, "custom">; label: string; cols: string[] }> = [
   {
     id: "essential",
     label: "Essentiel",
-    cols: DEFAULT_VISIBLE_COLUMNS,
+    cols: ESSENTIAL_COLUMNS,
+  },
+  {
+    id: "compact",
+    label: "Compact",
+    cols: COMPACT_COLUMNS,
   },
   {
     id: "switch",
@@ -126,7 +150,7 @@ function buildVisibilityFromList(cols: string[]): VisibilityState {
   return Object.fromEntries(METRIC_CATALOG.map((m) => [m.key, set.has(m.key)]));
 }
 
-const DEFAULT_VISIBILITY: VisibilityState = buildVisibilityFromList(DEFAULT_VISIBLE_COLUMNS);
+const DEFAULT_VISIBILITY: VisibilityState = buildVisibilityFromList(ESSENTIAL_COLUMNS);
 
 function shortVariantLabel(variantName: string, runId?: string): string {
   if (runId && variantName.startsWith(`${runId}_`)) {
@@ -138,14 +162,20 @@ function shortVariantLabel(variantName: string, runId?: string): string {
 }
 
 function getColumnWidth(def: MetricDef): number {
-  if (def.key === "variant_name") return 190;
-  if (def.key === "passed") return 66;
-  if (def.key === "composite_score") return 88;
-  if (def.key === "plddt_mean") return 82;
+  if (def.key === "variant_name") return 176;
+  if (def.key === "passed") return 60;
+  if (def.key === "composite_score") return 74;
+  if (def.key === "plddt_mean") return 70;
+  if (def.key === "motif_rmsd_angstrom") return 72;
+  if (def.key === "allosteric_switch_score") return 72;
+  if (def.key === "boltz2_consensus_score") return 78;
+  if (def.key === "md_stability_score") return 80;
+  if (def.key === "iptm") return 66;
+  if (def.key === "rmsd_angstrom") return 68;
   if (def.key === "sequence") return 220;
   if (def.key.endsWith("_details") || def.key === "fail_reasons") return 170;
   if (def.key.endsWith("_pdb") || def.key === "fasta_path") return 180;
-  if (def.kind === "number") return 82;
+  if (def.kind === "number") return 80;
   return 110;
 }
 
@@ -194,14 +224,14 @@ export function VirtualizedVariantTable({
   const columns = React.useMemo<ColumnDef<VariantRow>[]>(() => {
     const rankCol: ColumnDef<VariantRow> = {
       id: "_rank",
-      header: () => <span className="text-[10px] text-[var(--text-muted)]">#</span>,
-      size: 38,
+      header: () => <span className="text-[11px] text-[var(--text-muted)]">#</span>,
+      size: 26,
       enableSorting: false,
       enableHiding: false,
       cell: ({ row, table: tbl }) => {
         const idx = tbl.getRowModel().rows.findIndex((r) => r.id === row.id);
         return (
-          <span className="font-mono-num block w-full text-right text-[10.5px] text-[var(--text-muted)]">
+          <span className="font-mono-num block w-full text-right text-[11px] text-[var(--text-muted)]">
             {idx >= 0 ? idx + 1 : ""}
           </span>
         );
@@ -211,7 +241,7 @@ export function VirtualizedVariantTable({
     const compareCol: ColumnDef<VariantRow> = {
       id: "_compare",
       header: () => <span className="sr-only">Comparer</span>,
-      size: 34,
+      size: 24,
       enableSorting: false,
       enableHiding: false,
       cell: ({ row }) => {
@@ -251,7 +281,7 @@ export function VirtualizedVariantTable({
         accessorFn: (r) => r[def.key],
         header: () => (
           <span className="truncate" title={`${def.label}${def.unit ? ` (${def.unit})` : ""}`}>
-            {def.shortLabel ?? def.label}
+            {def.key === "passed" ? "État" : (def.shortLabel ?? def.label)}
           </span>
         ),
         size: getColumnWidth(def),
@@ -280,8 +310,16 @@ export function VirtualizedVariantTable({
             const hasApo = Boolean(r.has_apo_pdb) || parseNum(r.allosteric_switch_score) !== null;
             const hasB2 = Boolean(r.has_boltz2_pdb) || parseNum(r.boltz2_bind_prob) !== null;
             const hasMd = Boolean(r.has_md_holo_pdb) || parseNum(r.md_stability_score) !== null;
+            const stagesTooltip = [
+              r.variant_name,
+              hasApo ? "Apo/Switch" : null,
+              hasB2 ? "Boltz-2" : null,
+              hasMd ? "MD 310 K" : null,
+            ]
+              .filter(Boolean)
+              .join(" · ");
             return (
-              <div className="flex w-full min-w-0 items-center justify-between gap-1.5">
+              <div className="flex w-full min-w-0 items-center justify-between gap-1.5" title={stagesTooltip}>
                 <div className="flex min-w-0 items-center gap-1.5">
                   {dotColor && (
                     <span
@@ -290,40 +328,15 @@ export function VirtualizedVariantTable({
                       title="Sélectionné pour comparaison"
                     />
                   )}
-                  <span
-                    className="font-mono-num truncate text-[12px] font-medium text-[var(--text-primary)]"
-                    title={r.variant_name}
-                  >
+                  <span className="font-mono-num truncate text-[12.5px] font-medium text-[var(--text-primary)]">
                     {shortVariantLabel(r.variant_name, runId)}
                   </span>
                 </div>
-                {(hasApo || hasB2 || hasMd) && (
-                  <div className="flex shrink-0 items-center gap-0.5">
-                    {hasApo && (
-                      <span
-                        title="Structure Apo / Allostérie disponible"
-                        className="rounded bg-[var(--bg-subtle)] px-1 text-[9px] font-medium text-[var(--text-muted)]"
-                      >
-                        Apo
-                      </span>
-                    )}
-                    {hasB2 && (
-                      <span
-                        title="Validation Boltz-2 disponible"
-                        className="rounded bg-[var(--bg-subtle)] px-1 text-[9px] font-medium text-[var(--accent)]"
-                      >
-                        B2
-                      </span>
-                    )}
-                    {hasMd && (
-                      <span
-                        title="Trajectoire MD OpenMM 310 K disponible"
-                        className="rounded bg-[var(--status-pass-soft)] px-1 text-[9px] font-medium text-[var(--status-pass)]"
-                      >
-                        MD
-                      </span>
-                    )}
-                  </div>
+                {hasMd && (
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-pass)]"
+                    title="Trajectoire MD OpenMM 310 K disponible"
+                  />
                 )}
               </div>
             );
@@ -671,13 +684,13 @@ export function VirtualizedVariantTable({
         </div>
       </div>
 
-      {/* Virtualized scroll container */}
-      <div ref={scrollParentRef} className="min-h-0 flex-1 overflow-auto">
+      {/* Virtualized scroll container with clear horizontal slider */}
+      <div ref={scrollParentRef} className="table-scroll-x min-h-0 flex-1 overflow-auto">
         <div style={{ width: totalWidth, minWidth: "100%" }}>
           {/* Sticky Header */}
           <div
-            className="sticky top-0 z-10 flex items-center border-b border-[var(--border)] bg-[var(--bg-subtle)] text-[11px] font-medium text-[var(--text-secondary)]"
-            style={{ height: Math.max(30, rowHeight) }}
+            className="sticky top-0 z-10 flex items-center border-b border-[var(--border)] bg-[var(--bg-subtle)]/75 text-[12px] font-medium text-[var(--text-muted)]"
+            style={{ height: Math.max(32, rowHeight) }}
             role="row"
           >
             {table.getHeaderGroups().map((hg) =>
@@ -700,14 +713,12 @@ export function VirtualizedVariantTable({
                   >
                     <div className="flex min-w-0 items-center gap-1">
                       {flexRender(header.column.columnDef.header, header.getContext())}
-                      {canSort && (
-                        <span className="shrink-0 text-[var(--text-muted)]">
+                      {canSort && sorted && (
+                        <span className="shrink-0 text-[var(--accent)]">
                           {sorted === "asc" ? (
-                            <ArrowUp className="h-3 w-3 text-[var(--accent)]" />
-                          ) : sorted === "desc" ? (
-                            <ArrowDown className="h-3 w-3 text-[var(--accent)]" />
+                            <ArrowUp className="h-3 w-3" />
                           ) : (
-                            <ArrowUpDown className="h-2.5 w-2.5 opacity-40" />
+                            <ArrowDown className="h-3 w-3" />
                           )}
                         </span>
                       )}

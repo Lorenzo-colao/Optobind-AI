@@ -61,6 +61,8 @@ export interface PdbGeometryReport {
   metalToLigandMinA: number | null;
   couplingStatus: "optimal" | "close" | "far" | null;
   totalAtoms: number;
+  embeddedContigs: string | null;
+  hasBreaks: boolean;
 }
 
 export interface BiosensorTemplate {
@@ -177,8 +179,36 @@ export function analyzePdbGeometry(pdbText: string | null): PdbGeometryReport {
     metalToLigandMinA: null,
     couplingStatus: null,
     totalAtoms: 0,
+    embeddedContigs: null,
+    hasBreaks: false,
   };
   if (!pdbText) return empty;
+
+  // Parse optional embedded REMARK OPTOBIND CONTIGS to display exact linker ranges
+  let embeddedContigs: string | null = null;
+  const embeddedLinkers = new Map<string, string>();
+  const contigMatch = pdbText.match(/REMARK\s+OPTOBIND\s+CONTIGS\s*:\s*([^\r\n]+)/i);
+  if (contigMatch) {
+    embeddedContigs = contigMatch[1].trim();
+    const tokens = embeddedContigs
+      .split(/[,/\s]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    for (let i = 1; i < tokens.length - 1; i++) {
+      const prev = tokens[i - 1].match(/^([A-Za-z])(\d+)(?:-(\d+))?$/);
+      const mid = tokens[i].match(/^(\d+)(?:-(\d+))?$/);
+      const next = tokens[i + 1].match(/^([A-Za-z])(\d+)(?:-(\d+))?$/);
+      if (prev && mid && next && prev[1].toUpperCase() === next[1].toUpperCase()) {
+        const ch = prev[1].toUpperCase();
+        const prevEnd = Number(prev[3] ?? prev[2]);
+        const nextStart = Number(next[2]);
+        const lo = Number(mid[1]);
+        const hi = Number(mid[2] ?? mid[1]);
+        const label = lo === hi ? `${lo} AA` : `${lo}–${hi} AA`;
+        embeddedLinkers.set(`${ch}:${prevEnd}->${nextStart}`, label);
+      }
+    }
+  }
 
   const atoms: AtomRec[] = [];
   const caAtoms: AtomRec[] = [];
@@ -345,6 +375,7 @@ export function analyzePdbGeometry(pdbText: string | null): PdbGeometryReport {
 
   // Cα–Cα continuity & gaps
   const gaps: GapRow[] = [];
+  let hasBreaks = false;
   for (let i = 1; i < caAtoms.length; i++) {
     const a = caAtoms[i - 1];
     const b = caAtoms[i];
@@ -352,7 +383,9 @@ export function analyzePdbGeometry(pdbText: string | null): PdbGeometryReport {
     const dist = Math.sqrt((b.x - a.x) ** 2 + (b.y - a.y) ** 2 + (b.z - a.z) ** 2);
     const seqDelta = b.resseq - a.resseq;
     if (seqDelta > 1 || dist > 4.4) {
-      const minLinker = dist > 4.4 ? Math.max(1, Math.ceil(dist / 3.4)) : null;
+      hasBreaks = true;
+      const minLinker = dist > 4.4 ? Math.max(2, Math.ceil(dist / 3.2)) : null;
+      const embeddedRange = embeddedLinkers.get(`${a.chain}:${a.resseq}->${b.resseq}`);
       gaps.push({
         from: `${a.chain}:${a.resname}${a.resseq}`,
         to: `${b.chain}:${b.resname}${b.resseq}`,
@@ -361,11 +394,12 @@ export function analyzePdbGeometry(pdbText: string | null): PdbGeometryReport {
         distanceA: dist,
         minLinkerAa: minLinker,
         status: dist > 11 ? "gap" : dist > 4.4 ? "warn" : "ok",
-        note:
-          minLinker !== null
-            ? `Linker ≥ ${minLinker}–${minLinker + 3} AA`
+        note: embeddedRange
+          ? `Linker prévu : ${embeddedRange}`
+          : minLinker !== null
+            ? `Linker conseillé : ${minLinker}–${minLinker + 3} AA`
             : seqDelta > 1
-              ? `Saut ${seqDelta - 1} rés.`
+              ? `Saut de ${seqDelta - 1} rés.`
               : "Liaison étirée",
       });
     }
@@ -384,7 +418,7 @@ export function analyzePdbGeometry(pdbText: string | null): PdbGeometryReport {
         distanceA: dist,
         minLinkerAa: null,
         status: dist > 4.4 ? "warn" : "ok",
-        note: "Squelette continu",
+        note: "Squelette continu (~3.8 Å)",
       });
     }
   }
@@ -399,5 +433,7 @@ export function analyzePdbGeometry(pdbText: string | null): PdbGeometryReport {
     metalToLigandMinA,
     couplingStatus,
     totalAtoms: atoms.length,
+    embeddedContigs,
+    hasBreaks,
   };
 }

@@ -206,8 +206,8 @@ export function SidebarRail({ colab }: { colab?: ColabHealth }) {
               );
             })}
 
-            {/* Dynamic Live Run Tab — appears under Conception as soon as a run is launched */}
-            {group.title === "Conception" && activeJobId && (() => {
+            {/* Always-accessible Live Run & Run History Tab under Conception */}
+            {group.title === "Conception" && (() => {
               const liveActive = activeView === "live-run";
               const liveBtn = (
                 <motion.button
@@ -223,7 +223,9 @@ export function SidebarRail({ colab }: { colab?: ColabHealth }) {
                     collapsed && "justify-center px-0",
                     liveActive
                       ? "text-[var(--accent)]"
-                      : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]",
+                      : activeJobId
+                        ? "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
                   )}
                 >
                   {liveActive && (
@@ -237,11 +239,15 @@ export function SidebarRail({ colab }: { colab?: ColabHealth }) {
                     <Radio
                       className={cn(
                         "h-[17px] w-[17px]",
-                        isJobCompleted
-                          ? "text-[var(--status-pass)]"
-                          : isJobFailed
-                            ? "text-[var(--status-fail)]"
-                            : "text-[var(--accent)]",
+                        isJobRunning
+                          ? "text-[var(--accent)]"
+                          : isJobCompleted && activeJobId
+                            ? "text-[var(--status-pass)]"
+                            : isJobFailed && activeJobId
+                              ? "text-[var(--status-fail)]"
+                              : liveActive
+                                ? "text-[var(--accent)]"
+                                : "text-[var(--text-muted)]",
                       )}
                     />
                     {isJobRunning && (
@@ -251,24 +257,34 @@ export function SidebarRail({ colab }: { colab?: ColabHealth }) {
                   {!collapsed && (
                     <>
                       <span className="relative z-10 flex-1 truncate text-left">Run en direct</span>
-                      <span
-                        className={cn(
-                          "font-mono-num relative z-10 rounded-full px-1.5 py-0.5 text-[10px] font-semibold",
-                          isJobCompleted
-                            ? "bg-[var(--status-pass-soft)] text-[var(--status-pass)]"
-                            : isJobFailed
-                              ? "bg-[var(--status-fail-soft)] text-[var(--status-fail)]"
-                              : "bg-[var(--accent-soft)] text-[var(--accent)]",
-                        )}
-                      >
-                        {isJobCompleted ? "OK" : isJobFailed ? "ERR" : `${jobPct}%`}
-                      </span>
+                      {activeJobId && (isJobRunning || isJobCompleted || isJobFailed) && (
+                        <span
+                          className={cn(
+                            "font-mono-num relative z-10 rounded-full px-1.5 py-0.5 text-[10px] font-semibold",
+                            isJobCompleted
+                              ? "bg-[var(--status-pass-soft)] text-[var(--status-pass)]"
+                              : isJobFailed
+                                ? "bg-[var(--status-fail-soft)] text-[var(--status-fail)]"
+                                : "bg-[var(--accent-soft)] text-[var(--accent)]",
+                          )}
+                        >
+                          {isJobCompleted ? "OK" : isJobFailed ? "ERR" : `${jobPct}%`}
+                        </span>
+                      )}
                     </>
                   )}
                 </motion.button>
               );
               return collapsed ? (
-                <InfoTooltip key="live-run-tip" content={`Run en direct : ${activeJobId} (${jobPct}%)`} side="right">
+                <InfoTooltip
+                  key="live-run-tip"
+                  content={
+                    activeJobId
+                      ? `Run en direct : ${activeJobId} (${isJobCompleted ? "Terminé" : `${jobPct}%`})`
+                      : "Run en direct & historique (6)"
+                  }
+                  side="right"
+                >
                   {liveBtn}
                 </InfoTooltip>
               ) : (
