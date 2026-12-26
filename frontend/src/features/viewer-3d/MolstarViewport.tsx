@@ -47,6 +47,7 @@ export interface MolstarFocusTarget {
 }
 
 export type MolstarRenderStyle = "studio" | "illustration" | "publication";
+export type MolstarSuperposeStyle = "ghost" | "tube" | "solid";
 
 export interface MolstarViewportProps {
   pdbText?: string | null;
@@ -54,6 +55,10 @@ export interface MolstarViewportProps {
   colorMode?: "plddt" | "chain" | "spectrum" | "illustrative";
   reprMode?: "cartoon" | "sticks";
   renderStyle?: MolstarRenderStyle;
+  /** Anti-Z-fighting rendering mode when superposing multiple candidates. */
+  superposeStyle?: MolstarSuperposeStyle;
+  /** Hide the built-in bottom-left superposition legend when the parent already displays candidates. */
+  hideSuperposeLegend?: boolean;
   surface?: boolean;
   showBonds?: boolean;
   spin?: boolean;
@@ -62,6 +67,8 @@ export interface MolstarViewportProps {
   flush?: boolean;
   /** Optional frosted-glass HUD controls injected into the top floating toolbar row. */
   topOverlay?: React.ReactNode;
+  /** Optional frosted-glass HUD controls injected into the bottom-left corner. */
+  bottomLeftOverlay?: React.ReactNode;
   highlightedResidue?: number | null;
   focusTarget?: MolstarFocusTarget | null;
   structures?: SuperposedStructure[];
@@ -305,12 +312,15 @@ export function MolstarViewport({
   colorMode = "plddt",
   reprMode = "cartoon",
   renderStyle = "studio",
+  superposeStyle = "ghost",
+  hideSuperposeLegend = false,
   surface: surfaceProp = false,
   showBonds: showBondsProp = false,
   spin: spinProp = false,
   compactToolbar = false,
   flush = false,
   topOverlay,
+  bottomLeftOverlay,
   highlightedResidue = null,
   focusTarget = null,
   structures,
@@ -698,10 +708,46 @@ export function MolstarViewport({
             const comps = getPolymerComponents(added);
             const tint = s.color ?? SUPERPOSE_PALETTE[i % SUPERPOSE_PALETTE.length];
             try {
-              await plugin.managers.structure.component.updateRepresentationsTheme(comps, {
-                color: "uniform",
-                colorParams: { value: tint },
-              });
+              const replaceWithCustomCartoon =
+                superposeStyle === "tube" || (superposeStyle === "ghost" && i > 0);
+              if (replaceWithCustomCartoon) {
+                const toDel: string[] = [];
+                for (const comp of comps) {
+                  for (const r of comp.representations ?? []) {
+                    const name = r.cell?.transform?.params?.type?.name;
+                    if (name === "cartoon" || name === "ball-and-stick") {
+                      const ref = r.cell?.transform?.ref;
+                      if (ref) toDel.push(ref);
+                    }
+                  }
+                }
+                await deleteRefs(plugin, toDel);
+                const typeParams =
+                  superposeStyle === "tube"
+                    ? {
+                        sizeFactor: i === 0 ? 0.15 : 0.11,
+                        sizeAspectRatio: 1,
+                        alpha: i === 0 ? 1.0 : 0.88,
+                      }
+                    : {
+                        sizeFactor: 0.16,
+                        alpha: 0.42,
+                      };
+                for (const comp of comps) {
+                  if (!comp.cell) continue;
+                  await plugin.builders.structure.representation.addRepresentation(comp.cell, {
+                    type: "cartoon",
+                    color: "uniform",
+                    colorParams: { value: tint },
+                    typeParams,
+                  });
+                }
+              } else {
+                await plugin.managers.structure.component.updateRepresentationsTheme(comps, {
+                  color: "uniform",
+                  colorParams: { value: tint },
+                });
+              }
             } catch {
               /* fallback silently if uniform theme param fails */
             }
@@ -795,7 +841,7 @@ export function MolstarViewport({
     })();
     // Intentionally exclude colorMode/reprMode/localBonds/localSurface toggles from full reload
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pdbText, format, isSuperposeMode, superposeDataKey, retryKey, filename]);
+  }, [pdbText, format, isSuperposeMode, superposeDataKey, superposeStyle, retryKey, filename]);
 
   // Apply visibility updates in superposition mode without reloading geometries
   React.useEffect(() => {
@@ -1289,8 +1335,15 @@ export function MolstarViewport({
         )
       )}
 
-      {/* Superposition frosted-glass color legend */}
-      {hasData && isSuperposeMode && structures && !contextLost && !error && (
+      {/* Optional custom bottom-left overlay (e.g. Comparateur Fantôme / Tubes / Solide switcher) */}
+      {hasData && bottomLeftOverlay && !contextLost && !error && (
+        <div className="pointer-events-auto absolute bottom-2.5 left-2.5 z-20 flex items-center gap-1.5">
+          {bottomLeftOverlay}
+        </div>
+      )}
+
+      {/* Superposition frosted-glass color legend (hidden when parent already shows candidates) */}
+      {hasData && isSuperposeMode && !hideSuperposeLegend && !bottomLeftOverlay && structures && !contextLost && !error && (
         <div className="cinema-glass absolute bottom-2.5 left-2.5 z-20 flex flex-wrap items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)]">
           {structures.map((s, i) => {
             const hex = s.color ?? SUPERPOSE_PALETTE[i % SUPERPOSE_PALETTE.length];

@@ -184,7 +184,16 @@ export function PaeHeatmap({
           const [colIdx, rowIdx, val] = item.value;
           const resI = rowIdx * safeStride + 1;
           const resJ = colIdx * safeStride + 1;
-          return `<div style="font-variant-numeric:tabular-nums">Résidu <strong>${resI}</strong> ↔ <strong>${resJ}</strong> : <strong>${val.toFixed(1)} Å</strong></div>`;
+          const tierCol = val < 5 ? "#34d399" : val < 15 ? "#fbbf24" : "#fb7185";
+          const tierTxt = val < 5 ? "Haute précision" : val < 15 ? "Modérée" : "Incertaine";
+          return `<div style="font-variant-numeric:tabular-nums">
+            <div style="color:${textMuted};font-size:10.5px;margin-bottom:3px">Résidu ${resI} ↔ ${resJ}</div>
+            <div style="display:flex;align-items:center;gap:6px">
+              <span style="width:7px;height:7px;border-radius:99px;background:${tierCol}"></span>
+              <strong>${val.toFixed(1)} Å</strong>
+              <span style="color:${textMuted};font-size:11px">· ${tierTxt}</span>
+            </div>
+          </div>`;
         },
       },
       xAxis: {
@@ -225,12 +234,12 @@ export function PaeHeatmap({
         orient: "vertical",
         right: 8,
         top: "middle",
-        itemWidth: 10,
+        itemWidth: 8,
         itemHeight: Math.max(120, Math.min(200, height - 90)),
         text: [`${flatInfo.maxVal} Å`, "0 Å"],
         textStyle: {
           color: textMuted,
-          fontSize: 10.5,
+          fontSize: 10,
           fontWeight: 500,
           fontFamily: chartFont,
         },
@@ -338,28 +347,20 @@ export function PaeHeatmap({
           )}
         </div>
 
-        <div className="inline-flex items-center rounded-[4px] border border-[var(--border)] bg-[var(--bg-surface)] p-0.5 text-[10.5px]">
+        <div className="seg-track">
           <button
             type="button"
+            data-active={palette === "viridis"}
             onClick={() => setPalette("viridis")}
-            className={cn(
-              "px-2 py-0.5 rounded-[3px] font-medium transition-colors cursor-pointer",
-              palette === "viridis"
-                ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-            )}
+            className="seg-item h-[22px] px-2 text-[10.5px]"
           >
             Viridis
           </button>
           <button
             type="button"
+            data-active={palette === "cividis"}
             onClick={() => setPalette("cividis")}
-            className={cn(
-              "px-2 py-0.5 rounded-[3px] font-medium transition-colors cursor-pointer",
-              palette === "cividis"
-                ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-            )}
+            className="seg-item h-[22px] px-2 text-[10.5px]"
           >
             Cividis
           </button>

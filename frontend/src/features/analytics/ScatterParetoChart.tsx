@@ -11,8 +11,15 @@ import {
   readRenderedValueBounds,
   type ValueBounds2D,
 } from "@/ui/charts/ctrlWheelZoom";
-import { editorialSplitLine, editorialTooltipBase, EDITORIAL_CHART_FONT } from "@/ui/charts/chartTheme";
-import { cn } from "@/ui/design-system";
+import {
+  editorialIdealZoneColor,
+  editorialSplitLine,
+  editorialThresholdLabel,
+  editorialThresholdLine,
+  editorialTooltipBase,
+  EDITORIAL_CHART_FONT,
+} from "@/ui/charts/chartTheme";
+import { StudioSelect, cn } from "@/ui/design-system";
 import {
   AXIS_CANDIDATES,
   COMPARE_TINTS,
@@ -463,52 +470,106 @@ export function ScatterParetoChart({
       };
     });
 
+    const isDark = theme === "dark";
     const chartFont = EDITORIAL_CHART_FONT;
+    const warnBorder = isDark ? "rgba(251, 191, 36, 0.38)" : "rgba(217, 119, 6, 0.34)";
     const markLineData: Array<Record<string, unknown>> = [];
     if (xThreshold !== null && mainPoints.length > 0) {
       markLineData.push({
         xAxis: xThreshold,
-        label: {
+        label: editorialThresholdLabel(theme, c.warn, {
           formatter: `${xDef.shortLabel ?? xDef.label} ${xThreshold}`,
-          color: c.warn,
-          fontSize: 10,
-          fontWeight: 600,
-          fontFamily: chartFont,
-          position: "insideEndTop",
-        },
+          position: "end",
+          distance: 4,
+          borderColor: warnBorder,
+        }),
       });
     }
     if (yThreshold !== null && mainPoints.length > 0) {
       markLineData.push({
         yAxis: yThreshold,
-        label: {
+        label: editorialThresholdLabel(theme, c.warn, {
           formatter: `${yDef.shortLabel ?? yDef.label} ${yThreshold}`,
-          color: c.warn,
-          fontSize: 10,
-          fontWeight: 600,
-          fontFamily: chartFont,
           position: "insideEndTop",
-        },
+          distance: [6, 4],
+          borderColor: warnBorder,
+        }),
       });
+    }
+
+    // Compute dynamic "Zone idéale" markArea without ever distorting auto-scaled axes
+    let idealAreaData: Array<[Record<string, unknown>, Record<string, unknown>]> | null = null;
+    if (mainPoints.length > 0 && (xThreshold !== null || yThreshold !== null)) {
+      let xLo = Infinity;
+      let xHi = -Infinity;
+      let yLo = Infinity;
+      let yHi = -Infinity;
+      for (const p of mainPoints) {
+        if (p.value[0] < xLo) xLo = p.value[0];
+        if (p.value[0] > xHi) xHi = p.value[0];
+        if (p.value[1] < yLo) yLo = p.value[1];
+        if (p.value[1] > yHi) yHi = p.value[1];
+      }
+      if (viewBoundsRef.current) {
+        xLo = viewBoundsRef.current.xMin;
+        xHi = viewBoundsRef.current.xMax;
+        yLo = viewBoundsRef.current.yMin;
+        yHi = viewBoundsRef.current.yMax;
+      }
+
+      const resolveRange = (
+        thresh: number | null,
+        dir: "higher" | "lower" | undefined,
+        lo: number,
+        hi: number,
+      ): [number, number] | null => {
+        if (thresh === null || !dir) return [-Infinity, Infinity];
+        if (dir === "higher") {
+          if (thresh <= lo) return [-Infinity, Infinity];
+          if (thresh >= hi) return null;
+          return [thresh, Infinity];
+        }
+        if (thresh >= hi) return [-Infinity, Infinity];
+        if (thresh <= lo) return null;
+        return [-Infinity, thresh];
+      };
+
+      const xRange = resolveRange(xThreshold, xDef.direction, xLo, xHi);
+      const yRange = resolveRange(yThreshold, yDef.direction, yLo, yHi);
+      if (xRange && yRange) {
+        const startCoord: Record<string, unknown> = {};
+        const endCoord: Record<string, unknown> = {};
+        if (xThreshold !== null && xDef.direction) {
+          startCoord.xAxis = xRange[0];
+          endCoord.xAxis = xRange[1];
+        }
+        if (yThreshold !== null && yDef.direction) {
+          startCoord.yAxis = yRange[0];
+          endCoord.yAxis = yRange[1];
+        }
+        if (Object.keys(startCoord).length > 0) {
+          idealAreaData = [[startCoord, endCoord]];
+        }
+      }
     }
 
     const axisLabelStyle = {
       color: c.textMuted,
       fontFamily: chartFont,
-      fontSize: 11,
+      fontSize: 10.5,
       fontWeight: 500 as const,
       hideOverlap: true,
     };
 
     const option: echarts.EChartsOption = {
       animation: mainPoints.length < 400,
-      animationDuration: 180,
+      animationDuration: 220,
       backgroundColor: "transparent",
       grid: {
-        top: 20,
-        right: isBooleanColor ? 22 : 72,
+        top: 28,
+        right: isBooleanColor ? 22 : 76,
         bottom: 42,
-        left: 58,
+        left: 56,
       },
       tooltip: {
         ...editorialTooltipBase(theme, c.textPrimary),
@@ -601,8 +662,8 @@ export function ScatterParetoChart({
             orient: "vertical",
             right: 6,
             top: "middle",
-            itemHeight: 108,
-            itemWidth: 10,
+            itemHeight: 110,
+            itemWidth: 8,
             text: [
               `${colorDef.shortLabel ?? ""} ${colorBounds[1].toFixed(colorDef.decimals === 0 ? 0 : 1)}`.trim(),
               colorBounds[0].toFixed(colorDef.decimals === 0 ? 0 : 1),
@@ -611,7 +672,7 @@ export function ScatterParetoChart({
             inRange: {
               color:
                 theme === "dark"
-                  ? ["#6d56d8", "#3b82f6", "#22b8cf", "#5ec962", "#fde725"]
+                  ? ["#6366f1", "#3b82f6", "#22d3ee", "#34d399", "#fbbf24"]
                   : VIRIDIS_STOPS,
             },
             outOfRange: { color: c.textMuted },
@@ -628,18 +689,34 @@ export function ScatterParetoChart({
           clip: true,
           large: true,
           largeThreshold: 200,
-          symbolSize: mainPoints.length > 1000 ? 5 : 7,
+          symbolSize: mainPoints.length > 1000 ? 5 : mainPoints.length < 80 ? 8.5 : 7,
           data: mainSeriesData,
-          emphasis: {
-            scale: 1.45,
-            itemStyle: { borderColor: c.textPrimary, borderWidth: 1.5 },
+          itemStyle: {
+            borderColor: isDark ? "rgba(255, 255, 255, 0.22)" : "rgba(15, 23, 42, 0.16)",
+            borderWidth: 0.75,
           },
+          emphasis: {
+            scale: 1.5,
+            itemStyle: {
+              borderColor: c.textPrimary,
+              borderWidth: 1.5,
+              shadowColor: isDark ? "rgba(96, 165, 250, 0.6)" : "rgba(37, 99, 235, 0.35)",
+              shadowBlur: 12,
+            },
+          },
+          markArea: idealAreaData
+            ? {
+                silent: true,
+                itemStyle: { color: editorialIdealZoneColor(theme, "pass") },
+                data: idealAreaData as never,
+              }
+            : undefined,
           markLine:
             markLineData.length > 0
               ? {
                   symbol: ["none", "none"],
                   silent: true,
-                  lineStyle: { color: c.warn, type: "dashed", width: 1, opacity: 0.7 },
+                  lineStyle: editorialThresholdLine(c.warn, 0.74),
                   data: markLineData as never,
                 }
               : undefined,
@@ -651,19 +728,21 @@ export function ScatterParetoChart({
           clip: true,
           showSymbol: true,
           symbol: "circle",
-          symbolSize: 6,
+          symbolSize: 6.5,
           smooth: false,
           silent: false,
           data: paretoPoints,
           lineStyle: {
             color: c.accent,
-            width: 1.5,
-            type: "dashed",
+            width: 1.6,
+            type: [4, 4],
+            shadowColor: isDark ? "rgba(96, 165, 250, 0.45)" : "rgba(37, 99, 235, 0.2)",
+            shadowBlur: 8,
           },
           itemStyle: {
             color: c.bgSurface,
             borderColor: c.accent,
-            borderWidth: 1.5,
+            borderWidth: 2,
           },
           z: 4,
         },
@@ -748,9 +827,6 @@ export function ScatterParetoChart({
     setYKey(xKey);
   };
 
-  const selectCls =
-    "h-8 w-full rounded-[8px] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]";
-
   return (
     <div className={cn("flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)]", className)}>
       {/* Crisp toolbar: presets + compact Axes popover + matched Pareto/Brush pills (wraps cleanly on narrow splits) */}
@@ -812,44 +888,54 @@ export function ScatterParetoChart({
                     Inverser X/Y
                   </button>
                 </div>
-                <label className="block space-y-1 text-[11px] text-[var(--text-muted)]">
+                <div className="space-y-1 text-[11px] text-[var(--text-muted)]">
                   <span>Axe X (abscisse)</span>
-                  <select value={xKey} onChange={(e) => setXKey(e.target.value)} className={selectCls} aria-label="Axe X">
-                    {AXIS_CANDIDATES.map((m) => (
-                      <option key={m.key} value={m.key}>
-                        {m.label}{m.unit ? ` (${m.unit})` : ""}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="block space-y-1 text-[11px] text-[var(--text-muted)]">
+                  <StudioSelect
+                    value={xKey}
+                    onValueChange={setXKey}
+                    ariaLabel="Axe X"
+                    className="h-8 w-full"
+                    popoverClassName="w-[248px]"
+                    options={AXIS_CANDIDATES.map((m) => ({
+                      value: m.key,
+                      label: m.label,
+                      meta: m.unit || undefined,
+                    }))}
+                  />
+                </div>
+                <div className="space-y-1 text-[11px] text-[var(--text-muted)]">
                   <span>Axe Y (ordonnée)</span>
-                  <select value={yKey} onChange={(e) => setYKey(e.target.value)} className={selectCls} aria-label="Axe Y">
-                    {AXIS_CANDIDATES.map((m) => (
-                      <option key={m.key} value={m.key}>
-                        {m.label}{m.unit ? ` (${m.unit})` : ""}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="block space-y-1 text-[11px] text-[var(--text-muted)]">
+                  <StudioSelect
+                    value={yKey}
+                    onValueChange={setYKey}
+                    ariaLabel="Axe Y"
+                    className="h-8 w-full"
+                    popoverClassName="w-[248px]"
+                    options={AXIS_CANDIDATES.map((m) => ({
+                      value: m.key,
+                      label: m.label,
+                      meta: m.unit || undefined,
+                    }))}
+                  />
+                </div>
+                <div className="space-y-1 text-[11px] text-[var(--text-muted)]">
                   <span>Couleur des points</span>
-                  <select
+                  <StudioSelect
                     value={colorKey}
-                    onChange={(e) => setColorKey(e.target.value)}
-                    className={selectCls}
-                    aria-label="Couleur des points"
-                  >
-                    {COLOR_BY_OPTIONS.map((k) => {
+                    onValueChange={setColorKey}
+                    ariaLabel="Couleur des points"
+                    className="h-8 w-full"
+                    popoverClassName="w-[248px]"
+                    options={COLOR_BY_OPTIONS.map((k) => {
                       const def = getMetricDef(k);
-                      return (
-                        <option key={k} value={k}>
-                          {k === "passed" ? "Statut PASS / FAIL" : def.label}
-                        </option>
-                      );
+                      return {
+                        value: k,
+                        label: k === "passed" ? "Statut PASS / FAIL" : def.label,
+                        meta: k === "passed" ? "bool" : def.unit || undefined,
+                      };
                     })}
-                  </select>
-                </label>
+                  />
+                </div>
               </Popover.Content>
             </Popover.Portal>
           </Popover.Root>

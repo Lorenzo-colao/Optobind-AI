@@ -16,6 +16,7 @@ import {
   RotateCcw,
   Search,
   SlidersHorizontal,
+  X,
 } from "lucide-react";
 import type { LigandFileInfo, TargetFileInfo } from "@/api/types";
 import {
@@ -28,7 +29,7 @@ import {
   type PipelineConfig,
   type StageId,
 } from "@/schemas/pipelineConfig";
-import { Badge, Button, InfoTooltip, Slider, Switch, cn } from "@/ui/design-system";
+import { Badge, Button, InfoTooltip, Slider, StudioSelect, Switch, cn } from "@/ui/design-system";
 import {
   COMPOSITE_WEIGHT_FIELDS,
   MD_WEIGHT_FIELDS,
@@ -212,19 +213,20 @@ function FieldRow({
             "font-mono-num h-9 w-full rounded-[9px] border border-[var(--border)] bg-[var(--bg-control)] px-3 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors hover:border-[var(--border-strong)] focus:border-[var(--accent)] focus:bg-[var(--bg-surface)] focus:outline-none";
 
           if (def.kind === "select") {
+            const opts = (def.options ?? []).map((opt) => ({
+              value: opt.value,
+              label: opt.label,
+            }));
             return (
-              <select
-                id={def.path}
+              <StudioSelect
                 value={String(field.value ?? "")}
-                onChange={(e) => field.onChange(e.target.value)}
-                className={inputClass}
-              >
-                {(def.options ?? []).map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+                onValueChange={(val) => field.onChange(val)}
+                options={opts}
+                searchable={opts.length > 7}
+                ariaLabel={def.label}
+                className="h-9 w-full rounded-[8px] text-[13px]"
+                popoverClassName="w-[300px]"
+              />
             );
           }
 
@@ -233,31 +235,34 @@ function FieldRow({
             const items = isLigand ? ligands : targets;
             const curVal = String(field.value ?? "");
             const hasCur = items.some((i) => i.path === curVal);
+            const opts = [
+              ...(isLigand
+                ? [{ value: "__none__", label: "Aucun / Auto (embarqué dans le PDB)" }]
+                : []),
+              ...(curVal && !hasCur ? [{ value: curVal, label: curVal }] : []),
+              ...items.map((item) => ({
+                value: item.path,
+                label: item.name,
+                meta: `${item.size_kb.toFixed(0)} Ko`,
+              })),
+            ];
             return (
-              <select
-                id={def.path}
-                value={isLigand ? (hasCur ? curVal : "") : hasCur ? curVal : ""}
-                onChange={(e) => {
-                  if (isLigand || e.target.value) {
-                    field.onChange(e.target.value);
+              <StudioSelect
+                value={curVal ? curVal : isLigand ? "__none__" : ""}
+                onValueChange={(val) => {
+                  if (val === "__none__") {
+                    field.onChange("");
+                  } else if (val) {
+                    field.onChange(val);
                   }
                 }}
-                className={inputClass}
-              >
-                {isLigand ? (
-                  <option value="">Aucun / Auto (embarqué dans le PDB)</option>
-                ) : (
-                  !hasCur && <option value="">{curVal || "— Choisir —"}</option>
-                )}
-                {isLigand && curVal && !hasCur && (
-                  <option value={curVal}>{curVal}</option>
-                )}
-                {items.map((item) => (
-                  <option key={item.path} value={item.path}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
+                options={opts}
+                placeholder="— Choisir —"
+                searchPlaceholder="Rechercher un fichier…"
+                ariaLabel={def.label}
+                className="font-mono-num h-9 w-full rounded-[8px] text-[12.5px]"
+                popoverClassName="w-[320px]"
+              />
             );
           }
 
@@ -559,15 +564,27 @@ export function ParameterPanel({
                       Désactivé par défaut pour préserver la formule exacte de composite_score et MD_Score.
                     </p>
                   </div>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={resetScoringDefaults}
-                    disabled={!scoringWeights}
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    Réinitialiser
-                  </Button>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={resetScoringDefaults}
+                      disabled={!scoringWeights}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Réinitialiser
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7"
+                      onClick={() => setShowScoringWeights(false)}
+                      title="Fermer les pondérations"
+                      aria-label="Fermer les pondérations"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
                 </div>
 
                 <div className="space-y-4 border-t border-[var(--border)] pt-3">

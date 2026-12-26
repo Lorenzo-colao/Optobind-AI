@@ -1,7 +1,29 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as echarts from "echarts";
 import { useStudioStore } from "@/store/useStudioStore";
 import { readThemeColors } from "@/features/analytics/metrics";
+import { cn } from "@/ui/design-system";
+import {
+  attachCtrlWheelZoom,
+  attachValueAxisZoomPan,
+  computeValueZoomBounds,
+  getChartGridRect,
+  isRangeZoomed,
+  readRenderedValueBounds,
+  stepChartZoom,
+  type ValueBounds2D,
+  type ZoomState2D,
+} from "@/ui/charts/ctrlWheelZoom";
+import { ChartZoomControls } from "@/ui/charts/ChartZoomControls";
+import {
+  editorialIdealZoneColor,
+  editorialSplitLine,
+  editorialThresholdLabel,
+  editorialThresholdLine,
+  editorialTooltipBase,
+  EDITORIAL_CHART_FONT,
+  formatEditorialAxisTick,
+} from "@/ui/charts/chartTheme";
 import type {
   LiveCandidateRecord,
   LiveRunTelemetry,
@@ -14,7 +36,7 @@ export interface LiveRunProgressChartProps {
   telemetry: LiveRunTelemetry;
 }
 
-const CHART_FONT = '"Inter Variable", "Inter", system-ui, -apple-system, sans-serif';
+const CHART_FONT = EDITORIAL_CHART_FONT;
 
 interface ChartSpec {
   title: string;
@@ -23,20 +45,39 @@ interface ChartSpec {
   option: echarts.EChartsOption | null;
 }
 
-function toneColor(tone: StageBreakdownSegment["tone"], c: ReturnType<typeof readThemeColors>): string {
-  if (tone === "pass") return c.pass;
-  if (tone === "accent") return c.accent;
-  if (tone === "warn") return c.warn;
-  if (tone === "fail") return c.fail;
-  return c.textMuted;
+function toneRgb(tone: StageBreakdownSegment["tone"], isDark: boolean): string {
+  if (tone === "pass") return isDark ? "52, 211, 153" : "5, 150, 105";
+  if (tone === "accent") return isDark ? "96, 165, 250" : "37, 99, 235";
+  if (tone === "warn") return isDark ? "251, 191, 36" : "217, 119, 6";
+  if (tone === "fail") return isDark ? "251, 113, 133" : "225, 29, 72";
+  return isDark ? "148, 163, 184" : "100, 116, 139";
+}
+
+function horizontalBarGradient(rgb: string, isDark: boolean) {
+  return new echarts.graphic.LinearGradient(1, 0, 0, 0, [
+    { offset: 0, color: `rgba(${rgb}, ${isDark ? 0.92 : 0.88})` },
+    { offset: 1, color: `rgba(${rgb}, ${isDark ? 0.28 : 0.32})` },
+  ]);
+}
+
+function verticalBarGradient(rgb: string, isDark: boolean) {
+  return new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+    { offset: 0, color: `rgba(${rgb}, ${isDark ? 0.92 : 0.88})` },
+    { offset: 1, color: `rgba(${rgb}, ${isDark ? 0.26 : 0.3})` },
+  ]);
 }
 
 function buildPlddtMrmsdScatter(
   candidates: LiveCandidateRecord[],
   c: ReturnType<typeof readThemeColors>,
+  theme: "dark" | "light",
 ): echarts.EChartsOption | null {
   const plottable = candidates.filter((p) => p.plddt !== null && p.mrmsd !== null);
   if (plottable.length === 0) return null;
+
+  const isDark = theme === "dark";
+  const warnBorder = isDark ? "rgba(251, 191, 36, 0.38)" : "rgba(217, 119, 6, 0.34)";
+  const passZone = editorialIdealZoneColor(theme, "pass");
 
   const passPts = plottable
     .filter((p) => p.status === "PASS")
@@ -60,18 +101,12 @@ function buildPlddtMrmsdScatter(
 
   return {
     animation: true,
-    animationDuration: 240,
+    animationDuration: 260,
     backgroundColor: "transparent",
-    grid: { top: 28, right: 24, bottom: 44, left: 56 },
+    grid: { top: 38, right: 24, bottom: 44, left: 56 },
     tooltip: {
+      ...editorialTooltipBase(theme, c.textPrimary),
       trigger: "item",
-      confine: true,
-      backgroundColor: c.bgSurface,
-      borderColor: c.border,
-      borderWidth: 1,
-      padding: [8, 12],
-      extraCssText: "border-radius: 10px; box-shadow: 0 10px 28px rgba(15,23,42,0.2);",
-      textStyle: { color: c.textPrimary, fontSize: 12, fontFamily: CHART_FONT },
       formatter: (params: unknown) => {
         const p = params as {
           seriesName?: string;
@@ -85,23 +120,35 @@ function buildPlddtMrmsdScatter(
         };
         const d = p?.data;
         if (!d?.name || !d?.value) return "";
+        const isPass = p.seriesName === "PASS";
+        const dotCol = isPass ? c.pass : c.fail;
         const extras: string[] = [];
         if (d.iptm != null) extras.push(`ipTM ${d.iptm.toFixed(3)}`);
         if (d.photo != null) extras.push(`Photo ${d.photo.toFixed(1)}`);
         if (d.failReason) extras.push(d.failReason);
-        return `<div style="font-variant-numeric:tabular-nums">
-          <div style="font-weight:600;margin-bottom:4px">${d.name} <span style="color:${p.seriesName === "PASS" ? c.pass : c.fail};font-size:10.5px">${p.seriesName}</span></div>
-          <div>pLDDT : <strong>${d.value[0].toFixed(1)}</strong> · mRMSD : <strong>${d.value[1].toFixed(2)} Å</strong></div>
-          ${extras.length ? `<div style="color:${c.textMuted};margin-top:2px;font-size:11px">${extras.join(" · ")}</div>` : ""}
+        return `<div style="min-width:190px;font-variant-numeric:tabular-nums">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:5px">
+            <span style="display:inline-flex;align-items:center;gap:6px;font-weight:600;font-size:11.5px">
+              <span style="width:7px;height:7px;border-radius:99px;background:${dotCol};box-shadow:0 0 7px ${dotCol}"></span>
+              ${d.name}
+            </span>
+            <span style="color:${dotCol};font-weight:600;font-size:10px">${p.seriesName}</span>
+          </div>
+          <div style="display:flex;justify-content:space-between;gap:14px;font-size:11.5px">
+            <span style="color:${c.textMuted}">pLDDT · mRMSD</span>
+            <span><strong>${d.value[0].toFixed(1)}</strong> · <strong>${d.value[1].toFixed(2)} Å</strong></span>
+          </div>
+          ${extras.length ? `<div style="color:${c.textMuted};margin-top:4px;padding-top:4px;border-top:1px solid ${c.border};font-size:10.5px">${extras.join(" · ")}</div>` : ""}
         </div>`;
       },
     },
     legend: {
       top: 0,
-      right: 12,
+      left: 56,
       textStyle: { color: c.textSecondary, fontSize: 11, fontFamily: CHART_FONT },
-      itemWidth: 10,
-      itemHeight: 10,
+      itemWidth: 8,
+      itemHeight: 8,
+      icon: "circle",
     },
     xAxis: {
       type: "value",
@@ -110,11 +157,11 @@ function buildPlddtMrmsdScatter(
       nameGap: 28,
       min: 60,
       max: 100,
-      nameTextStyle: { color: c.textSecondary, fontSize: 11.5, fontWeight: 500, fontFamily: CHART_FONT },
+      nameTextStyle: { color: c.textSecondary, fontSize: 11, fontWeight: 500, fontFamily: CHART_FONT },
       axisLine: { lineStyle: { color: c.border } },
       axisTick: { show: false },
-      splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.5 } },
-      axisLabel: { color: c.textMuted, fontSize: 11, fontFamily: CHART_FONT },
+      splitLine: editorialSplitLine(theme),
+      axisLabel: { color: c.textMuted, fontSize: 10.5, fontWeight: 500, margin: 8, fontFamily: CHART_FONT },
     },
     yAxis: {
       type: "value",
@@ -123,36 +170,84 @@ function buildPlddtMrmsdScatter(
       nameGap: 40,
       min: 0,
       scale: true,
-      nameTextStyle: { color: c.textSecondary, fontSize: 11.5, fontWeight: 500, fontFamily: CHART_FONT },
+      nameTextStyle: { color: c.textSecondary, fontSize: 11, fontWeight: 500, fontFamily: CHART_FONT },
       axisLine: { show: false },
       axisTick: { show: false },
-      splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.5 } },
-      axisLabel: { color: c.textMuted, fontSize: 11, fontFamily: CHART_FONT },
+      splitLine: editorialSplitLine(theme),
+      axisLabel: { color: c.textMuted, fontSize: 10.5, fontWeight: 500, margin: 8, fontFamily: CHART_FONT },
     },
     series: [
       {
         name: "FAIL",
         type: "scatter",
-        symbolSize: 10,
+        symbolSize: 9.5,
         data: failPts,
-        itemStyle: { color: c.fail, opacity: 0.8 },
+        itemStyle: {
+          color: c.fail,
+          opacity: 0.82,
+          borderColor: isDark ? "rgba(255,255,255,0.2)" : "rgba(15,23,42,0.16)",
+          borderWidth: 0.8,
+        },
+        emphasis: {
+          scale: 1.4,
+          itemStyle: {
+            borderColor: c.textPrimary,
+            borderWidth: 1.5,
+            shadowColor: c.fail,
+            shadowBlur: 10,
+          },
+        },
+        markArea: {
+          silent: true,
+          itemStyle: { color: passZone },
+          data: [[{ xAxis: 85, yAxis: -Infinity }, { xAxis: Infinity, yAxis: 1.5 }]] as never,
+        },
         markLine: {
           animation: false,
           symbol: ["none", "none"],
           silent: true,
-          lineStyle: { color: c.warn, type: "dashed", width: 1.2, opacity: 0.7 },
+          lineStyle: editorialThresholdLine(c.warn, 0.72),
           data: [
-            { xAxis: 85, label: { formatter: "pLDDT 85", color: c.warn, fontSize: 10, position: "insideEndTop", fontFamily: CHART_FONT } },
-            { yAxis: 1.5, label: { formatter: "mRMSD 1.5 Å", color: c.warn, fontSize: 10, position: "insideEndTop", fontFamily: CHART_FONT } },
+            {
+              xAxis: 85,
+              label: editorialThresholdLabel(theme, c.warn, {
+                formatter: "pLDDT ≥ 85",
+                position: "end",
+                distance: 4,
+                borderColor: warnBorder,
+              }),
+            },
+            {
+              yAxis: 1.5,
+              label: editorialThresholdLabel(theme, c.warn, {
+                formatter: "mRMSD ≤ 1.5 Å",
+                position: "insideEndBottom",
+                distance: [6, 4],
+                borderColor: warnBorder,
+              }),
+            },
           ] as never,
         },
       },
       {
         name: "PASS",
         type: "scatter",
-        symbolSize: 13,
+        symbolSize: 12,
         data: passPts,
-        itemStyle: { color: c.pass, borderColor: c.bgSurface, borderWidth: 2 },
+        itemStyle: {
+          color: c.pass,
+          borderColor: c.bgSurface,
+          borderWidth: 2,
+          shadowColor: `rgba(${toneRgb("pass", isDark)}, ${isDark ? 0.55 : 0.28})`,
+          shadowBlur: 10,
+        },
+        emphasis: {
+          scale: 1.35,
+          itemStyle: {
+            shadowColor: c.pass,
+            shadowBlur: 14,
+          },
+        },
         z: 5,
       },
     ],
@@ -164,23 +259,26 @@ function buildStageChartSpec(
   telemetry: LiveRunTelemetry,
   showGlobal: boolean,
   c: ReturnType<typeof readThemeColors>,
+  theme: "dark" | "light",
 ): ChartSpec {
-  const baseTooltip = {
-    confine: true,
-    backgroundColor: c.bgSurface,
-    borderColor: c.border,
-    borderWidth: 1,
-    padding: [8, 12],
-    extraCssText: "border-radius: 10px; box-shadow: 0 10px 28px rgba(15,23,42,0.2);",
-    textStyle: { color: c.textPrimary, fontSize: 12, fontFamily: CHART_FONT },
+  const isDark = theme === "dark";
+  const baseTooltip = editorialTooltipBase(theme, c.textPrimary);
+  const shadowPointer = {
+    type: "shadow" as const,
+    shadowStyle: {
+      color: isDark ? "rgba(255, 255, 255, 0.035)" : "rgba(15, 23, 42, 0.04)",
+    },
   };
+  const warnBorder = isDark ? "rgba(251, 191, 36, 0.38)" : "rgba(217, 119, 6, 0.34)";
+  const passBorder = isDark ? "rgba(52, 211, 153, 0.38)" : "rgba(5, 150, 105, 0.34)";
+  const passZone = editorialIdealZoneColor(theme, "pass");
 
   if (showGlobal) {
     return {
       title: "Vue globale — Qualité 3D (pLDDT vs mRMSD)",
       subtitle: "Tous les candidats validés 3D consolidés sur le run",
       emptyMessage: "Aucun candidat validé 3D reçu pour l’instant.",
-      option: buildPlddtMrmsdScatter(telemetry.candidates, c),
+      option: buildPlddtMrmsdScatter(telemetry.candidates, c, theme),
     };
   }
 
@@ -190,13 +288,13 @@ function buildStageChartSpec(
     if (withBurial.length > 0) {
       return {
         title: "BoltzGen — Enfouissement du ligand (Burial %)",
-        subtitle: "Squelettes retenus et taux d’enfouissement de la cavité (seuil 60%)",
+        subtitle: "Squelettes retenus et taux d’enfouissement de la cavité (seuil 60 %)",
         emptyMessage: "En attente des squelettes générés par BoltzGen…",
         option: {
-          animationDuration: 240,
+          animationDuration: 260,
           backgroundColor: "transparent",
-          grid: { top: 24, right: 32, bottom: 38, left: 110 },
-          tooltip: { ...baseTooltip, trigger: "axis", axisPointer: { type: "shadow" } },
+          grid: { top: 30, right: 40, bottom: 38, left: 112 },
+          tooltip: { ...baseTooltip, trigger: "axis", axisPointer: shadowPointer },
           xAxis: {
             type: "value",
             name: "Burial (%)",
@@ -205,35 +303,61 @@ function buildStageChartSpec(
             min: 0,
             max: 100,
             nameTextStyle: { color: c.textSecondary, fontSize: 11, fontFamily: CHART_FONT },
-            splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.5 } },
-            axisLabel: { color: c.textMuted, fontSize: 11, fontFamily: CHART_FONT, formatter: "{value}%" },
+            splitLine: editorialSplitLine(theme),
+            axisLabel: { color: c.textMuted, fontSize: 10.5, fontWeight: 500, fontFamily: CHART_FONT, formatter: "{value}%" },
           },
           yAxis: {
             type: "category",
             data: withBurial.map((a) => a.name),
             axisLine: { lineStyle: { color: c.border } },
             axisTick: { show: false },
-            axisLabel: { color: c.textPrimary, fontSize: 11.5, fontFamily: CHART_FONT },
+            axisLabel: { color: c.textPrimary, fontSize: 11, fontWeight: 500, fontFamily: CHART_FONT },
           },
           series: [
             {
               name: "Burial (%)",
               type: "bar",
-              barMaxWidth: 26,
-              data: withBurial.map((a) => ({
-                value: a.burialPct as number,
-                itemStyle: {
-                  color: (a.burialPct as number) >= 60 ? c.pass : c.warn,
-                  borderRadius: [0, 6, 6, 0],
-                },
-              })),
-              label: { show: true, position: "right", formatter: "{c}%", color: c.textPrimary, fontSize: 11, fontFamily: CHART_FONT },
+              barMaxWidth: 22,
+              data: withBurial.map((a) => {
+                const rgb = toneRgb((a.burialPct as number) >= 60 ? "pass" : "warn", isDark);
+                return {
+                  value: a.burialPct as number,
+                  itemStyle: {
+                    color: horizontalBarGradient(rgb, isDark),
+                    borderRadius: [0, 5, 5, 0],
+                  },
+                };
+              }),
+              label: { show: true, position: "right", formatter: "{c}%", color: c.textSecondary, fontSize: 11, fontWeight: 600, fontFamily: CHART_FONT },
+            },
+            {
+              type: "line",
+              silent: true,
+              showSymbol: false,
+              tooltip: { show: false },
+              data: [],
+              z: 0,
+              markArea: {
+                silent: true,
+                itemStyle: { color: passZone },
+                data: [[{ xAxis: 60 }, { xAxis: Infinity }]] as never,
+              },
               markLine: {
                 animation: false,
                 symbol: ["none", "none"],
                 silent: true,
-                lineStyle: { color: c.warn, type: "dashed", width: 1.2 },
-                data: [{ xAxis: 60, label: { formatter: "Seuil 60%", position: "insideEndTop", color: c.warn, fontSize: 10.5, fontFamily: CHART_FONT } }] as never,
+                lineStyle: editorialThresholdLine(c.warn, 0.78),
+                data: [
+                  {
+                    xAxis: 60,
+                    label: editorialThresholdLabel(theme, c.warn, {
+                      formatter: "Seuil 60%",
+                      position: "end",
+                      distance: 4,
+                      borderColor: warnBorder,
+                    }),
+                  },
+                ] as never,
               },
             },
           ],
@@ -246,31 +370,34 @@ function buildStageChartSpec(
         subtitle: "Répartition entre squelettes retenus et écartés au filtrage géométrique",
         emptyMessage: "En attente du bilan BoltzGen…",
         option: {
-          animationDuration: 240,
+          animationDuration: 260,
           backgroundColor: "transparent",
-          grid: { top: 24, right: 40, bottom: 32, left: 190 },
-          tooltip: { ...baseTooltip, trigger: "axis", axisPointer: { type: "shadow" } },
+          grid: { top: 20, right: 42, bottom: 32, left: 190 },
+          tooltip: { ...baseTooltip, trigger: "axis", axisPointer: shadowPointer },
           xAxis: {
             type: "value",
-            splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.5 } },
-            axisLabel: { color: c.textMuted, fontSize: 11, fontFamily: CHART_FONT },
+            splitLine: editorialSplitLine(theme),
+            axisLabel: { color: c.textMuted, fontSize: 10.5, fontWeight: 500, fontFamily: CHART_FONT },
           },
           yAxis: {
             type: "category",
             data: stage.breakdown.map((b) => b.label),
             axisLine: { lineStyle: { color: c.border } },
             axisTick: { show: false },
-            axisLabel: { color: c.textPrimary, fontSize: 11.5, fontFamily: CHART_FONT },
+            axisLabel: { color: c.textPrimary, fontSize: 11, fontWeight: 500, fontFamily: CHART_FONT },
           },
           series: [
             {
               type: "bar",
-              barMaxWidth: 28,
+              barMaxWidth: 22,
               data: stage.breakdown.map((b) => ({
                 value: b.count,
-                itemStyle: { color: toneColor(b.tone, c), borderRadius: [0, 6, 6, 0] },
+                itemStyle: {
+                  color: horizontalBarGradient(toneRgb(b.tone, isDark), isDark),
+                  borderRadius: [0, 5, 5, 0],
+                },
               })),
-              label: { show: true, position: "right", color: c.textPrimary, fontSize: 11, fontFamily: CHART_FONT },
+              label: { show: true, position: "right", color: c.textSecondary, fontSize: 11, fontWeight: 600, fontFamily: CHART_FONT },
             },
           ],
         },
@@ -288,41 +415,45 @@ function buildStageChartSpec(
   if (stage.id === "ligandmpnn") {
     const items = stage.artifacts.filter((a) => a.seqCount != null);
     if (items.length > 0) {
+      const accentRgb = toneRgb("accent", isDark);
       return {
         title: "LigandMPNN — Séquences générées par squelette",
         subtitle: "Volume d’inverse folding conçu avant le pré-filtrage biophysique",
         emptyMessage: "En attente des séquences LigandMPNN…",
         option: {
-          animationDuration: 240,
+          animationDuration: 260,
           backgroundColor: "transparent",
-          grid: { top: 24, right: 36, bottom: 38, left: 120 },
-          tooltip: { ...baseTooltip, trigger: "axis", axisPointer: { type: "shadow" } },
+          grid: { top: 20, right: 48, bottom: 38, left: 120 },
+          tooltip: { ...baseTooltip, trigger: "axis", axisPointer: shadowPointer },
           xAxis: {
             type: "value",
             name: "Séquences",
             nameLocation: "middle",
             nameGap: 24,
             nameTextStyle: { color: c.textSecondary, fontSize: 11, fontFamily: CHART_FONT },
-            splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.5 } },
-            axisLabel: { color: c.textMuted, fontSize: 11, fontFamily: CHART_FONT },
+            splitLine: editorialSplitLine(theme),
+            axisLabel: { color: c.textMuted, fontSize: 10.5, fontWeight: 500, fontFamily: CHART_FONT },
           },
           yAxis: {
             type: "category",
             data: items.map((a) => a.name),
             axisLine: { lineStyle: { color: c.border } },
             axisTick: { show: false },
-            axisLabel: { color: c.textPrimary, fontSize: 11.5, fontFamily: CHART_FONT },
+            axisLabel: { color: c.textPrimary, fontSize: 11, fontWeight: 500, fontFamily: CHART_FONT },
           },
           series: [
             {
               name: "Séquences",
               type: "bar",
-              barMaxWidth: 26,
+              barMaxWidth: 22,
               data: items.map((a) => ({
                 value: a.seqCount as number,
-                itemStyle: { color: c.accent, borderRadius: [0, 6, 6, 0] },
+                itemStyle: {
+                  color: horizontalBarGradient(accentRgb, isDark),
+                  borderRadius: [0, 5, 5, 0],
+                },
               })),
-              label: { show: true, position: "right", formatter: "{c} séq.", color: c.textPrimary, fontSize: 11, fontFamily: CHART_FONT },
+              label: { show: true, position: "right", formatter: "{c} séq.", color: c.textSecondary, fontSize: 11, fontWeight: 600, fontFamily: CHART_FONT },
             },
           ],
         },
@@ -345,36 +476,39 @@ function buildStageChartSpec(
         subtitle: "Séquences promues en 3D, mises en réserve ou écartées (solubilité, liabilités, Cys)",
         emptyMessage: "En attente du bilan Pre-Filter…",
         option: {
-          animationDuration: 240,
+          animationDuration: 260,
           backgroundColor: "transparent",
           grid: { top: 20, right: 44, bottom: 36, left: 185 },
-          tooltip: { ...baseTooltip, trigger: "axis", axisPointer: { type: "shadow" } },
+          tooltip: { ...baseTooltip, trigger: "axis", axisPointer: shadowPointer },
           xAxis: {
             type: "value",
             name: "Nombre de séquences",
             nameLocation: "middle",
             nameGap: 24,
             nameTextStyle: { color: c.textSecondary, fontSize: 11, fontFamily: CHART_FONT },
-            splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.5 } },
-            axisLabel: { color: c.textMuted, fontSize: 11, fontFamily: CHART_FONT },
+            splitLine: editorialSplitLine(theme),
+            axisLabel: { color: c.textMuted, fontSize: 10.5, fontWeight: 500, fontFamily: CHART_FONT },
           },
           yAxis: {
             type: "category",
             data: rev.map((b) => b.label),
             axisLine: { lineStyle: { color: c.border } },
             axisTick: { show: false },
-            axisLabel: { color: c.textPrimary, fontSize: 11.5, fontFamily: CHART_FONT },
+            axisLabel: { color: c.textPrimary, fontSize: 11, fontWeight: 500, fontFamily: CHART_FONT },
           },
           series: [
             {
               name: "Séquences",
               type: "bar",
-              barMaxWidth: 24,
+              barMaxWidth: 20,
               data: rev.map((b) => ({
                 value: b.count,
-                itemStyle: { color: toneColor(b.tone, c), borderRadius: [0, 6, 6, 0] },
+                itemStyle: {
+                  color: horizontalBarGradient(toneRgb(b.tone, isDark), isDark),
+                  borderRadius: [0, 5, 5, 0],
+                },
               })),
-              label: { show: true, position: "right", formatter: "{c}", color: c.textPrimary, fontSize: 11.5, fontFamily: CHART_FONT },
+              label: { show: true, position: "right", formatter: "{c}", color: c.textSecondary, fontSize: 11, fontWeight: 600, fontFamily: CHART_FONT },
             },
           ],
         },
@@ -397,10 +531,10 @@ function buildStageChartSpec(
         subtitle: "Candidats promus vers Chai-1 Haute Précision vs écartés (seuil 75)",
         emptyMessage: "En attente du criblage Chai-1 Express…",
         option: {
-          animationDuration: 240,
+          animationDuration: 260,
           backgroundColor: "transparent",
-          grid: { top: 24, right: 36, bottom: 38, left: 145 },
-          tooltip: { ...baseTooltip, trigger: "axis", axisPointer: { type: "shadow" } },
+          grid: { top: 30, right: 38, bottom: 38, left: 145 },
+          tooltip: { ...baseTooltip, trigger: "axis", axisPointer: shadowPointer },
           xAxis: {
             type: "value",
             name: "pLDDT Express",
@@ -409,32 +543,58 @@ function buildStageChartSpec(
             min: 50,
             max: 100,
             nameTextStyle: { color: c.textSecondary, fontSize: 11, fontFamily: CHART_FONT },
-            splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.5 } },
-            axisLabel: { color: c.textMuted, fontSize: 11, fontFamily: CHART_FONT },
+            splitLine: editorialSplitLine(theme),
+            axisLabel: { color: c.textMuted, fontSize: 10.5, fontWeight: 500, fontFamily: CHART_FONT },
           },
           yAxis: {
             type: "category",
             data: items.map((a) => a.name),
             axisLine: { lineStyle: { color: c.border } },
             axisTick: { show: false },
-            axisLabel: { color: c.textPrimary, fontSize: 11.5, fontFamily: CHART_FONT },
+            axisLabel: { color: c.textPrimary, fontSize: 11, fontWeight: 500, fontFamily: CHART_FONT },
           },
           series: [
             {
               name: "pLDDT Express",
               type: "bar",
-              barMaxWidth: 24,
+              barMaxWidth: 20,
               data: items.map((a) => ({
                 value: a.plddt as number,
-                itemStyle: { color: toneColor(a.tone, c), borderRadius: [0, 6, 6, 0] },
+                itemStyle: {
+                  color: horizontalBarGradient(toneRgb(a.tone, isDark), isDark),
+                  borderRadius: [0, 5, 5, 0],
+                },
               })),
-              label: { show: true, position: "right", color: c.textPrimary, fontSize: 11, fontFamily: CHART_FONT },
+              label: { show: true, position: "right", color: c.textSecondary, fontSize: 11, fontWeight: 600, fontFamily: CHART_FONT },
+            },
+            {
+              type: "line",
+              silent: true,
+              showSymbol: false,
+              tooltip: { show: false },
+              data: [],
+              z: 0,
+              markArea: {
+                silent: true,
+                itemStyle: { color: passZone },
+                data: [[{ xAxis: 75 }, { xAxis: Infinity }]] as never,
+              },
               markLine: {
                 animation: false,
                 symbol: ["none", "none"],
                 silent: true,
-                lineStyle: { color: c.warn, type: "dashed", width: 1.2 },
-                data: [{ xAxis: 75, label: { formatter: "Seuil 75", position: "insideEndTop", color: c.warn, fontSize: 10.5, fontFamily: CHART_FONT } }] as never,
+                lineStyle: editorialThresholdLine(c.warn, 0.78),
+                data: [
+                  {
+                    xAxis: 75,
+                    label: editorialThresholdLabel(theme, c.warn, {
+                      formatter: "Seuil 75",
+                      position: "end",
+                      distance: 4,
+                      borderColor: warnBorder,
+                    }),
+                  },
+                ] as never,
               },
             },
           ],
@@ -455,11 +615,11 @@ function buildStageChartSpec(
       title: `${stage.shortLabel} — Qualité 3D (pLDDT vs mRMSD)`,
       subtitle: "Zone idéale en bas à droite : pLDDT ≥ 85 et mRMSD ≤ 1.5 Å",
       emptyMessage: `En attente des repliements 3D de l’étape ${stage.shortLabel}.`,
-      option: buildPlddtMrmsdScatter(stage.stageCandidates, c),
+      option: buildPlddtMrmsdScatter(stage.stageCandidates, c, theme),
     };
   }
 
-  // 7 & 8. Allostery & Switch Design — Switch vs ΔPhoto scatter (or Switch bars)
+  // 7 & 8. Allostery & Switch Design — Switch vs ΔPhoto scatter
   if (stage.id === "allostery" || stage.id === "switch_design") {
     const pts = stage.stageCandidates.filter((p) => p.switchScore !== null);
     const hasDeltaPhoto = pts.some((p) => p.deltaPhoto !== null);
@@ -469,19 +629,26 @@ function buildStageChartSpec(
         subtitle: "Performance ON/OFF Holo vs Apo (seuil Switch ≥ 20)",
         emptyMessage: "En attente des scores allostériques…",
         option: {
-          animationDuration: 240,
+          animationDuration: 260,
           backgroundColor: "transparent",
-          grid: { top: 28, right: 28, bottom: 44, left: 58 },
+          grid: { top: 32, right: 28, bottom: 44, left: 58 },
           tooltip: {
             ...baseTooltip,
             trigger: "item",
             formatter: (params: unknown) => {
               const d = (params as { data?: { name?: string; value?: [number, number]; deltaBurial?: number | null } })?.data;
               if (!d?.name || !d?.value) return "";
-              return `<div style="font-variant-numeric:tabular-nums">
-                <div style="font-weight:600;margin-bottom:4px">${d.name}</div>
-                <div>Switch : <strong>${d.value[0].toFixed(1)} / 100</strong> · ΔPhoto : <strong>${d.value[1] >= 0 ? "+" : ""}${d.value[1].toFixed(1)}</strong></div>
-                ${d.deltaBurial != null ? `<div style="color:${c.textMuted};font-size:11px;margin-top:2px">ΔBurial : +${d.deltaBurial.toFixed(1)}%</div>` : ""}
+              const col = d.value[0] >= 20 ? c.pass : c.warn;
+              return `<div style="min-width:190px;font-variant-numeric:tabular-nums">
+                <div style="display:flex;align-items:center;gap:6px;font-weight:600;font-size:11.5px;margin-bottom:5px">
+                  <span style="width:7px;height:7px;border-radius:99px;background:${col};box-shadow:0 0 7px ${col}"></span>
+                  ${d.name}
+                </div>
+                <div style="display:flex;justify-content:space-between;gap:14px;font-size:11.5px">
+                  <span style="color:${c.textMuted}">Switch · ΔPhoto</span>
+                  <span><strong>${d.value[0].toFixed(1)}</strong> · <strong>${d.value[1] >= 0 ? "+" : ""}${d.value[1].toFixed(1)}</strong></span>
+                </div>
+                ${d.deltaBurial != null ? `<div style="color:${c.textMuted};font-size:10.5px;margin-top:4px;padding-top:4px;border-top:1px solid ${c.border}">ΔBurial : +${d.deltaBurial.toFixed(1)}%</div>` : ""}
               </div>`;
             },
           },
@@ -492,43 +659,73 @@ function buildStageChartSpec(
             nameGap: 28,
             min: 0,
             max: 65,
-            nameTextStyle: { color: c.textSecondary, fontSize: 11.5, fontWeight: 500, fontFamily: CHART_FONT },
-            splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.5 } },
-            axisLabel: { color: c.textMuted, fontSize: 11, fontFamily: CHART_FONT },
+            nameTextStyle: { color: c.textSecondary, fontSize: 11, fontWeight: 500, fontFamily: CHART_FONT },
+            axisLine: { lineStyle: { color: c.border } },
+            axisTick: { show: false },
+            splitLine: editorialSplitLine(theme),
+            axisLabel: { color: c.textMuted, fontSize: 10.5, fontWeight: 500, margin: 8, fontFamily: CHART_FONT },
           },
           yAxis: {
             type: "value",
             name: "ΔPhoto (ON − OFF)",
             nameLocation: "middle",
             nameGap: 42,
-            nameTextStyle: { color: c.textSecondary, fontSize: 11.5, fontWeight: 500, fontFamily: CHART_FONT },
-            splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.5 } },
-            axisLabel: { color: c.textMuted, fontSize: 11, fontFamily: CHART_FONT },
+            nameTextStyle: { color: c.textSecondary, fontSize: 11, fontWeight: 500, fontFamily: CHART_FONT },
+            axisLine: { show: false },
+            axisTick: { show: false },
+            splitLine: editorialSplitLine(theme),
+            axisLabel: { color: c.textMuted, fontSize: 10.5, fontWeight: 500, margin: 8, fontFamily: CHART_FONT },
           },
           series: [
             {
               name: "Candidats",
               type: "scatter",
-              symbolSize: 14,
-              data: pts.map((p) => ({
-                value: [p.switchScore as number, p.deltaPhoto ?? 0],
-                name: p.variantName,
-                deltaBurial: p.deltaBurial,
-                itemStyle: {
-                  color: (p.switchScore as number) >= 20 ? c.pass : c.warn,
-                  borderColor: c.bgSurface,
-                  borderWidth: 2,
-                },
-              })),
-              label: { show: true, position: "top", formatter: "{b}", color: c.textSecondary, fontSize: 10.5, fontFamily: CHART_FONT },
+              symbolSize: 12.5,
+              data: pts.map((p) => {
+                const ok = (p.switchScore as number) >= 20;
+                return {
+                  value: [p.switchScore as number, p.deltaPhoto ?? 0],
+                  name: p.variantName,
+                  deltaBurial: p.deltaBurial,
+                  itemStyle: {
+                    color: ok ? c.pass : c.warn,
+                    borderColor: c.bgSurface,
+                    borderWidth: 2,
+                    shadowColor: `rgba(${toneRgb(ok ? "pass" : "warn", isDark)}, ${isDark ? 0.5 : 0.25})`,
+                    shadowBlur: 9,
+                  },
+                };
+              }),
+              label: { show: true, position: "top", distance: 6, formatter: "{b}", color: c.textSecondary, fontSize: 10, fontFamily: CHART_FONT },
+              markArea: {
+                silent: true,
+                itemStyle: { color: passZone },
+                data: [[{ xAxis: 20, yAxis: 0 }, { xAxis: Infinity, yAxis: Infinity }]] as never,
+              },
               markLine: {
                 animation: false,
                 symbol: ["none", "none"],
                 silent: true,
-                lineStyle: { color: c.warn, type: "dashed", width: 1.2 },
+                lineStyle: editorialThresholdLine(c.warn, 0.75),
                 data: [
-                  { xAxis: 20, label: { formatter: "Switch 20", position: "insideEndTop", color: c.warn, fontSize: 10.5, fontFamily: CHART_FONT } },
-                  { yAxis: 0, label: { formatter: "ΔPhoto 0", position: "insideEndTop", color: c.textMuted, fontSize: 10.5, fontFamily: CHART_FONT } },
+                  {
+                    xAxis: 20,
+                    label: editorialThresholdLabel(theme, c.warn, {
+                      formatter: "Switch ≥ 20",
+                      position: "end",
+                      distance: 4,
+                      borderColor: warnBorder,
+                    }),
+                  },
+                  {
+                    yAxis: 0,
+                    lineStyle: editorialThresholdLine(c.textMuted, 0.45),
+                    label: editorialThresholdLabel(theme, c.textSecondary, {
+                      formatter: "ΔPhoto 0",
+                      position: "insideEndTop",
+                      distance: [6, 4],
+                    }),
+                  },
                 ] as never,
               },
             },
@@ -553,22 +750,30 @@ function buildStageChartSpec(
         subtitle: "Zone idéale en bas à droite : P(bind) ≥ 0.45 et LigΔ ≤ 2.0 Å",
         emptyMessage: "En attente des prédictions Boltz-2…",
         option: {
-          animationDuration: 240,
+          animationDuration: 260,
           backgroundColor: "transparent",
-          grid: { top: 28, right: 28, bottom: 44, left: 58 },
+          grid: { top: 32, right: 28, bottom: 44, left: 58 },
           tooltip: {
             ...baseTooltip,
             trigger: "item",
             formatter: (params: unknown) => {
               const d = (params as { data?: { name?: string; value?: [number, number]; kd?: number | null; dg?: number | null } })?.data;
               if (!d?.name || !d?.value) return "";
+              const ok = d.value[0] >= 0.45 && d.value[1] <= 2.0;
+              const col = ok ? c.pass : c.accent;
               const extras: string[] = [];
               if (d.kd != null) extras.push(`Kd ${d.kd.toFixed(2)} µM`);
               if (d.dg != null) extras.push(`ΔG ${d.dg.toFixed(2)} kcal/mol`);
-              return `<div style="font-variant-numeric:tabular-nums">
-                <div style="font-weight:600;margin-bottom:4px">${d.name}</div>
-                <div>P(bind) : <strong>${d.value[0].toFixed(2)}</strong> · LigΔ : <strong>${d.value[1].toFixed(2)} Å</strong></div>
-                ${extras.length ? `<div style="color:${c.textMuted};font-size:11px;margin-top:2px">${extras.join(" · ")}</div>` : ""}
+              return `<div style="min-width:190px;font-variant-numeric:tabular-nums">
+                <div style="display:flex;align-items:center;gap:6px;font-weight:600;font-size:11.5px;margin-bottom:5px">
+                  <span style="width:7px;height:7px;border-radius:99px;background:${col};box-shadow:0 0 7px ${col}"></span>
+                  ${d.name}
+                </div>
+                <div style="display:flex;justify-content:space-between;gap:14px;font-size:11.5px">
+                  <span style="color:${c.textMuted}">P(bind) · LigΔ</span>
+                  <span><strong>${d.value[0].toFixed(2)}</strong> · <strong>${d.value[1].toFixed(2)} Å</strong></span>
+                </div>
+                ${extras.length ? `<div style="color:${c.textMuted};font-size:10.5px;margin-top:4px;padding-top:4px;border-top:1px solid ${c.border}">${extras.join(" · ")}</div>` : ""}
               </div>`;
             },
           },
@@ -579,9 +784,11 @@ function buildStageChartSpec(
             nameGap: 28,
             min: 0,
             max: 1,
-            nameTextStyle: { color: c.textSecondary, fontSize: 11.5, fontWeight: 500, fontFamily: CHART_FONT },
-            splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.5 } },
-            axisLabel: { color: c.textMuted, fontSize: 11, fontFamily: CHART_FONT },
+            nameTextStyle: { color: c.textSecondary, fontSize: 11, fontWeight: 500, fontFamily: CHART_FONT },
+            axisLine: { lineStyle: { color: c.border } },
+            axisTick: { show: false },
+            splitLine: editorialSplitLine(theme),
+            axisLabel: { color: c.textMuted, fontSize: 10.5, fontWeight: 500, margin: 8, fontFamily: CHART_FONT },
           },
           yAxis: {
             type: "value",
@@ -590,35 +797,63 @@ function buildStageChartSpec(
             nameGap: 42,
             min: 0,
             max: 3.0,
-            nameTextStyle: { color: c.textSecondary, fontSize: 11.5, fontWeight: 500, fontFamily: CHART_FONT },
-            splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.5 } },
-            axisLabel: { color: c.textMuted, fontSize: 11, fontFamily: CHART_FONT },
+            nameTextStyle: { color: c.textSecondary, fontSize: 11, fontWeight: 500, fontFamily: CHART_FONT },
+            axisLine: { show: false },
+            axisTick: { show: false },
+            splitLine: editorialSplitLine(theme),
+            axisLabel: { color: c.textMuted, fontSize: 10.5, fontWeight: 500, margin: 8, fontFamily: CHART_FONT },
           },
           series: [
             {
               name: "Boltz-2",
               type: "scatter",
-              symbolSize: 14,
-              data: pts.map((p) => ({
-                value: [p.bindProb as number, p.ligShift as number],
-                name: p.variantName,
-                kd: p.kdUm,
-                dg: p.deltaG,
-                itemStyle: {
-                  color: (p.bindProb as number) >= 0.45 && (p.ligShift as number) <= 2.0 ? c.pass : c.accent,
-                  borderColor: c.bgSurface,
-                  borderWidth: 2,
-                },
-              })),
-              label: { show: true, position: "top", formatter: "{b}", color: c.textSecondary, fontSize: 10.5, fontFamily: CHART_FONT },
+              symbolSize: 12.5,
+              data: pts.map((p) => {
+                const ok = (p.bindProb as number) >= 0.45 && (p.ligShift as number) <= 2.0;
+                return {
+                  value: [p.bindProb as number, p.ligShift as number],
+                  name: p.variantName,
+                  kd: p.kdUm,
+                  dg: p.deltaG,
+                  itemStyle: {
+                    color: ok ? c.pass : c.accent,
+                    borderColor: c.bgSurface,
+                    borderWidth: 2,
+                    shadowColor: `rgba(${toneRgb(ok ? "pass" : "accent", isDark)}, ${isDark ? 0.5 : 0.25})`,
+                    shadowBlur: 9,
+                  },
+                };
+              }),
+              label: { show: true, position: "top", distance: 6, formatter: "{b}", color: c.textSecondary, fontSize: 10, fontFamily: CHART_FONT },
+              markArea: {
+                silent: true,
+                itemStyle: { color: passZone },
+                data: [[{ xAxis: 0.45, yAxis: -Infinity }, { xAxis: Infinity, yAxis: 2.0 }]] as never,
+              },
               markLine: {
                 animation: false,
                 symbol: ["none", "none"],
                 silent: true,
-                lineStyle: { color: c.warn, type: "dashed", width: 1.2 },
+                lineStyle: editorialThresholdLine(c.warn, 0.75),
                 data: [
-                  { xAxis: 0.45, label: { formatter: "P(bind) 0.45", position: "insideEndTop", color: c.warn, fontSize: 10.5, fontFamily: CHART_FONT } },
-                  { yAxis: 2.0, label: { formatter: "LigΔ 2.0 Å", position: "insideEndTop", color: c.warn, fontSize: 10.5, fontFamily: CHART_FONT } },
+                  {
+                    xAxis: 0.45,
+                    label: editorialThresholdLabel(theme, c.warn, {
+                      formatter: "P(bind) ≥ 0.45",
+                      position: "end",
+                      distance: 4,
+                      borderColor: warnBorder,
+                    }),
+                  },
+                  {
+                    yAxis: 2.0,
+                    label: editorialThresholdLabel(theme, c.warn, {
+                      formatter: "LigΔ ≤ 2.0 Å",
+                      position: "insideEndTop",
+                      distance: [6, 4],
+                      borderColor: warnBorder,
+                    }),
+                  },
                 ] as never,
               },
             },
@@ -637,28 +872,31 @@ function buildStageChartSpec(
   // 11. MD & Reporting — Grouped Bar Chart Holo Lig vs Apo Lig (Å)
   const mdPts = stage.stageCandidates.filter((p) => p.mdHoloLig !== null);
   if (mdPts.length > 0) {
+    const passRgb = toneRgb("pass", isDark);
+    const accentRgb = toneRgb("accent", isDark);
     return {
       title: "OpenMM MD 310 K — Stabilité Holo (ON) vs Libération Apo (OFF)",
-      subtitle: "Un bon biosenseur garde le ligand < 2.5 Å en Holo et le relâche (> 3 Å) en Apo",
+      subtitle: "Un bon biosenseur garde le ligand ≤ 2.5 Å en Holo et le relâche (> 3.0 Å) en Apo",
       emptyMessage: "En attente des trajectoires OpenMM MD…",
       option: {
-        animationDuration: 240,
+        animationDuration: 260,
         backgroundColor: "transparent",
-        grid: { top: 34, right: 24, bottom: 42, left: 56 },
-        tooltip: { ...baseTooltip, trigger: "axis", axisPointer: { type: "shadow" } },
+        grid: { top: 38, right: 24, bottom: 42, left: 54 },
+        tooltip: { ...baseTooltip, trigger: "axis", axisPointer: shadowPointer },
         legend: {
           top: 0,
           right: 12,
           textStyle: { color: c.textSecondary, fontSize: 11, fontFamily: CHART_FONT },
           itemWidth: 10,
-          itemHeight: 10,
+          itemHeight: 8,
+          icon: "roundRect",
         },
         xAxis: {
           type: "category",
           data: mdPts.map((p) => p.variantName),
           axisLine: { lineStyle: { color: c.border } },
           axisTick: { show: false },
-          axisLabel: { color: c.textPrimary, fontSize: 11.5, fontFamily: CHART_FONT },
+          axisLabel: { color: c.textPrimary, fontSize: 11, fontWeight: 500, margin: 10, fontFamily: CHART_FONT },
         },
         yAxis: {
           type: "value",
@@ -666,18 +904,47 @@ function buildStageChartSpec(
           nameLocation: "middle",
           nameGap: 38,
           min: 0,
-          nameTextStyle: { color: c.textSecondary, fontSize: 11.5, fontWeight: 500, fontFamily: CHART_FONT },
-          splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.5 } },
-          axisLabel: { color: c.textMuted, fontSize: 11, fontFamily: CHART_FONT },
+          nameTextStyle: { color: c.textSecondary, fontSize: 11, fontWeight: 500, fontFamily: CHART_FONT },
+          axisLine: { show: false },
+          axisTick: { show: false },
+          splitLine: editorialSplitLine(theme),
+          axisLabel: { color: c.textMuted, fontSize: 10.5, fontWeight: 500, margin: 8, fontFamily: CHART_FONT },
         },
         series: [
           {
             name: "Holo (ON · cible présente)",
             type: "bar",
-            barMaxWidth: 32,
+            barMaxWidth: 26,
             data: mdPts.map((p) => p.mdHoloLig as number),
-            itemStyle: { color: c.pass, borderRadius: [6, 6, 0, 0] },
-            label: { show: true, position: "top", formatter: "{c} Å", color: c.textPrimary, fontSize: 11, fontFamily: CHART_FONT },
+            itemStyle: {
+              color: verticalBarGradient(passRgb, isDark),
+              borderRadius: [5, 5, 0, 0],
+            },
+            label: { show: true, position: "top", formatter: "{c} Å", color: c.textPrimary, fontSize: 10.5, fontWeight: 600, fontFamily: CHART_FONT },
+          },
+          {
+            name: "Apo (OFF · sans cible)",
+            type: "bar",
+            barMaxWidth: 26,
+            data: mdPts.map((p) => p.mdApoLig ?? 0),
+            itemStyle: {
+              color: verticalBarGradient(accentRgb, isDark),
+              borderRadius: [5, 5, 0, 0],
+            },
+            label: { show: true, position: "top", formatter: "{c} Å", color: c.textSecondary, fontSize: 10.5, fontWeight: 500, fontFamily: CHART_FONT },
+          },
+          {
+            type: "line",
+            silent: true,
+            showSymbol: false,
+            tooltip: { show: false },
+            data: [],
+            z: 0,
+            markArea: {
+              silent: true,
+              itemStyle: { color: passZone },
+              data: [[{ yAxis: -Infinity }, { yAxis: 2.5 }]] as never,
+            },
             markLine: {
               animation: false,
               symbol: ["none", "none"],
@@ -685,44 +952,26 @@ function buildStageChartSpec(
               data: [
                 {
                   yAxis: 2.5,
-                  lineStyle: { color: c.warn, type: "dashed", width: 1.3 },
-                  label: {
+                  lineStyle: editorialThresholdLine(c.warn, 0.78),
+                  label: editorialThresholdLabel(theme, c.warn, {
                     formatter: "Holo ≤ 2.5 Å",
-                    position: "insideEndTop",
-                    color: c.warn,
-                    backgroundColor: c.bgSurface,
-                    padding: [2, 5],
-                    borderRadius: 4,
-                    fontSize: 10.5,
-                    fontWeight: 600,
-                    fontFamily: CHART_FONT,
-                  },
+                    position: "insideEndBottom",
+                    distance: [6, 4],
+                    borderColor: warnBorder,
+                  }),
                 },
                 {
                   yAxis: 3.0,
-                  lineStyle: { color: c.pass, type: "dotted", width: 1.3 },
-                  label: {
+                  lineStyle: editorialThresholdLine(c.pass, 0.72),
+                  label: editorialThresholdLabel(theme, c.pass, {
                     formatter: "Apo > 3.0 Å",
-                    position: "insideStartTop",
-                    color: c.pass,
-                    backgroundColor: c.bgSurface,
-                    padding: [2, 5],
-                    borderRadius: 4,
-                    fontSize: 10.5,
-                    fontWeight: 600,
-                    fontFamily: CHART_FONT,
-                  },
+                    position: "insideEndTop",
+                    distance: [6, 4],
+                    borderColor: passBorder,
+                  }),
                 },
               ] as never,
             },
-          },
-          {
-            name: "Apo (OFF · sans cible)",
-            type: "bar",
-            barMaxWidth: 32,
-            data: mdPts.map((p) => p.mdApoLig ?? 0),
-            itemStyle: { color: c.accent, opacity: 0.72, borderRadius: [6, 6, 0, 0] },
-            label: { show: true, position: "top", formatter: "{c} Å", color: c.textSecondary, fontSize: 11, fontFamily: CHART_FONT },
           },
         ],
       },
@@ -734,7 +983,7 @@ function buildStageChartSpec(
       title: "Rapport final — Synthèse pLDDT vs mRMSD",
       subtitle: "Aucune simulation MD 310 K sur ce run — vue consolidée des candidats exportés",
       emptyMessage: "Aucun candidat structuré dans le rapport final.",
-      option: buildPlddtMrmsdScatter(telemetry.candidates, c),
+      option: buildPlddtMrmsdScatter(telemetry.candidates, c, theme),
     };
   }
 
@@ -746,16 +995,101 @@ function buildStageChartSpec(
   };
 }
 
+function isValue2DOption(opt: echarts.EChartsOption | null): boolean {
+  if (!opt) return false;
+  const xType = Array.isArray(opt.xAxis)
+    ? opt.xAxis[0]?.type
+    : (opt.xAxis as { type?: string } | undefined)?.type;
+  const yType = Array.isArray(opt.yAxis)
+    ? opt.yAxis[0]?.type
+    : (opt.yAxis as { type?: string } | undefined)?.type;
+  return xType === "value" && yType === "value";
+}
+
+function decorateAxisTicks(axis: unknown): unknown {
+  if (!axis) return axis;
+  const patchOne = (ax: Record<string, unknown>) => {
+    if (ax.type !== "value") return ax;
+    const prevLabel = (ax.axisLabel as Record<string, unknown> | undefined) ?? {};
+    if (prevLabel.formatter) return { ...ax, axisLabel: { hideOverlap: true, ...prevLabel } };
+    return {
+      ...ax,
+      axisLabel: {
+        hideOverlap: true,
+        ...prevLabel,
+        formatter: formatEditorialAxisTick,
+      },
+    };
+  };
+  return Array.isArray(axis)
+    ? axis.map((a) => patchOne(a as Record<string, unknown>))
+    : patchOne(axis as Record<string, unknown>);
+}
+
+function decorateWithZoom(
+  opt: echarts.EChartsOption,
+  value2d: boolean,
+  ranges: ZoomState2D,
+): echarts.EChartsOption {
+  const xAxis = decorateAxisTicks(opt.xAxis) as echarts.EChartsOption["xAxis"];
+  const yAxis = decorateAxisTicks(opt.yAxis) as echarts.EChartsOption["yAxis"];
+  if (value2d) {
+    const seriesList = Array.isArray(opt.series)
+      ? opt.series.map((s) => ({ ...s, clip: true }))
+      : opt.series;
+    return { ...opt, xAxis, yAxis, series: seriesList };
+  }
+  return {
+    ...opt,
+    xAxis,
+    yAxis,
+    dataZoom: [
+      {
+        id: "zoom-x",
+        type: "inside",
+        xAxisIndex: 0,
+        filterMode: "none",
+        start: ranges.x[0],
+        end: ranges.x[1],
+        zoomLock: true,
+        zoomOnMouseWheel: false,
+        moveOnMouseMove: true,
+        moveOnMouseWheel: false,
+        preventDefaultMouseMove: false,
+      },
+      {
+        id: "zoom-y",
+        type: "inside",
+        yAxisIndex: 0,
+        filterMode: "none",
+        start: ranges.y[0],
+        end: ranges.y[1],
+        zoomLock: true,
+        zoomOnMouseWheel: false,
+        moveOnMouseMove: true,
+        moveOnMouseWheel: false,
+        preventDefaultMouseMove: false,
+      },
+    ],
+  };
+}
+
 export function LiveRunProgressChart({ stage, telemetry }: LiveRunProgressChartProps) {
   const theme = useStudioStore((s) => s.theme);
   const [showGlobal, setShowGlobal] = useState(false);
+  const [isZoomed, setIsZoomed] = useState(false);
   const elRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
+  const viewBoundsRef = useRef<ValueBounds2D | null>(null);
+  const baseBoundsRef = useRef<ValueBounds2D | null>(null);
+  const zoomRangesRef = useRef<ZoomState2D>({ x: [0, 100], y: [0, 100] });
 
   const spec = useMemo(() => {
     const c = readThemeColors();
-    return buildStageChartSpec(stage, telemetry, showGlobal, c);
+    return buildStageChartSpec(stage, telemetry, showGlobal, c, theme);
   }, [stage, telemetry, showGlobal, theme]);
+
+  const value2d = useMemo(() => isValue2DOption(spec.option), [spec.option]);
 
   // Only re-apply ECharts option when the actual plotted data, stage, mode, or theme changes
   // (prevents 1s polling ticks on elapsed_sec from resetting/re-animating the chart!)
@@ -775,6 +1109,37 @@ export function LiveRunProgressChart({ stage, telemetry }: LiveRunProgressChartP
   const hasChart = spec.option !== null;
   const specRef = useRef(spec);
   specRef.current = spec;
+  const value2dRef = useRef(value2d);
+  value2dRef.current = value2d;
+
+  const applyViewBounds = useCallback((next: ValueBounds2D | null) => {
+    viewBoundsRef.current = next;
+    setIsZoomed(next !== null);
+    const chart = chartRef.current;
+    if (!chart) return;
+    if (!next) {
+      if (specRef.current.option) {
+        chart.setOption(
+          decorateWithZoom(specRef.current.option, true, zoomRangesRef.current),
+          { notMerge: true },
+        );
+      }
+      return;
+    }
+    chart.setOption({
+      animation: false,
+      xAxis: { min: next.xMin, max: next.xMax },
+      yAxis: { min: next.yMin, max: next.yMax },
+    });
+  }, []);
+
+  // Reset zoom cleanly when switching stage or toggling Nuage 3D global
+  useEffect(() => {
+    viewBoundsRef.current = null;
+    baseBoundsRef.current = null;
+    zoomRangesRef.current = { x: [0, 100], y: [0, 100] };
+    setIsZoomed(false);
+  }, [stage.id, showGlobal]);
 
   useEffect(() => {
     const el = elRef.current;
@@ -783,8 +1148,51 @@ export function LiveRunProgressChart({ stage, telemetry }: LiveRunProgressChartP
     const chart = echarts.init(el, undefined, { renderer: "canvas" });
     chartRef.current = chart;
     if (specRef.current.option) {
-      chart.setOption(specRef.current.option, { notMerge: true });
+      chart.setOption(
+        decorateWithZoom(specRef.current.option, value2dRef.current, zoomRangesRef.current),
+        { notMerge: true },
+      );
     }
+
+    const handleDataZoom = () => {
+      if (value2dRef.current) return;
+      const opt = chart.getOption() as {
+        dataZoom?: Array<{ id?: string; start?: number; end?: number }>;
+      };
+      const dzList = opt?.dataZoom ?? [];
+      const zx = dzList.find((d) => d.id === "zoom-x") ?? dzList[0];
+      const zy = dzList.find((d) => d.id === "zoom-y") ?? dzList[1];
+      const next: ZoomState2D = {
+        x: [zx?.start ?? 0, zx?.end ?? 100],
+        y: [zy?.start ?? 0, zy?.end ?? 100],
+      };
+      zoomRangesRef.current = next;
+      setIsZoomed(isRangeZoomed(next.x) || isRangeZoomed(next.y));
+    };
+    chart.on("datazoom", handleDataZoom);
+
+    const detachZoom = value2d
+      ? attachValueAxisZoomPan({
+          el,
+          chart,
+          getBounds: () => viewBoundsRef.current,
+          getBaseBounds: () => baseBoundsRef.current,
+          setBaseBounds: (base) => {
+            baseBoundsRef.current = base;
+          },
+          applyBounds: applyViewBounds,
+          isPanDisabled: () => false,
+        })
+      : attachCtrlWheelZoom({
+          el,
+          chart,
+          axes: "xy",
+          getRanges: () => zoomRangesRef.current,
+          setRanges: (next) => {
+            zoomRangesRef.current = next;
+            setIsZoomed(isRangeZoomed(next.x) || isRangeZoomed(next.y));
+          },
+        });
 
     let rafId = 0;
     const ro = new ResizeObserver(() => {
@@ -796,16 +1204,78 @@ export function LiveRunProgressChart({ stage, telemetry }: LiveRunProgressChartP
     return () => {
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      detachZoom();
+      chart.off("datazoom", handleDataZoom);
       chart.dispose();
       chartRef.current = null;
     };
-  }, [hasChart]);
+  }, [hasChart, value2d, applyViewBounds]);
 
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || !specRef.current.option) return;
-    chart.setOption(specRef.current.option, { notMerge: true });
+    const opt = decorateWithZoom(specRef.current.option, value2dRef.current, zoomRangesRef.current);
+    chart.setOption(opt, { notMerge: true });
+    if (value2dRef.current && viewBoundsRef.current) {
+      const b = viewBoundsRef.current;
+      chart.setOption({
+        animation: false,
+        xAxis: { min: b.xMin, max: b.xMax },
+        yAxis: { min: b.yMin, max: b.yMax },
+      });
+    }
   }, [dataKey]);
+
+  const handleStepZoom = (scale: number) => {
+    const chart = chartRef.current;
+    const el = elRef.current;
+    if (!chart || !el) return;
+    if (value2dRef.current) {
+      const rect = el.getBoundingClientRect();
+      const grid = getChartGridRect(chart, rect.width, rect.height);
+      const rendered = readRenderedValueBounds(chart, grid);
+      if (!rendered) return;
+      const current = viewBoundsRef.current ?? rendered;
+      let base = baseBoundsRef.current;
+      if (!base) {
+        base = rendered;
+        baseBoundsRef.current = base;
+      }
+      const pivotX = (current.xMin + current.xMax) / 2;
+      const pivotY = (current.yMin + current.yMax) / 2;
+      const next = computeValueZoomBounds(current, base, scale, pivotX, pivotY);
+      if (next === null) baseBoundsRef.current = null;
+      applyViewBounds(next);
+      return;
+    }
+    stepChartZoom(
+      chart,
+      "xy",
+      scale,
+      () => zoomRangesRef.current,
+      (next) => {
+        zoomRangesRef.current = next;
+        setIsZoomed(isRangeZoomed(next.x) || isRangeZoomed(next.y));
+      },
+    );
+  };
+
+  const handleResetZoom = () => {
+    if (value2dRef.current) {
+      baseBoundsRef.current = null;
+      applyViewBounds(null);
+      return;
+    }
+    zoomRangesRef.current = { x: [0, 100], y: [0, 100] };
+    setIsZoomed(false);
+    chartRef.current?.dispatchAction({
+      type: "dataZoom",
+      batch: [
+        { dataZoomIndex: 0, start: 0, end: 100 },
+        { dataZoomIndex: 1, start: 0, end: 100 },
+      ],
+    });
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
@@ -817,33 +1287,47 @@ export function LiveRunProgressChart({ stage, telemetry }: LiveRunProgressChartP
           <p className="mt-0.5 truncate text-[12.5px] leading-snug text-[var(--text-secondary)]">{spec.subtitle}</p>
         </div>
 
-        {telemetry.candidates.length > 0 && (
-          <div className="seg-track shrink-0">
-            <button
-              type="button"
-              data-active={!showGlobal}
-              onClick={() => setShowGlobal(false)}
-              className="seg-item h-7 px-2.5 text-[12px]"
-            >
-              {stage.shortLabel}
-            </button>
-            <button
-              type="button"
-              data-active={showGlobal}
-              onClick={() => setShowGlobal(true)}
-              className="seg-item h-7 px-2.5 text-[12px]"
-            >
-              Nuage 3D global
-            </button>
-          </div>
-        )}
+        <div className="flex shrink-0 items-center gap-2">
+          {hasChart && (
+            <ChartZoomControls
+              isZoomed={isZoomed}
+              onZoomIn={() => handleStepZoom(0.75)}
+              onZoomOut={() => handleStepZoom(1.333)}
+              onReset={handleResetZoom}
+            />
+          )}
+          {telemetry.candidates.length > 0 && (
+            <div className="seg-track shrink-0">
+              <button
+                type="button"
+                data-active={!showGlobal}
+                onClick={() => setShowGlobal(false)}
+                className="seg-item h-7 px-2.5 text-[12px]"
+              >
+                {stage.shortLabel}
+              </button>
+              <button
+                type="button"
+                data-active={showGlobal}
+                onClick={() => setShowGlobal(true)}
+                className="seg-item h-7 px-2.5 text-[12px]"
+              >
+                Nuage 3D global
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       {hasChart ? (
         <div
           key="live-chart-host"
           ref={elRef}
-          className="min-h-[280px] w-full flex-1"
+          title="Ctrl + molette : zoomer sur le curseur · Glisser : déplacer"
+          className={cn(
+            "min-h-[280px] w-full flex-1",
+            isZoomed && "cursor-grab active:cursor-grabbing",
+          )}
           aria-label={spec.title}
         />
       ) : (

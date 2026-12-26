@@ -3,7 +3,15 @@ import * as echarts from "echarts";
 import { RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import { useStudioStore } from "@/store/useStudioStore";
 import { attachCtrlWheelZoom, isRangeZoomed, stepChartZoom } from "@/ui/charts/ctrlWheelZoom";
-import { editorialSplitLine, editorialTooltipBase, EDITORIAL_CHART_FONT } from "@/ui/charts/chartTheme";
+import {
+  editorialAxisPointer,
+  editorialIdealZoneColor,
+  editorialSplitLine,
+  editorialThresholdLabel,
+  editorialThresholdLine,
+  editorialTooltipBase,
+  EDITORIAL_CHART_FONT,
+} from "@/ui/charts/chartTheme";
 import { cn } from "@/ui/design-system";
 import { plddtColor, plddtTierLabel } from "./molstarLoader";
 
@@ -131,18 +139,33 @@ export function PlddtChart({
     const markLineData: Array<Record<string, unknown>> = [
       {
         yAxis: 90,
-        lineStyle: { color: "#2563eb", type: "dashed", width: 1, opacity: 0.65 },
-        label: { formatter: "90", color: isDark ? "#60a5fa" : "#2563eb", backgroundColor: surfaceBg, padding: [1, 4], borderRadius: 3, fontSize: 10, fontFamily: chartFont, position: "insideEndTop" },
+        lineStyle: editorialThresholdLine(isDark ? "#60a5fa" : "#2563eb", 0.55),
+        label: editorialThresholdLabel(theme, isDark ? "#60a5fa" : "#2563eb", {
+          formatter: "90",
+          position: "insideEndTop",
+          distance: [4, 3],
+          borderColor: isDark ? "rgba(96, 165, 250, 0.35)" : "rgba(37, 99, 235, 0.3)",
+        }),
       },
       {
         yAxis: 70,
-        lineStyle: { color: "#38bdf8", type: "dashed", width: 1, opacity: 0.7 },
-        label: { formatter: "70", color: isDark ? "#38bdf8" : "#0284c7", backgroundColor: surfaceBg, padding: [1, 4], borderRadius: 3, fontSize: 10, fontFamily: chartFont, position: "insideEndTop" },
+        lineStyle: editorialThresholdLine(isDark ? "#38bdf8" : "#0284c7", 0.5),
+        label: editorialThresholdLabel(theme, isDark ? "#38bdf8" : "#0284c7", {
+          formatter: "70",
+          position: "insideEndTop",
+          distance: [4, 3],
+          borderColor: isDark ? "rgba(56, 189, 248, 0.3)" : "rgba(2, 132, 199, 0.28)",
+        }),
       },
       {
         yAxis: 50,
-        lineStyle: { color: "#facc15", type: "dashed", width: 1, opacity: 0.6 },
-        label: { formatter: "50", color: isDark ? "#facc15" : "#a16207", backgroundColor: surfaceBg, padding: [1, 4], borderRadius: 3, fontSize: 10, fontFamily: chartFont, position: "insideEndTop" },
+        lineStyle: editorialThresholdLine(isDark ? "#fbbf24" : "#ca8a04", 0.42),
+        label: editorialThresholdLabel(theme, isDark ? "#fbbf24" : "#a16207", {
+          formatter: "50",
+          position: "insideEndTop",
+          distance: [4, 3],
+          borderColor: isDark ? "rgba(251, 191, 36, 0.3)" : "rgba(202, 138, 4, 0.28)",
+        }),
       },
     ];
 
@@ -153,22 +176,20 @@ export function PlddtChart({
     ) {
       markLineData.push({
         xAxis: highlightedResidue - 1,
-        lineStyle: { color: accent, type: "solid", width: 1.5, opacity: 0.9 },
-        label: {
+        lineStyle: { color: accent, type: "solid", width: 1.4, opacity: 0.85 },
+        label: editorialThresholdLabel(theme, accent, {
           formatter: `R${highlightedResidue}`,
-          color: accent,
-          fontSize: 10.5,
-          fontWeight: 600,
-          fontFamily: chartFont,
-          position: "insideEndTop",
-        },
+          position: "end",
+          distance: 4,
+          borderColor: isDark ? "rgba(96, 165, 250, 0.45)" : "rgba(37, 99, 235, 0.35)",
+        }),
       });
     }
 
     const option: echarts.EChartsOption = {
-      animationDuration: 180,
+      animationDuration: 220,
       backgroundColor: "transparent",
-      grid: { left: 44, right: 16, top: 20, bottom: 32 },
+      grid: { left: 40, right: 16, top: 24, bottom: 28 },
       dataZoom: [
         {
           id: "zoom-x",
@@ -187,10 +208,7 @@ export function PlddtChart({
       tooltip: {
         ...editorialTooltipBase(theme, textPrimary),
         trigger: "axis",
-        axisPointer: {
-          type: "line",
-          lineStyle: { color: accent, width: 1, type: "dashed" },
-        },
+        axisPointer: editorialAxisPointer(theme),
         formatter: (params: unknown) => {
           const list = Array.isArray(params) ? params : [params];
           const item = list[0] as { dataIndex?: number; value?: number } | undefined;
@@ -200,9 +218,9 @@ export function PlddtChart({
           const col = plddtColor(v);
           return [
             `<div style="font-variant-numeric:tabular-nums">`,
-            `<div style="color:${textMuted};font-size:11px;margin-bottom:2px">Résidu ${resNum}</div>`,
-            `<div><span style="display:inline-block;width:8px;height:8px;border-radius:99px;background:${col};margin-right:6px"></span>`,
-            `<strong>${v.toFixed(1)}</strong> · ${plddtTierLabel(v)}</div>`,
+            `<div style="color:${textMuted};font-size:10.5px;margin-bottom:3px">Résidu ${resNum}</div>`,
+            `<div style="display:flex;align-items:center;gap:6px"><span style="display:inline-block;width:7px;height:7px;border-radius:99px;background:${col};box-shadow:0 0 6px ${col}"></span>`,
+            `<strong>${v.toFixed(1)}</strong><span style="color:${textMuted};font-size:11px">· ${plddtTierLabel(v)}</span></div>`,
             `</div>`,
           ].join("");
         },
@@ -215,9 +233,9 @@ export function PlddtChart({
         axisTick: { show: false },
         axisLabel: {
           color: textMuted,
-          fontSize: 10.5,
+          fontSize: 10,
           fontWeight: 500,
-          margin: 10,
+          margin: 9,
           hideOverlap: true,
           fontFamily: chartFont,
           interval: Math.max(0, Math.floor(values.length / 7) - 1),
@@ -233,7 +251,7 @@ export function PlddtChart({
         splitLine: editorialSplitLine(theme),
         axisLabel: {
           color: textMuted,
-          fontSize: 10.5,
+          fontSize: 10,
           fontWeight: 500,
           margin: 10,
           fontFamily: chartFont,
@@ -244,9 +262,9 @@ export function PlddtChart({
         dimension: 1,
         pieces: [
           { lt: 50, color: "#ff7d45" },
-          { gte: 50, lt: 70, color: "#ffdb13" },
-          { gte: 70, lt: 90, color: "#65cbf3" },
-          { gte: 90, color: "#0053d6" },
+          { gte: 50, lt: 70, color: "#facc15" },
+          { gte: 70, lt: 90, color: "#38bdf8" },
+          { gte: 90, color: isDark ? "#3b82f6" : "#1d4ed8" },
         ],
       },
       series: [
@@ -254,20 +272,23 @@ export function PlddtChart({
           name: "pLDDT",
           type: "line",
           showSymbol: false,
+          symbol: "circle",
           symbolSize: 6,
-          smooth: 0.12,
+          smooth: 0.16,
           data: values,
-          lineStyle: { width: 1.75 },
-          areaStyle: { opacity: isDark ? 0.14 : 0.11 },
+          lineStyle: { width: 2, cap: "round" },
+          areaStyle: { opacity: isDark ? 0.12 : 0.09 },
+          emphasis: {
+            scale: 1.2,
+            itemStyle: {
+              borderColor: surfaceBg,
+              borderWidth: 2,
+            },
+          },
           markArea: {
             silent: true,
-            itemStyle: { opacity: isDark ? 0.045 : 0.05 },
-            data: [
-              [{ yAxis: 90, itemStyle: { color: "#0053d6" } }, { yAxis: 100 }],
-              [{ yAxis: 70, itemStyle: { color: "#65cbf3" } }, { yAxis: 90 }],
-              [{ yAxis: 50, itemStyle: { color: "#ffdb13" } }, { yAxis: 70 }],
-              [{ yAxis: 0, itemStyle: { color: "#ff7d45" } }, { yAxis: 50 }],
-            ],
+            itemStyle: { color: editorialIdealZoneColor(theme, "accent") },
+            data: [[{ yAxis: 90 }, { yAxis: 100 }]],
           },
           markLine: {
             silent: true,

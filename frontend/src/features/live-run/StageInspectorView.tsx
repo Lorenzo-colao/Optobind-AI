@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { motion } from "framer-motion";
-import { AlertTriangle, ArrowRight, CheckCircle2, Clock, Loader2, Sparkles, Terminal, XCircle } from "lucide-react";
+import { AlertTriangle, ArrowRight, ArrowUpRight, CheckCircle2, Clock, Loader2, Sparkles, Terminal, XCircle } from "lucide-react";
 import type { StageId } from "@/schemas/pipelineConfig";
 import { plddtColor } from "@/features/viewer-3d/molstarLoader";
 import { cn } from "@/ui/design-system";
@@ -41,11 +41,11 @@ const TONE_DOT_BG: Record<StageBreakdownSegment["tone"], string> = {
 };
 
 const TONE_PILL_CLS: Record<StageBreakdownSegment["tone"], string> = {
-  pass: "bg-[var(--status-pass-soft)] text-[var(--status-pass)]",
-  accent: "bg-[var(--accent-soft)] text-[var(--accent)]",
-  warn: "bg-[var(--status-warn-soft)] text-[var(--status-warn)]",
-  fail: "bg-[var(--status-fail-soft)] text-[var(--status-fail)]",
-  muted: "bg-[var(--bg-track)] text-[var(--text-muted)]",
+  pass: "border-[var(--status-pass)]/30 bg-[var(--status-pass-soft)]/50 text-[var(--status-pass)]",
+  accent: "border-[var(--accent)]/30 bg-[var(--accent-soft)]/55 text-[var(--accent)]",
+  warn: "border-[var(--status-warn)]/30 bg-[var(--status-warn-soft)]/50 text-[var(--status-warn)]",
+  fail: "border-[var(--status-fail)]/30 bg-[var(--status-fail-soft)]/45 text-[var(--status-fail)]",
+  muted: "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-muted)]",
 };
 
 const STAGE_GATE_INFO: Record<StageId, { input: string; criteria: string; output: string }> = {
@@ -157,8 +157,11 @@ function MetricBar({
 }) {
   const pct = Math.max(4, Math.min(100, Math.round((value / max) * 100)));
   return (
-    <span className="inline-block h-1.5 w-10 overflow-hidden rounded-full bg-[var(--bg-hover)] align-middle">
-      <span className={cn("block h-full rounded-full", TONE_BAR_BG[tone])} style={{ width: `${pct}%` }} />
+    <span className="inline-block h-[2.5px] w-12 overflow-hidden rounded-full bg-[var(--border-strong)]/45 align-middle">
+      <span
+        className={cn("block h-full rounded-full transition-[width] duration-300", TONE_BAR_BG[tone])}
+        style={{ width: `${pct}%` }}
+      />
     </span>
   );
 }
@@ -205,12 +208,17 @@ export function StageInspectorView({
                 onClick={onOpenCandidate ? () => onOpenCandidate(cand.variantName) : undefined}
                 title={onOpenCandidate ? "Ouvrir en 3D dans l’Explorateur" : undefined}
                 className={cn(
-                  "transition-colors hover:bg-[var(--bg-hover)]/45",
+                  "group transition-colors hover:bg-[var(--bg-hover)]/45",
                   onOpenCandidate && "cursor-pointer",
                 )}
               >
                 <td className="py-3 pr-3 pl-6">
-                  <div className="font-mono-num font-medium text-[var(--text-primary)]">{cand.variantName}</div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono-num font-medium text-[var(--text-primary)]">{cand.variantName}</span>
+                    {onOpenCandidate && (
+                      <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--accent)] opacity-0 transition-opacity group-hover:opacity-100" />
+                    )}
+                  </div>
                   {cand.failReason && (
                     <div className="mt-0.5 max-w-[320px] truncate text-[11.5px] text-[var(--status-fail)]/85" title={cand.failReason}>
                       {cand.failReason}
@@ -254,28 +262,10 @@ export function StageInspectorView({
                   </td>
                 )}
                 <td className="py-3 pr-6 pl-3 text-right">
-                  <span
-                    className={cn(
-                      "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11.5px] font-medium",
-                      cand.status === "PASS"
-                        ? "bg-[var(--status-pass-soft)] text-[var(--status-pass)]"
-                        : cand.status === "FAIL"
-                          ? "bg-[var(--status-fail-soft)] text-[var(--status-fail)]"
-                          : "bg-[var(--accent-soft)] text-[var(--accent)]",
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        "h-1.5 w-1.5 rounded-full",
-                        cand.status === "PASS"
-                          ? "bg-[var(--status-pass)]"
-                          : cand.status === "FAIL"
-                            ? "bg-[var(--status-fail)]"
-                            : "bg-[var(--accent)]",
-                      )}
-                    />
-                    {cand.status === "PASS" ? "PASS" : cand.status === "FAIL" ? "FAIL" : "En cours"}
-                  </span>
+                  <StatusPill
+                    label={cand.status === "PASS" ? "PASS" : cand.status === "FAIL" ? "FAIL" : "En cours"}
+                    tone={cand.status === "PASS" ? "pass" : cand.status === "FAIL" ? "fail" : "accent"}
+                  />
                 </td>
               </tr>
             ))}
@@ -388,7 +378,7 @@ export function StageInspectorView({
               )}
 
               {stage.eliminatedCount !== null && stage.eliminatedCount > 0 && (
-                <span className="font-mono-num ml-1 rounded-full bg-[var(--bg-subtle)] px-2.5 py-0.5 text-[11.5px] text-[var(--text-muted)]">
+                <span className="font-mono-num ml-1 rounded-[5px] border border-[var(--border)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-muted)]">
                   {stage.eliminatedCount} écarté{stage.eliminatedCount > 1 ? "s" : ""}
                 </span>
               )}
@@ -409,13 +399,13 @@ export function StageInspectorView({
 
           {stage.breakdown.length > 0 && (
             <div className="space-y-2">
-              <div className="flex h-[6px] w-full overflow-hidden rounded-full bg-[var(--bg-track)]">
+              <div className="flex h-[4px] w-full gap-0.5 overflow-hidden rounded-full bg-[var(--bg-track)]">
                 {stage.breakdown.map((seg) => (
                   <div
                     key={seg.label}
                     style={{ width: `${seg.pct}%` }}
                     title={`${seg.label} : ${seg.count} (${seg.pct}%)`}
-                    className={cn("h-full transition-[width] duration-300", TONE_BAR_BG[seg.tone])}
+                    className={cn("h-full rounded-full transition-[width] duration-300", TONE_BAR_BG[seg.tone])}
                   />
                 ))}
               </div>
@@ -525,11 +515,19 @@ function StatusPill({
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11.5px] font-medium",
+        "inline-flex items-center gap-1.5 whitespace-nowrap rounded-[5px] border px-2 py-0.5 text-[11px] font-medium",
         TONE_PILL_CLS[tone],
       )}
     >
-      {icon ?? <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", TONE_DOT_BG[tone])} />}
+      {icon ?? (
+        <span
+          className={cn(
+            "h-1.5 w-1.5 shrink-0 rounded-full",
+            TONE_DOT_BG[tone],
+            tone === "pass" && "shadow-[0_0_5px_var(--status-pass)]",
+          )}
+        />
+      )}
       {label}
     </span>
   );
@@ -868,12 +866,17 @@ function StageStructuredTable({
                 onClick={onOpenCandidate ? () => onOpenCandidate(c.variantName) : undefined}
                 title={onOpenCandidate ? "Ouvrir en 3D dans l’Explorateur" : undefined}
                 className={cn(
-                  "transition-colors hover:bg-[var(--bg-hover)]/45",
+                  "group transition-colors hover:bg-[var(--bg-hover)]/45",
                   onOpenCandidate && "cursor-pointer",
                 )}
               >
                 <td className="py-3 pr-2.5 pl-5 xl:pl-6">
-                  <div className="font-mono-num whitespace-nowrap font-medium text-[var(--text-primary)]">{c.variantName}</div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono-num whitespace-nowrap font-medium text-[var(--text-primary)]">{c.variantName}</span>
+                    {onOpenCandidate && (
+                      <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--accent)] opacity-0 transition-opacity group-hover:opacity-100" />
+                    )}
+                  </div>
                   {c.failReason && dest.tone === "fail" && (
                     <div className="mt-0.5 max-w-[270px] line-clamp-2 whitespace-normal text-[11px] leading-snug text-[var(--status-fail)]/85" title={c.failReason}>
                       {c.failReason}
@@ -972,12 +975,17 @@ function StageStructuredTable({
                 onClick={onOpenCandidate ? () => onOpenCandidate(c.variantName) : undefined}
                 title={onOpenCandidate ? "Ouvrir en 3D dans l’Explorateur" : undefined}
                 className={cn(
-                  "transition-colors hover:bg-[var(--bg-hover)]/45",
+                  "group transition-colors hover:bg-[var(--bg-hover)]/45",
                   onOpenCandidate && "cursor-pointer",
                 )}
               >
                 <td className="py-3 pr-3 pl-6">
-                  <div className="font-mono-num font-medium text-[var(--text-primary)]">{c.variantName}</div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono-num font-medium text-[var(--text-primary)]">{c.variantName}</span>
+                    {onOpenCandidate && (
+                      <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--accent)] opacity-0 transition-opacity group-hover:opacity-100" />
+                    )}
+                  </div>
                   {c.failReason && (
                     <div className="mt-0.5 max-w-[280px] line-clamp-2 whitespace-normal text-[11px] leading-snug text-[var(--status-fail)]/85" title={c.failReason}>
                       {c.failReason}

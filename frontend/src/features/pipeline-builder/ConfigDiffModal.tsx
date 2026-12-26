@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { ArrowRight, Check } from "lucide-react";
 import type { PresetItem } from "@/api/types";
 import type { PipelineConfig } from "@/schemas/pipelineConfig";
-import { Badge, Button, Dialog, DialogContent, Switch, cn } from "@/ui/design-system";
+import { Badge, Button, Dialog, DialogContent, StudioSelect, Switch, cn } from "@/ui/design-system";
 
 export interface ConfigDiffModalProps {
   open: boolean;
@@ -90,17 +90,19 @@ export function ConfigDiffModal({
         <div className="flex flex-wrap items-center justify-between gap-3 border-y border-[var(--border)] bg-[var(--bg-subtle)] px-5 py-2.5">
           <div className="flex items-center gap-2">
             <label className="text-[12px] text-[var(--text-secondary)]">Preset de référence</label>
-            <select
+            <StudioSelect
               value={activePreset?.id ?? ""}
-              onChange={(e) => setPresetId(e.target.value)}
-              className="h-7 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2 text-[12px] text-[var(--text-primary)]"
-            >
-              {presets.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
+              onValueChange={setPresetId}
+              searchable={false}
+              size="xs"
+              ariaLabel="Preset de référence"
+              className="w-[180px]"
+              popoverClassName="w-[220px]"
+              options={presets.map((p) => ({
+                value: p.id,
+                label: p.name,
+              }))}
+            />
             <Badge tone={totalChanged > 0 ? "warn" : "pass"} mono>
               {totalChanged} diff{totalChanged > 1 ? "s" : ""}
             </Badge>

@@ -35,18 +35,18 @@ export function Slider({
       disabled={disabled}
       aria-label={ariaLabel}
       className={cn(
-        "relative flex w-full touch-none select-none items-center py-2",
+        "group relative flex w-full touch-none select-none items-center py-2",
         disabled && "opacity-45",
         className,
       )}
     >
-      <SliderPrimitive.Track className="relative h-[4px] w-full grow overflow-hidden rounded-full bg-[var(--bg-hover)]">
-        <SliderPrimitive.Range className="absolute h-full bg-[var(--accent)]" />
+      <SliderPrimitive.Track className="relative h-[4px] w-full grow overflow-hidden rounded-full bg-[var(--bg-track)] ring-1 ring-inset ring-[var(--border)]">
+        <SliderPrimitive.Range className="absolute h-full rounded-full bg-gradient-to-r from-[#2563eb] to-[#60a5fa]" />
       </SliderPrimitive.Track>
       {value.map((_, i) => (
         <SliderPrimitive.Thumb
           key={i}
-          className="block h-[14px] w-[14px] cursor-pointer rounded-full border-2 border-[var(--accent)] bg-[var(--bg-surface)] transition-transform duration-100 hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+          className="block h-[14px] w-[14px] cursor-pointer rounded-full border-2 border-[var(--accent)] bg-[var(--bg-surface)] shadow-[0_1px_4px_rgba(0,0,0,0.4)] transition-[transform,box-shadow] duration-150 hover:scale-110 hover:shadow-[0_0_0_4px_var(--accent-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
         />
       ))}
     </SliderPrimitive.Root>

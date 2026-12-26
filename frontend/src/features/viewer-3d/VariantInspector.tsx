@@ -1054,19 +1054,29 @@ export function VariantInspector({
                       <Switch checked={optRunMd} onCheckedChange={setOptRunMd} />
                     </div>
 
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-[var(--text-secondary)]">Exécution</span>
-                      <select
+                      <StudioSelect
                         value={resolvedOptMode}
-                        onChange={(e) => setOptExecMode(e.target.value as ExecMode)}
-                        className="ui-select h-7 px-2 text-[11px]"
-                      >
-                        <option value="colab" disabled={!colabQuery.data?.connected}>
-                          Colab GPU {colabQuery.data?.connected ? "✓" : "(déconnecté)"}
-                        </option>
-                        <option value="local_wsl">Local GPU / WSL</option>
-                        <option value="dry_run">Simulation rapide (Dry-Run)</option>
-                      </select>
+                        onValueChange={(v) => setOptExecMode(v as ExecMode)}
+                        searchable={false}
+                        size="xs"
+                        align="end"
+                        ariaLabel="Mode d'exécution"
+                        className="w-[165px]"
+                        popoverClassName="w-[215px]"
+                        options={[
+                          {
+                            value: "colab",
+                            label: "Colab GPU",
+                            meta: colabQuery.data?.connected ? "En ligne" : "Hors ligne",
+                            dotColor: colabQuery.data?.connected ? "var(--status-pass)" : "var(--text-muted)",
+                            disabled: !colabQuery.data?.connected,
+                          },
+                          { value: "local_wsl", label: "Local GPU / WSL", meta: "WSL2" },
+                          { value: "dry_run", label: "Simulation rapide", meta: "CPU" },
+                        ]}
+                      />
                     </div>
                   </div>
 
@@ -2069,199 +2079,347 @@ export function VariantInspector({
             </div>
           )}
 
-          {tab === "dna" && (
-            <div className="space-y-3">
-              <div className="space-y-3 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-subtle)]/40 p-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-1">
-                    <label className="text-[11.5px] font-medium text-[var(--text-secondary)]">
-                      Organisme hôte
-                    </label>
-                    <div className="flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] p-0.5">
-                      <button
-                        type="button"
-                        onClick={() => setDnaHost("ecoli")}
-                        className={cn(
-                          "cursor-pointer rounded-[4px] px-2.5 py-1 text-[11.5px] font-medium transition-colors",
-                          dnaHost === "ecoli"
-                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-                        )}
+          {tab === "dna" && (() => {
+            const motifPos = diagnosticsQuery.data?.motif_positions ?? [];
+            const pocketPos = diagnosticsQuery.data?.pocket_positions ?? [];
+            const liabPos = diagnosticsQuery.data?.liability_positions ?? [];
+            const totalLen = Math.max(1, sequence.length);
+            const gcOk = dnaResult ? dnaResult.gc_percent >= 40 && dnaResult.gc_percent <= 60 : false;
+            const fastaLines = dnaResult ? dnaResult.fasta.split(/\r?\n/) : [];
+            const fastaHeader = fastaLines.find((l) => l.startsWith(">")) ?? "";
+            const fastaSeq = fastaLines.filter((l) => !l.startsWith(">")).join("").replace(/\s+/g, "");
+            const codons = fastaSeq.match(/.{1,3}/g) ?? [];
+            const ntColor = (ch: string) => {
+              const u = ch.toUpperCase();
+              if (u === "A") return "text-[var(--status-pass)]";
+              if (u === "T" || u === "U") return "text-[var(--status-fail)]/90";
+              if (u === "G") return "text-[var(--status-warn)]";
+              if (u === "C") return "text-[var(--accent)]";
+              return "text-[var(--text-muted)]";
+            };
+            return (
+              <div className="space-y-3">
+                {/* Configuration Card */}
+                <div className="space-y-3 rounded-[8px] border border-[var(--border)] bg-[var(--bg-subtle)]/35 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-medium text-[var(--text-muted)]">
+                        Organisme hôte
+                      </label>
+                      <div className="seg-track">
+                        <button
+                          type="button"
+                          data-active={dnaHost === "ecoli"}
+                          onClick={() => setDnaHost("ecoli")}
+                          className="seg-item h-[24px] px-2.5 text-[11.5px]"
+                        >
+                          E. coli BL21(DE3)
+                        </button>
+                        <button
+                          type="button"
+                          data-active={dnaHost === "hek293"}
+                          onClick={() => setDnaHost("hek293")}
+                          className="seg-item h-[24px] px-2.5 text-[11.5px]"
+                        >
+                          HEK293
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2.5 pt-4">
+                      <Switch
+                        id="his-tev-switch"
+                        checked={addHisTev}
+                        onCheckedChange={setAddHisTev}
+                      />
+                      <label
+                        htmlFor="his-tev-switch"
+                        className="cursor-pointer text-[12px] text-[var(--text-primary)] select-none"
                       >
-                        E. coli BL21(DE3)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDnaHost("hek293")}
-                        className={cn(
-                          "cursor-pointer rounded-[4px] px-2.5 py-1 text-[11.5px] font-medium transition-colors",
-                          dnaHost === "hek293"
-                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-                        )}
-                      >
-                        HEK293
-                      </button>
+                        Ajouter tag His6-TEV (N-ter)
+                      </label>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2.5 pt-4">
-                    <Switch
-                      id="his-tev-switch"
-                      checked={addHisTev}
-                      onCheckedChange={setAddHisTev}
-                    />
-                    <label
-                      htmlFor="his-tev-switch"
-                      className="cursor-pointer text-[12px] text-[var(--text-primary)] select-none"
+                  <div className="flex items-center justify-between gap-2 border-t border-[var(--border)]/70 pt-2">
+                    <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
+                      Entrée : <strong className="text-[var(--text-primary)]">{sequence.length} AA</strong>
+                      {addHisTev ? " (+14 AA His6-TEV)" : ""}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={!sequence || dnaMutation.isPending}
+                      onClick={() => dnaMutation.mutate()}
                     >
-                      Ajouter tag His6-TEV (N-ter)
-                    </label>
+                      {dnaMutation.isPending ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Dna className="h-3.5 w-3.5" />
+                      )}
+                      <span>Optimiser l’ADN</span>
+                    </Button>
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-1">
-                  <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
-                    Entrée : {sequence.length} AA{addHisTev ? " (+14 AA His6-TEV)" : ""}
-                  </span>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    disabled={!sequence || dnaMutation.isPending}
-                    onClick={() => dnaMutation.mutate()}
-                  >
-                    {dnaMutation.isPending ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Dna className="h-3.5 w-3.5" />
-                    )}
-                    <span>Optimiser l’ADN</span>
-                  </Button>
-                </div>
-              </div>
-
-              {dnaMutation.isError && (
-                <div className="flex items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--status-fail)]/30 bg-[var(--status-fail-soft)] px-3 py-2 text-[12px] text-[var(--status-fail)]">
-                  <AlertCircle className="h-4 w-4 shrink-0" />
-                  <span>
-                    {dnaMutation.error instanceof Error
-                      ? dnaMutation.error.message
-                      : "Erreur lors de l’optimisation de codons."}
-                  </span>
-                </div>
-              )}
-
-              {!dnaResult && !dnaMutation.isPending && (
-                <div className="space-y-2.5 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[12px] font-semibold text-[var(--text-primary)]">
-                      Pré-diagnostic clonage &amp; synthèse (IDT / Twist)
-                    </span>
-                    <span className="font-mono-num rounded bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)]">
-                      {dnaHost === "ecoli" ? "Vecteur pET-28a(+)" : "Vecteur pcDNA3.1(+)"}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                    <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)]/65 px-2.5 py-2">
-                      <div className="text-[10px] text-[var(--text-muted)]">Taille insert est.</div>
-                      <div className="font-mono-num mt-0.5 text-[13px] font-semibold text-[var(--text-primary)]">
-                        {estDnaBp > 0 ? `${estDnaBp} bp` : "—"}
-                      </div>
-                    </div>
-                    <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)]/65 px-2.5 py-2">
-                      <div className="text-[10px] text-[var(--text-muted)]">Masse protéine</div>
-                      <div className="font-mono-num mt-0.5 text-[13px] font-semibold text-[var(--text-primary)]">
-                        {fmtMetric(variant.mw_kda, 1, " kDa")}
-                      </div>
-                    </div>
-                    <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)]/65 px-2.5 py-2">
-                      <div className="text-[10px] text-[var(--text-muted)]">Cys libres</div>
-                      <div className="font-mono-num mt-0.5 text-[13px] font-semibold text-[var(--text-primary)]">
-                        {fmtMetric(variant.n_unpaired_cys, 0)}
-                      </div>
-                    </div>
-                    <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)]/65 px-2.5 py-2">
-                      <div className="text-[10px] text-[var(--text-muted)]">Solubilité</div>
-                      <div className="font-mono-num mt-0.5 text-[13px] font-semibold text-[var(--text-primary)]">
-                        {fmtMetric(variant.solubility_percent, 0, "%")}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="rounded-[var(--radius-sm)] border border-[var(--border)]/70 bg-[var(--bg-subtle)]/40 px-2.5 py-2 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-                    L&apos;optimisation élimine automatiquement les sites de restriction Golden Gate / clonage
-                    (<span className="font-code text-[11px] text-[var(--text-primary)]">BsaI, BsmBI, NdeI, XhoI, EcoRI, BamHI</span>),
-                    équilibre le taux GC (48–56 %) et évite les homopolymères &ge; 6 nt pour la synthèse gBlocks / Twist.
-                  </div>
-                </div>
-              )}
-
-              {dnaResult && (
-                <div className="space-y-3 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] p-3">
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                    <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1.5">
-                      <div className="text-[10.5px] text-[var(--text-muted)]">Longueur</div>
-                      <div className="font-mono-num text-[13px] font-semibold text-[var(--text-primary)]">
-                        {dnaResult.dna_length_bp} bp
-                      </div>
-                    </div>
-                    <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1.5">
-                      <div className="text-[10.5px] text-[var(--text-muted)]">Taux GC</div>
-                      <div className="font-mono-num text-[13px] font-semibold text-[var(--text-primary)]">
-                        {dnaResult.gc_percent.toFixed(1)}%
-                      </div>
-                    </div>
-                    <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1.5">
-                      <div className="text-[10.5px] text-[var(--text-muted)]">CAI</div>
-                      <div className="font-mono-num text-[13px] font-semibold text-[var(--text-primary)]">
-                        {dnaResult.cai !== undefined ? dnaResult.cai.toFixed(2) : "—"}
-                      </div>
-                    </div>
-                    <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1.5">
-                      <div className="text-[10.5px] text-[var(--text-muted)]">Sites retirés</div>
-                      <div className="font-mono-num truncate text-[12px] font-medium text-[var(--text-primary)]">
-                        {dnaResult.removed_sites && dnaResult.removed_sites.length > 0
-                          ? dnaResult.removed_sites.join(", ")
-                          : "Aucun"}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
-                        Séquence codante (FASTA)
+                {/* Linear Protein Architecture Map (Motif · Pocket · Liabilities) */}
+                {sequence.length > 0 && (
+                  <div className="space-y-2 rounded-[8px] border border-[var(--border)] bg-[var(--bg-surface)] p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="font-semibold text-[var(--text-primary)]">
+                        Architecture linéaire · 1 → {sequence.length} AA
                       </span>
-                      <div className="flex items-center gap-1.5">
-                        <Button size="sm" variant="secondary" onClick={handleCopyDna}>
-                          {copiedDna ? (
-                            <>
-                              <Check className="h-3.5 w-3.5 text-[var(--status-pass)]" />
-                              <span>Copié</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3.5 w-3.5" />
-                              <span>Copier FASTA</span>
-                            </>
-                          )}
-                        </Button>
-                        <Button size="sm" variant="secondary" onClick={handleDownloadFasta}>
-                          <Download className="h-3.5 w-3.5" />
-                          <span>Télécharger</span>
-                        </Button>
+                      <div className="font-mono-num flex items-center gap-3 text-[10.5px] text-[var(--text-muted)]">
+                        <span className="inline-flex items-center gap-1">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                          Motif ({motifPos.length})
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-pass)]" />
+                          Poche ({pocketPos.length})
+                        </span>
+                        {liabPos.length > 0 && (
+                          <span className="inline-flex items-center gap-1 text-[var(--status-fail)]">
+                            <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-fail)]" />
+                            Alertes ({liabPos.length})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="relative h-[8px] w-full overflow-hidden rounded-full bg-[var(--bg-track)] ring-1 ring-inset ring-[var(--border)]/60">
+                      {pocketPos.map((pos) => (
+                        <span
+                          key={`pk-${pos}`}
+                          title={`Poche : résidu ${pos}`}
+                          style={{
+                            left: `${((pos - 1) / totalLen) * 100}%`,
+                            width: `${Math.max(1.1, (1 / totalLen) * 100)}%`,
+                          }}
+                          className="absolute top-0 bottom-0 bg-[var(--status-pass)]/80"
+                        />
+                      ))}
+                      {motifPos.map((pos) => (
+                        <span
+                          key={`mt-${pos}`}
+                          title={`Motif verrouillé : résidu ${pos}`}
+                          style={{
+                            left: `${((pos - 1) / totalLen) * 100}%`,
+                            width: `${Math.max(1.2, (1 / totalLen) * 100)}%`,
+                          }}
+                          className="absolute top-0 bottom-0 bg-[var(--accent)]"
+                        />
+                      ))}
+                      {liabPos.map((pos) => (
+                        <span
+                          key={`lb-${pos}`}
+                          title={`Alerte séquence : résidu ${pos}`}
+                          style={{
+                            left: `${((pos - 1) / totalLen) * 100}%`,
+                            width: `${Math.max(1.2, (1 / totalLen) * 100)}%`,
+                          }}
+                          className="absolute top-0 bottom-0 bg-[var(--status-fail)]"
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {dnaMutation.isError && (
+                  <div className="flex items-center gap-2 rounded-[7px] border border-[var(--status-fail)]/30 bg-[var(--status-fail-soft)] px-3 py-2 text-[12px] text-[var(--status-fail)]">
+                    <AlertCircle className="h-4 w-4 shrink-0" />
+                    <span>
+                      {dnaMutation.error instanceof Error
+                        ? dnaMutation.error.message
+                        : "Erreur lors de l’optimisation de codons."}
+                    </span>
+                  </div>
+                )}
+
+                {!dnaResult && !dnaMutation.isPending && (
+                  <div className="space-y-2.5 rounded-[8px] border border-[var(--border)] bg-[var(--bg-surface)] p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12px] font-semibold text-[var(--text-primary)]">
+                        Pré-diagnostic clonage &amp; synthèse (IDT / Twist)
+                      </span>
+                      <span className="font-mono-num rounded-[5px] border border-[var(--border)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
+                        {dnaHost === "ecoli" ? "pET-28a(+)" : "pcDNA3.1(+)"}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 divide-x divide-[var(--border)]/70 overflow-hidden rounded-[7px] border border-[var(--border)] bg-[var(--bg-subtle)]/45 sm:grid-cols-4">
+                      <div className="px-2.5 py-2">
+                        <div className="text-[10px] text-[var(--text-muted)]">Insert est.</div>
+                        <div className="font-mono-num mt-0.5 text-[13px] font-semibold text-[var(--text-primary)]">
+                          {estDnaBp > 0 ? `${estDnaBp} bp` : "—"}
+                        </div>
+                      </div>
+                      <div className="px-2.5 py-2">
+                        <div className="text-[10px] text-[var(--text-muted)]">Masse</div>
+                        <div className="font-mono-num mt-0.5 text-[13px] font-semibold text-[var(--text-primary)]">
+                          {fmtMetric(variant.mw_kda, 1, " kDa")}
+                        </div>
+                      </div>
+                      <div className="px-2.5 py-2">
+                        <div className="text-[10px] text-[var(--text-muted)]">Cys libres</div>
+                        <div className="font-mono-num mt-0.5 text-[13px] font-semibold text-[var(--text-primary)]">
+                          {fmtMetric(variant.n_unpaired_cys, 0)}
+                        </div>
+                      </div>
+                      <div className="px-2.5 py-2">
+                        <div className="text-[10px] text-[var(--text-muted)]">Solubilité</div>
+                        <div className="font-mono-num mt-0.5 text-[13px] font-semibold text-[var(--text-primary)]">
+                          {fmtMetric(variant.solubility_percent, 0, "%")}
+                        </div>
                       </div>
                     </div>
 
-                    <pre className="font-mono-num max-h-[200px] overflow-auto rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] p-2.5 text-[11px] leading-relaxed whitespace-pre-wrap break-all text-[var(--text-primary)] select-all">
-                      {dnaResult.fasta}
-                    </pre>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                      <span>Sites éliminés auto :</span>
+                      {["BsaI", "BsmBI", "NdeI", "XhoI", "EcoRI", "BamHI"].map((site) => (
+                        <span
+                          key={site}
+                          className="font-code rounded-[4px] border border-[var(--border)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
+                        >
+                          {site}
+                        </span>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              )}
-            </div>
-          )}
+                )}
+
+                {dnaResult && (
+                  <div className="space-y-3 rounded-[8px] border border-[var(--border)] bg-[var(--bg-surface)] p-3">
+                    {/* Single-surface DNA KPI strip */}
+                    <div className="grid grid-cols-3 divide-x divide-[var(--border)]/70 overflow-hidden rounded-[7px] border border-[var(--border)] bg-[var(--bg-subtle)]/45">
+                      <div className="px-2.5 py-2">
+                        <div className="text-[10px] text-[var(--text-muted)]">Longueur</div>
+                        <div className="font-mono-num mt-0.5 text-[13px] font-semibold text-[var(--text-primary)]">
+                          {dnaResult.dna_length_bp} bp
+                        </div>
+                      </div>
+                      <div className="px-2.5 py-2">
+                        <div className="text-[10px] text-[var(--text-muted)]">Indice CAI</div>
+                        <div className="font-mono-num mt-0.5 text-[13px] font-semibold text-[var(--text-primary)]">
+                          {dnaResult.cai !== undefined ? dnaResult.cai.toFixed(2) : "—"}
+                        </div>
+                      </div>
+                      <div className="px-2.5 py-2">
+                        <div className="text-[10px] text-[var(--text-muted)]">Taux GC</div>
+                        <div className="mt-0.5 flex items-center gap-1.5">
+                          <span className="font-mono-num text-[13px] font-semibold text-[var(--text-primary)]">
+                            {dnaResult.gc_percent.toFixed(1)}%
+                          </span>
+                          <span
+                            className={cn(
+                              "inline-flex items-center gap-1 rounded-[4px] border px-1 py-0.5 text-[9.5px] leading-none font-semibold",
+                              gcOk
+                                ? "border-[var(--status-pass)]/30 bg-[var(--status-pass-soft)]/50 text-[var(--status-pass)]"
+                                : "border-[var(--status-warn)]/30 bg-[var(--status-warn-soft)]/50 text-[var(--status-warn)]",
+                            )}
+                          >
+                            {gcOk ? "OK" : "Écart"}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* GC% Ideal Zone Gauge (40–60% emerald band) */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[10.5px]">
+                        <span className="text-[var(--text-muted)]">Équilibre GC (zone idéale 40–60 %)</span>
+                        <span className="font-mono-num text-[var(--text-secondary)]">
+                          {dnaResult.gc_percent.toFixed(1)}%
+                        </span>
+                      </div>
+                      <div className="relative h-[6px] w-full overflow-hidden rounded-full bg-[var(--bg-track)]">
+                        <div
+                          className="absolute top-0 bottom-0 bg-[var(--status-pass)]/30"
+                          style={{ left: "40%", width: "20%" }}
+                          title="Zone idéale de synthèse : 40–60 % GC"
+                        />
+                        <span
+                          className={cn(
+                            "absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-[var(--bg-surface)]",
+                            gcOk
+                              ? "bg-[var(--status-pass)] shadow-[0_0_6px_var(--status-pass)]"
+                              : "bg-[var(--status-warn)]",
+                          )}
+                          style={{ left: `${Math.max(2, Math.min(98, dnaResult.gc_percent))}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Removed restriction sites as crisp Micro-Signal chips */}
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="text-[var(--text-muted)]">Sites retirés :</span>
+                      {dnaResult.removed_sites && dnaResult.removed_sites.length > 0 ? (
+                        dnaResult.removed_sites.map((site) => (
+                          <span
+                            key={site}
+                            className="font-code inline-flex items-center gap-1 rounded-[5px] border border-[var(--status-pass)]/30 bg-[var(--status-pass-soft)]/45 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-pass)]"
+                          >
+                            <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-pass)]" />
+                            {site}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="rounded-[5px] border border-[var(--border)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                          Aucun site conflictuel
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Syntax-colored Codon Sequence Viewer */}
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                          Séquence codante ({codons.length} codons)
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <Button size="sm" variant="secondary" onClick={handleCopyDna}>
+                            {copiedDna ? (
+                              <>
+                                <Check className="h-3.5 w-3.5 text-[var(--status-pass)]" />
+                                <span>Copié</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3.5 w-3.5" />
+                                <span>Copier FASTA</span>
+                              </>
+                            )}
+                          </Button>
+                          <Button size="sm" variant="secondary" onClick={handleDownloadFasta}>
+                            <Download className="h-3.5 w-3.5" />
+                            <span>FASTA</span>
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="font-code max-h-[200px] overflow-auto rounded-[7px] border border-[var(--border)] bg-[var(--bg-canvas)] p-2.5 text-[11px] leading-[1.65] select-all">
+                        {fastaHeader && (
+                          <div className="mb-1.5 truncate text-[10.5px] text-[var(--text-muted)]">
+                            {fastaHeader}
+                          </div>
+                        )}
+                        <div className="flex flex-wrap gap-x-1.5 gap-y-0.5">
+                          {codons.map((codon, idx) => (
+                            <span key={idx} className="inline-flex">
+                              {codon.split("").map((ch, j) => (
+                                <span key={j} className={ntColor(ch)}>
+                                  {ch}
+                                </span>
+                              ))}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
     </div>

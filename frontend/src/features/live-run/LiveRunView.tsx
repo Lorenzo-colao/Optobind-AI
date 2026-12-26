@@ -1254,16 +1254,21 @@ export function LiveRunView() {
                           setShowAllCandidates(false);
                         }}
                         className={cn(
-                          "group relative flex w-full cursor-pointer items-center gap-3 rounded-[10px] px-[12px] py-2.5 text-left transition-colors",
-                          selected
-                            ? "bg-[var(--bg-pill-active)] shadow-[var(--shadow-pill-active)]"
-                            : "hover:bg-[var(--bg-hover)]/65",
+                          "group relative flex w-full cursor-pointer items-center gap-3 rounded-[9px] px-[12px] py-2.5 text-left transition-colors",
+                          !selected && "hover:bg-[var(--bg-hover)]/65",
                           st.state === "skipped" && "opacity-45",
                         )}
                       >
+                        {selected && (
+                          <motion.span
+                            layoutId="liverun-stage-pill"
+                            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                            className="pointer-events-none absolute inset-0 rounded-[9px] bg-[var(--bg-pill-active)] shadow-[var(--shadow-pill-active)]"
+                          />
+                        )}
                         <TimelineNode state={st.state} />
 
-                        <div className="min-w-0 flex-1">
+                        <div className="relative z-10 min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2">
                             <span
                               className={cn(
@@ -1359,14 +1364,25 @@ export function LiveRunView() {
                       type="button"
                       role="tab"
                       aria-selected={active}
-                      data-active={active}
                       onClick={() => setRightTab(t.id)}
-                      className="seg-item h-7 px-3 text-[12px]"
+                      className={cn(
+                        "relative inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[6px] px-3 text-[12px] font-medium transition-colors",
+                        active
+                          ? "text-[var(--text-primary)]"
+                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
+                      )}
                     >
-                      <Icon className={cn("h-3.5 w-3.5", active ? "text-[var(--accent)]" : "opacity-75")} />
-                      <span>{t.label}</span>
+                      {active && (
+                        <motion.span
+                          layoutId="liverun-tab-pill"
+                          transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                          className="absolute inset-0 rounded-[6px] bg-[var(--bg-pill-active)] shadow-[var(--shadow-pill-active)]"
+                        />
+                      )}
+                      <Icon className={cn("relative z-10 h-3.5 w-3.5", active ? "text-[var(--accent)]" : "opacity-75")} />
+                      <span className="relative z-10">{t.label}</span>
                       {t.count !== null && t.count > 0 && (
-                        <span className="font-mono-num ml-0.5 text-[11px] text-[var(--text-muted)]">
+                        <span className="font-mono-num relative z-10 ml-0.5 text-[11px] text-[var(--text-muted)]">
                           {t.count}
                         </span>
                       )}
@@ -1401,7 +1417,7 @@ export function LiveRunView() {
                   <button
                     type="button"
                     onClick={handleJumpToWarnings}
-                    className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] bg-[var(--status-warn-soft)] px-2.5 text-[11.5px] font-medium text-[var(--status-warn)] transition-opacity hover:opacity-90"
+                    className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[6px] border border-[var(--status-warn)]/30 bg-[var(--status-warn-soft)]/55 px-2.5 text-[11.5px] font-medium text-[var(--status-warn)] transition-opacity hover:opacity-90"
                     title="Filtrer les avertissements dans la console"
                   >
                     <AlertTriangle className="h-3.5 w-3.5" />
@@ -1424,7 +1440,7 @@ export function LiveRunView() {
                           {showAllCandidates ? "Tous les candidats du run" : focusedStage.label}
                         </h2>
                         {!showAllCandidates && (
-                          <span className="hidden rounded-[6px] bg-[var(--bg-track)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-muted)] md:inline">
+                          <span className="hidden rounded-[5px] border border-[var(--border)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-muted)] md:inline">
                             {focusedStage.moduleTag}
                           </span>
                         )}
@@ -1483,14 +1499,26 @@ export function LiveRunView() {
 
             {/* Tab 2: Stage-Adaptive Live Charts */}
             {rightTab === "chart" && (
-              <div className="flex min-h-0 flex-1 flex-col p-5">
+              <motion.div
+                key="tab-chart"
+                initial={{ opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                className="flex min-h-0 flex-1 flex-col p-5"
+              >
                 <LiveRunProgressChart stage={focusedStage} telemetry={telemetry} />
-              </div>
+              </motion.div>
             )}
 
             {/* Tab 3: Full Filterable Console Logs */}
             {rightTab === "logs" && (
-              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              <motion.div
+                key="tab-logs"
+                initial={{ opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                className="flex min-h-0 flex-1 flex-col overflow-hidden"
+              >
                 <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-5 py-2.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="seg-track">
@@ -1627,7 +1655,7 @@ export function LiveRunView() {
                     })
                   )}
                 </div>
-              </div>
+              </motion.div>
             )}
           </section>
         </div>

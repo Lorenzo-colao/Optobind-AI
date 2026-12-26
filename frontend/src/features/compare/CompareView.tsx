@@ -10,7 +10,6 @@ import {
   Crown,
   Dna,
   Download,
-  Eye,
   EyeOff,
   FileText,
   Filter,
@@ -39,6 +38,7 @@ import {
 } from "../analytics/metrics";
 import { CompareRadarChart } from "./CompareRadarChart";
 import { kabschAlignStructureText } from "../viewer-3d/kabschAlign";
+import type { MolstarSuperposeStyle } from "../viewer-3d/MolstarViewport";
 
 export interface SuperpositionStructure {
   id: string;
@@ -53,6 +53,8 @@ export interface CompareViewProps {
   superpositionSlot: (props: {
     structures: SuperpositionStructure[];
     topOverlay?: React.ReactNode;
+    bottomLeftOverlay?: React.ReactNode;
+    superposeStyle?: MolstarSuperposeStyle;
   }) => React.ReactNode;
 }
 
@@ -588,15 +590,17 @@ function ComparativeMetricsMatrix({
   rmsdByVariant,
   loadingStructures,
   onPromoteRef,
+  metricFilter,
+  onlyDiffs,
 }: {
   candidates: VariantRow[];
   runId: string | null;
   rmsdByVariant: Record<string, number | null>;
   loadingStructures: boolean;
   onPromoteRef: (variantName: string) => void;
+  metricFilter: string;
+  onlyDiffs: boolean;
 }) {
-  const [onlyDiffs, setOnlyDiffs] = React.useState(false);
-  const [metricFilter, setMetricFilter] = React.useState("");
 
   const filteredGroups = React.useMemo(() => {
     const q = metricFilter.trim().toLowerCase();
@@ -643,40 +647,6 @@ function ComparativeMetricsMatrix({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)]">
-      {/* Compact filter bar */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-1.5">
-        <div className="relative">
-          <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-[var(--text-muted)]" />
-          <input
-            type="text"
-            value={metricFilter}
-            onChange={(e) => setMetricFilter(e.target.value)}
-            placeholder="Filtrer une métrique…"
-            className="h-6 w-[170px] rounded-[7px] border border-[var(--border)] bg-[var(--bg-subtle)] pr-6 pl-6 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
-          />
-          {metricFilter && (
-            <button
-              type="button"
-              onClick={() => setMetricFilter("")}
-              className="absolute top-1/2 right-1.5 -translate-y-1/2 cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              aria-label="Effacer le filtre"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          )}
-        </div>
-
-        <button
-          type="button"
-          data-active={onlyDiffs}
-          onClick={() => setOnlyDiffs((v) => !v)}
-          className="pill-toggle h-7 shrink-0 px-2.5 text-[11px]"
-        >
-          <Filter className="h-3 w-3" />
-          <span>Écarts seuls</span>
-        </button>
-      </div>
-
       {/* Fixed-layout table so ALL 3–4 candidate columns fit cleanly with ZERO sliced numbers */}
       <div className="min-h-0 flex-1 overflow-auto">
         <table className="w-full table-fixed border-collapse text-[12.5px]">
@@ -882,9 +852,12 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
   const mockMode = useStudioStore((s) => s.mockMode);
 
   const [stateKind, setStateKind] = React.useState<StructureKind>("predicted");
+  const [superposeStyle, setSuperposeStyle] = React.useState<MolstarSuperposeStyle>("ghost");
   const [hiddenMap, setHiddenMap] = React.useState<Record<string, boolean>>({});
   const [pickerSearch, setPickerSearch] = React.useState("");
   const [rightTab, setRightTab] = React.useState<RightTab>("matrix");
+  const [metricFilter, setMetricFilter] = React.useState("");
+  const [onlyDiffs, setOnlyDiffs] = React.useState(false);
   const [exporting, setExporting] = React.useState<string | null>(null);
   const autoPopulatedRunRef = React.useRef<string | null>(null);
   const userClearedRunRef = React.useRef<string | null>(null);
@@ -1350,9 +1323,9 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
 
       {/* Main Content — Edge-to-Edge Scientific IDE */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {/* Clean Single-Row Candidate Chips Strip */}
+        {/* Clean Single-Row Candidate Chips Strip (click chip to toggle 3D visibility; hover for Ref/Remove) */}
         {candidates.length > 0 && (
-          <div className="flex shrink-0 items-center justify-between gap-3 overflow-x-auto border-b border-[var(--border)] bg-[var(--bg-subtle)]/55 px-6 py-2">
+          <div className="flex shrink-0 items-center justify-between gap-3 overflow-x-auto border-b border-[var(--border)] bg-[var(--bg-subtle)]/40 px-5 py-1.5">
             <div className="flex shrink-0 items-center gap-2">
               {candidates.map((c, idx) => {
                 const tint = COMPARE_TINTS[idx % COMPARE_TINTS.length].css;
@@ -1362,84 +1335,84 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
                   <div
                     key={c.variant_name}
                     className={cn(
-                      "flex items-center gap-1.5 rounded-[8px] border border-[var(--border)] bg-[var(--bg-track)]/75 py-1 pr-1.5 pl-2.5 text-[12px] transition-opacity",
+                      "group flex h-7 items-center gap-1 rounded-[6px] border border-[var(--border)]/80 bg-[var(--bg-surface)]/90 pr-1 pl-2 text-[11.5px] transition-all hover:border-[var(--border-strong)]",
                       !visible && "opacity-45",
                     )}
                   >
-                    <span
-                      className="h-2 w-2 shrink-0 rounded-full"
-                      style={{ backgroundColor: tint }}
-                    />
-                    <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
-                      #{idx + 1}
-                    </span>
-                    <span
-                      className="font-mono-num font-medium text-[var(--text-primary)]"
-                      title={c.variant_name}
-                    >
-                      {compactVariantLabel(c.variant_name, currentRunId)}
-                    </span>
-                    {idx === 0 ? (
-                      <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] leading-none font-semibold text-[var(--accent)]">
-                        Réf.
-                      </span>
-                    ) : rmsd != null ? (
-                      <span
-                        title="Cα RMSD par rapport au candidat #1"
-                        className="font-mono-num whitespace-nowrap text-[11px] text-[var(--text-secondary)]"
-                      >
-                        {rmsd.toFixed(2)} Å
-                      </span>
-                    ) : null}
-
-                    {idx > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => handlePromoteRef(c.variant_name)}
-                        className="cursor-pointer rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
-                        title="Définir comme référence #1"
-                        aria-label={`Définir ${c.variant_name} comme référence`}
-                      >
-                        <Crown className="h-3 w-3" />
-                      </button>
-                    )}
                     <button
                       type="button"
                       onClick={() => toggleVisibility(c.variant_name)}
-                      className="cursor-pointer rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                      title={visible ? "Masquer en 3D" : "Afficher en 3D"}
-                      aria-label={visible ? `Masquer ${c.variant_name}` : `Afficher ${c.variant_name}`}
+                      title={visible ? "Cliquer pour masquer en 3D" : "Cliquer pour afficher en 3D"}
+                      className="flex cursor-pointer items-center gap-1.5 pr-1 text-left"
                     >
-                      {visible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: tint }}
+                      />
+                      <span className="font-mono-num text-[10.5px] text-[var(--text-muted)]">
+                        #{idx + 1}
+                      </span>
+                      <span
+                        className={cn(
+                          "font-mono-num font-medium text-[var(--text-primary)]",
+                          !visible && "line-through",
+                        )}
+                        title={c.variant_name}
+                      >
+                        {compactVariantLabel(c.variant_name, currentRunId)}
+                      </span>
+                      {idx === 0 ? (
+                        <span className="rounded-[4px] border border-[var(--accent)]/30 bg-[var(--accent-soft)]/60 px-1 py-0.5 text-[9.5px] leading-none font-semibold text-[var(--accent)]">
+                          Réf.
+                        </span>
+                      ) : rmsd != null ? (
+                        <span
+                          title="Cα RMSD par rapport au candidat #1"
+                          className="font-mono-num whitespace-nowrap text-[10.5px] text-[var(--text-muted)]"
+                        >
+                          {rmsd.toFixed(2)} Å
+                        </span>
+                      ) : null}
+                      {!visible && <EyeOff className="h-3 w-3 text-[var(--text-muted)]" />}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (compareSelection.length <= 1) {
-                          userClearedRunRef.current = currentRunId;
-                        }
-                        toggleCompareVariant(c.variant_name);
-                      }}
-                      className="cursor-pointer rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-fail)]"
-                      title="Retirer"
-                      aria-label={`Retirer ${c.variant_name}`}
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
+
+                    <div className="flex items-center gap-0.5 border-l border-[var(--border)]/70 pl-1 opacity-45 transition-opacity group-hover:opacity-100">
+                      {idx > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handlePromoteRef(c.variant_name)}
+                          className="cursor-pointer rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+                          title="Définir comme référence #1"
+                          aria-label={`Définir ${c.variant_name} comme référence`}
+                        >
+                          <Crown className="h-3 w-3" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (compareSelection.length <= 1) {
+                            userClearedRunRef.current = currentRunId;
+                          }
+                          toggleCompareVariant(c.variant_name);
+                        }}
+                        className="cursor-pointer rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-fail)]"
+                        title="Retirer"
+                        aria-label={`Retirer ${c.variant_name}`}
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
                   </div>
                 );
               })}
               {loadingStructures && (
-                <span className="flex shrink-0 items-center gap-1.5 pl-1 whitespace-nowrap text-[11.5px] text-[var(--text-muted)]">
+                <span className="flex shrink-0 items-center gap-1.5 pl-1 whitespace-nowrap text-[11px] text-[var(--text-muted)]">
                   <Loader2 className="h-3 w-3 animate-spin text-[var(--accent)]" />
                   Alignement…
                 </span>
               )}
             </div>
-
-            <span className="font-mono-num shrink-0 whitespace-nowrap text-[11.5px] text-[var(--text-muted)]">
-              Alignement Kabsch Cα
-            </span>
           </div>
         )}
 
@@ -1508,6 +1481,7 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
                 <div className="min-h-0 flex-1">
                   {superpositionSlot({
                     structures,
+                    superposeStyle,
                     topOverlay: (
                       <StudioSelect
                         variant="glass"
@@ -1526,6 +1500,28 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
                         ariaLabel="État 3D superposé"
                       />
                     ),
+                    bottomLeftOverlay: (
+                      <div className="seg-track cinema-glass" title="Mode de superposition 3D (anti-chevauchement)">
+                        {(
+                          [
+                            { id: "ghost" as const, label: "Fantôme", title: "Réf. #1 solide + autres translucides (recommandé)" },
+                            { id: "tube" as const, label: "Tubes", title: "Tubes Cα fins pour lire les écarts de boucles" },
+                            { id: "solid" as const, label: "Solide", title: "Tous les rubans 100 % opaques" },
+                          ]
+                        ).map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            title={m.title}
+                            data-active={superposeStyle === m.id}
+                            onClick={() => setSuperposeStyle(m.id)}
+                            className="seg-item h-[22px] px-2 text-[10.5px]"
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+                    ),
                   })}
                 </div>
               </div>
@@ -1536,13 +1532,13 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
             {/* Right: Matrix, Multi-Objective Radar & Wrapped MSA Alignment */}
             <Panel defaultSize={58} minSize={36}>
               <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)]">
-                <div className="flex shrink-0 items-center justify-between border-b border-[var(--border)] px-3 py-2">
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-1.5">
                   <div className="seg-track">
                     {(
                       [
                         { id: "matrix", label: "Matrice", icon: Table2 },
-                        { id: "radar", label: "Profil Radar", icon: Radar },
-                        { id: "alignment", label: "Mutations & MSA", icon: Dna },
+                        { id: "radar", label: "Radar", icon: Radar },
+                        { id: "alignment", label: "Mutations", icon: Dna },
                       ] as const
                     ).map((t) => {
                       const Icon = t.icon;
@@ -1553,7 +1549,7 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
                           type="button"
                           onClick={() => setRightTab(t.id)}
                           className={cn(
-                            "relative inline-flex h-[26px] cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[7px] px-2.5 text-[11.5px] font-medium transition-colors",
+                            "relative inline-flex h-[26px] cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 text-[11.5px] font-medium transition-colors",
                             active
                               ? "text-[var(--text-primary)]"
                               : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
@@ -1562,8 +1558,8 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
                           {active && (
                             <motion.span
                               layoutId="compare-right-tab"
-                              transition={{ type: "spring", stiffness: 420, damping: 34, mass: 0.9 }}
-                              className="absolute inset-0 rounded-[7px] bg-[var(--bg-pill-active)] shadow-[var(--shadow-pill-active)]"
+                              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                              className="absolute inset-0 rounded-[6px] bg-[var(--bg-pill-active)] shadow-[var(--shadow-pill-active)]"
                             />
                           )}
                           <Icon
@@ -1577,9 +1573,41 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
                       );
                     })}
                   </div>
-                  <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
-                    {candidates.length} designs
-                  </span>
+
+                  {rightTab === "matrix" && (
+                    <div className="flex items-center gap-1.5">
+                      <div className="relative">
+                        <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-[var(--text-muted)]" />
+                        <input
+                          type="text"
+                          value={metricFilter}
+                          onChange={(e) => setMetricFilter(e.target.value)}
+                          placeholder="Filtrer…"
+                          className="h-7 w-[124px] rounded-[6px] border border-[var(--border)] bg-[var(--bg-subtle)] pr-5 pl-6 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)] xl:w-[155px]"
+                        />
+                        {metricFilter && (
+                          <button
+                            type="button"
+                            onClick={() => setMetricFilter("")}
+                            className="absolute top-1/2 right-1.5 -translate-y-1/2 cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            aria-label="Effacer le filtre"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        data-active={onlyDiffs}
+                        onClick={() => setOnlyDiffs((v) => !v)}
+                        title="Afficher uniquement les métriques qui diffèrent"
+                        className="pill-toggle h-7 shrink-0 px-2 text-[11px]"
+                      >
+                        <Filter className="h-3 w-3" />
+                        <span className="hidden xl:inline">Écarts</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {rightTab === "matrix" ? (
@@ -1589,6 +1617,8 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
                     rmsdByVariant={rmsdByVariant}
                     loadingStructures={loadingStructures}
                     onPromoteRef={handlePromoteRef}
+                    metricFilter={metricFilter}
+                    onlyDiffs={onlyDiffs}
                   />
                 ) : rightTab === "radar" ? (
                   <CompareRadarChart candidates={candidates} runId={currentRunId} />

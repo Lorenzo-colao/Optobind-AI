@@ -31,7 +31,7 @@ import {
 import { api } from "@/api/client";
 import { ApiError, type PdbBuildResult, type PdbInspectResult } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
-import { Button, InfoTooltip, Slider, Switch, cn } from "@/ui/design-system";
+import { Button, InfoTooltip, Slider, StudioSelect, Switch, cn } from "@/ui/design-system";
 import type { MolstarFocusTarget } from "@/features/viewer-3d/MolstarViewport";
 import {
   analyzePdbGeometry,
@@ -1299,28 +1299,26 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                             <label className="block text-[12px] font-medium text-[var(--text-secondary)]">
                               Récents (.sdf ou motif .pdb)
                             </label>
-                            <select
+                            <StudioSelect
                               value={ligands.some((l) => l.path === ligandPath) ? ligandPath : ""}
-                              onChange={(e) => {
-                                if (e.target.value) setLigandPath(e.target.value);
+                              onValueChange={(val) => {
+                                if (val) setLigandPath(val);
                               }}
-                              className="ui-select font-mono-num h-9 w-full truncate px-2.5 text-[12.5px]"
-                            >
-                              {!ligands.some((l) => l.path === ligandPath) && (
-                                <option value="">
-                                  {ligandPath.split(/[\\/]/).pop() || "— Choisir un fluorophore —"}
-                                </option>
-                              )}
-                              {ligands.map((l) => {
+                              placeholder={ligandPath.split(/[\\/]/).pop() || "— Choisir un fluorophore —"}
+                              searchPlaceholder="Filtrer un fluorophore…"
+                              ariaLabel="Fluorophores récents"
+                              className="font-mono-num h-9 w-full text-[12.5px]"
+                              popoverClassName="w-[340px]"
+                              options={ligands.map((l) => {
                                 const isMotifPdb = l.name.toLowerCase().endsWith(".pdb");
-                                return (
-                                  <option key={l.path} value={l.path}>
-                                    {isMotifPdb ? `[Motif 3D] ${l.name}` : l.name} (
-                                    {l.size_kb.toFixed(1)} Ko)
-                                  </option>
-                                );
+                                return {
+                                  value: l.path,
+                                  label: isMotifPdb ? `[Motif 3D] ${l.name}` : l.name,
+                                  meta: `${l.size_kb.toFixed(1)} Ko`,
+                                  dotColor: isMotifPdb ? "var(--accent)" : "var(--status-pass)",
+                                };
                               })}
-                            </select>
+                            />
                             {ligandPath.toLowerCase().endsWith(".pdb") && (
                               <p className="text-[11.5px] leading-snug text-[var(--accent)]">
                                 Motif 3D : place le fluorophore et ses résidus d&apos;ancrage en

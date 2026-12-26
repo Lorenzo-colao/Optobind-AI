@@ -1,10 +1,17 @@
 import * as React from "react";
 import * as echarts from "echarts";
-import { RotateCcw } from "lucide-react";
 import type { VariantRow } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
-import { attachCtrlWheelZoom, isRangeZoomed } from "@/ui/charts/ctrlWheelZoom";
-import { editorialSplitLine, editorialTooltipBase, EDITORIAL_CHART_FONT } from "@/ui/charts/chartTheme";
+import { attachCtrlWheelZoom, isRangeZoomed, stepChartZoom } from "@/ui/charts/ctrlWheelZoom";
+import { ChartZoomControls } from "@/ui/charts/ChartZoomControls";
+import {
+  editorialIdealZoneColor,
+  editorialSplitLine,
+  editorialThresholdLabel,
+  editorialThresholdLine,
+  editorialTooltipBase,
+  EDITORIAL_CHART_FONT,
+} from "@/ui/charts/chartTheme";
 import { cn } from "@/ui/design-system";
 import { parseNum, readThemeColors } from "./metrics";
 
@@ -176,15 +183,39 @@ function MiniHistogram({
     if (!chart) return;
     const c = readThemeColors();
 
+    const isDark = theme === "dark";
     const chartFont = EDITORIAL_CHART_FONT;
-    const barGradient = new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-      { offset: 0, color: c.accent },
-      { offset: 1, color: theme === "dark" ? "rgba(96, 165, 250, 0.35)" : "rgba(37, 99, 235, 0.45)" },
+    const passBarGradient = new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+      { offset: 0, color: isDark ? "rgba(52, 211, 153, 0.92)" : "rgba(5, 150, 105, 0.88)" },
+      { offset: 1, color: isDark ? "rgba(52, 211, 153, 0.24)" : "rgba(5, 150, 105, 0.28)" },
     ]);
+    const neutralBarGradient = new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+      { offset: 0, color: isDark ? "rgba(96, 165, 250, 0.88)" : "rgba(37, 99, 235, 0.85)" },
+      { offset: 1, color: isDark ? "rgba(96, 165, 250, 0.22)" : "rgba(37, 99, 235, 0.26)" },
+    ]);
+    const warnBorder = isDark ? "rgba(251, 191, 36, 0.38)" : "rgba(217, 119, 6, 0.34)";
+
+    const coloredFilteredData = hist.filteredCounts.map((val, idx) => {
+      const inPassZone =
+        hist.thresholdIndex >= 0
+          ? config.direction === "gte"
+            ? idx >= hist.thresholdIndex
+            : idx <= hist.thresholdIndex
+          : false;
+      return {
+        value: val,
+        itemStyle: {
+          color: inPassZone ? passBarGradient : neutralBarGradient,
+          borderRadius: [3, 3, 0, 0],
+        },
+      };
+    });
+
     const option: echarts.EChartsOption = {
-      animation: false,
+      animation: true,
+      animationDuration: 220,
       backgroundColor: "transparent",
-      grid: { top: 18, right: 12, bottom: 24, left: 36 },
+      grid: { top: 24, right: 12, bottom: 24, left: 32 },
       dataZoom: [
         {
           id: "zoom-x",
@@ -203,8 +234,13 @@ function MiniHistogram({
       tooltip: {
         ...editorialTooltipBase(theme, c.textPrimary),
         trigger: "axis",
-        axisPointer: { type: "shadow" },
-        padding: [6, 10],
+        axisPointer: {
+          type: "shadow",
+          shadowStyle: {
+            color: isDark ? "rgba(255, 255, 255, 0.04)" : "rgba(15, 23, 42, 0.04)",
+          },
+        },
+        padding: [7, 10],
       },
       xAxis: {
         type: "category",
@@ -213,7 +249,7 @@ function MiniHistogram({
         axisTick: { show: false },
         axisLabel: {
           color: c.textMuted,
-          fontSize: 10.5,
+          fontSize: 10,
           fontWeight: 500,
           hideOverlap: true,
           interval: Math.max(0, Math.floor(hist.labels.length / 4) - 1),
@@ -223,13 +259,15 @@ function MiniHistogram({
       yAxis: {
         type: "value",
         splitNumber: 3,
+        minInterval: 1,
         axisLine: { show: false },
         axisTick: { show: false },
         splitLine: editorialSplitLine(theme),
         axisLabel: {
           color: c.textMuted,
-          fontSize: 10.5,
+          fontSize: 10,
           fontWeight: 500,
+          margin: 8,
           fontFamily: chartFont,
         },
       },
@@ -238,42 +276,72 @@ function MiniHistogram({
           name: "Total",
           type: "bar",
           barGap: "-100%",
-          barCategoryGap: "18%",
+          barCategoryGap: "22%",
           data: hist.allCounts,
-          itemStyle: { color: c.borderStrong, opacity: 0.3, borderRadius: [3, 3, 0, 0] },
+          itemStyle: {
+            color: isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(15, 23, 42, 0.08)",
+            borderRadius: [3, 3, 0, 0],
+          },
           z: 1,
         },
         {
           name: "Filtrés",
           type: "bar",
-          barCategoryGap: "18%",
-          data: hist.filteredCounts,
-          itemStyle: { color: barGradient, borderRadius: [3, 3, 0, 0] },
+          barCategoryGap: "22%",
+          data: coloredFilteredData,
           z: 2,
-          markLine:
-            hist.thresholdIndex >= 0
-              ? {
+        },
+        ...(hist.thresholdIndex >= 0 && hist.labels.length > 0
+          ? [
+              {
+                type: "line" as const,
+                silent: true,
+                showSymbol: false,
+                tooltip: { show: false },
+                data: [],
+                z: 0,
+                markArea: {
+                  silent: true,
+                  itemStyle: { color: editorialIdealZoneColor(theme, "pass") },
+                  data: [
+                    config.direction === "gte"
+                      ? [{ xAxis: hist.thresholdIndex }, { xAxis: Infinity }]
+                      : [{ xAxis: -Infinity }, { xAxis: hist.thresholdIndex }],
+                  ] as never,
+                },
+                markLine: {
                   symbol: ["none", "none"],
                   silent: true,
-                  lineStyle: { color: c.warn, type: "dashed", width: 1.5 },
-                  label: {
-                    show: true,
-                    position: "insideEndTop",
-                    formatter: `${config.threshold}`,
-                    color: c.warn,
-                    fontSize: 10,
-                    fontWeight: 600,
-                    fontFamily: chartFont,
-                  },
+                  lineStyle: editorialThresholdLine(c.warn, 0.8),
+                  label: editorialThresholdLabel(theme, c.warn, {
+                    formatter: `${config.direction === "gte" ? "≥" : "≤"} ${config.threshold}`,
+                    position: "end",
+                    distance: 4,
+                    borderColor: warnBorder,
+                  }),
                   data: [{ xAxis: hist.thresholdIndex }],
-                }
-              : undefined,
-        },
+                },
+              },
+            ]
+          : []),
       ],
     };
 
     chart.setOption(option, { notMerge: true });
-  }, [hist, config.threshold, theme]);
+  }, [hist, config.threshold, config.direction, theme]);
+
+  const handleStepZoom = (scale: number) => {
+    stepChartZoom(
+      chartRef.current,
+      "x",
+      scale,
+      () => ({ x: zoomRangeRef.current, y: [0, 100] }),
+      (next) => {
+        zoomRangeRef.current = next.x;
+        setIsZoomed(isRangeZoomed(next.x));
+      },
+    );
+  };
 
   const handleResetZoom = () => {
     zoomRangeRef.current = [0, 100];
@@ -293,17 +361,14 @@ function MiniHistogram({
           <span className="truncate text-[11.5px] font-semibold text-[var(--text-primary)]">
             {config.title}
           </span>
-          {isZoomed && (
-            <button
-              type="button"
-              onClick={handleResetZoom}
-              title="Réinitialiser le zoom (Ctrl + molette)"
-              aria-label="Réinitialiser le zoom"
-              className="inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded bg-[var(--accent-soft)] text-[var(--accent)] hover:opacity-85"
-            >
-              <RotateCcw className="h-2.5 w-2.5" />
-            </button>
-          )}
+          <ChartZoomControls
+            size="xs"
+            iconOnlyReset
+            isZoomed={isZoomed}
+            onZoomIn={() => handleStepZoom(0.75)}
+            onZoomOut={() => handleStepZoom(1.333)}
+            onReset={handleResetZoom}
+          />
         </div>
         <div className="font-mono-num flex shrink-0 items-center gap-1.5">
           {hist.median !== null && (
@@ -312,7 +377,7 @@ function MiniHistogram({
               {config.unit ?? ""}
             </span>
           )}
-          <span className="rounded bg-[var(--status-pass-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--status-pass)]">
+          <span className="inline-flex items-center gap-1 rounded-[5px] border border-[var(--status-pass)]/30 bg-[var(--status-pass-soft)]/50 px-1.5 py-0.5 text-[10px] leading-none font-semibold text-[var(--status-pass)]">
             {hist.passPct.toFixed(0)}%
           </span>
         </div>
@@ -327,7 +392,11 @@ function MiniHistogram({
           </span>
         )}
       </div>
-      <div ref={elRef} className="min-h-[96px] w-full flex-1" />
+      <div
+        ref={elRef}
+        title="Ctrl + molette : zoomer · Glisser : déplacer"
+        className={cn("min-h-[96px] w-full flex-1", isZoomed && "cursor-grab active:cursor-grabbing")}
+      />
     </div>
   );
 }

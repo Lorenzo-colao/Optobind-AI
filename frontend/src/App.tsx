@@ -62,15 +62,18 @@ export default function App() {
         ),
         compare: (
           <CompareView
-            superpositionSlot={({ structures, topOverlay }) => (
+            superpositionSlot={({ structures, topOverlay, bottomLeftOverlay, superposeStyle }) => (
               <MolstarViewport
                 structures={structures}
                 colorMode="chain"
                 reprMode="cartoon"
+                superposeStyle={superposeStyle}
+                hideSuperposeLegend
                 showBonds={false}
                 compactToolbar
                 flush
                 topOverlay={topOverlay}
+                bottomLeftOverlay={bottomLeftOverlay}
                 emptyMessage="Sélectionnez au moins 2 candidats pour superposer leurs structures 3D."
                 className="h-full w-full"
               />

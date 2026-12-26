@@ -259,11 +259,18 @@ export function SidebarRail({ colab }: { colab?: ColabHealth }) {
                     )}
                   >
                     {active && (
-                      <motion.span
-                        layoutId="sidebar-active-pill"
-                        transition={{ type: "spring", stiffness: 420, damping: 34, mass: 0.9 }}
-                        className="absolute inset-0 rounded-[7px] bg-[var(--accent-soft)]"
-                      />
+                      <>
+                        <motion.span
+                          layoutId="sidebar-active-pill"
+                          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                          className="absolute inset-0 rounded-[7px] bg-[var(--accent-soft)]"
+                        />
+                        <motion.span
+                          layoutId="sidebar-active-bar"
+                          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                          className="absolute top-2 bottom-2 left-0 w-[2.5px] rounded-r-full bg-[var(--accent)] shadow-[0_0_8px_var(--accent)]"
+                        />
+                      </>
                     )}
                     <span className="relative z-10 flex h-full w-[44px] shrink-0 items-center justify-center">
                       <Icon
@@ -332,11 +339,18 @@ export function SidebarRail({ colab }: { colab?: ColabHealth }) {
                     )}
                   >
                     {liveActive && (
-                      <motion.span
-                        layoutId="sidebar-active-pill"
-                        transition={{ type: "spring", stiffness: 420, damping: 34, mass: 0.9 }}
-                        className="absolute inset-0 rounded-[7px] bg-[var(--accent-soft)]"
-                      />
+                      <>
+                        <motion.span
+                          layoutId="sidebar-active-pill"
+                          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                          className="absolute inset-0 rounded-[7px] bg-[var(--accent-soft)]"
+                        />
+                        <motion.span
+                          layoutId="sidebar-active-bar"
+                          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                          className="absolute top-2 bottom-2 left-0 w-[2.5px] rounded-r-full bg-[var(--accent)] shadow-[0_0_8px_var(--accent)]"
+                        />
+                      </>
                     )}
                     <span className="relative z-10 flex h-full w-[44px] shrink-0 items-center justify-center">
                       <span className="relative flex h-[17px] w-[17px] items-center justify-center">

@@ -3,7 +3,12 @@ import * as echarts from "echarts";
 import { Award } from "lucide-react";
 import type { VariantRow } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
-import { editorialTooltipBase, EDITORIAL_CHART_FONT } from "@/ui/charts/chartTheme";
+import { ChartZoomControls } from "@/ui/charts/ChartZoomControls";
+import {
+  editorialIdealZoneColor,
+  editorialTooltipBase,
+  EDITORIAL_CHART_FONT,
+} from "@/ui/charts/chartTheme";
 import { cn } from "@/ui/design-system";
 import { COMPARE_TINTS, parseNum, readThemeColors } from "../analytics/metrics";
 
@@ -109,11 +114,15 @@ function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
+const RADAR_ZOOM_MINS = [0, 25, 50, 70, 80] as const;
+
 export function CompareRadarChart({ candidates, runId, className }: CompareRadarChartProps) {
   const theme = useStudioStore((s) => s.theme);
   const [commonAxesOnly, setCommonAxesOnly] = React.useState(true);
+  const [zoomStep, setZoomStep] = React.useState(0);
   const chartElRef = React.useRef<HTMLDivElement | null>(null);
   const chartRef = React.useRef<echarts.ECharts | null>(null);
+  const radarMin = RADAR_ZOOM_MINS[zoomStep];
 
   const axisCoverage = React.useMemo(() => {
     return RADAR_AXES.map((ax) => {
@@ -213,6 +222,19 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
     if (!el) return;
     const chart = echarts.init(el, undefined, { renderer: "canvas" });
     chartRef.current = chart;
+
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      if (e.deltaY === 0) return;
+      e.preventDefault();
+      setZoomStep((s) =>
+        e.deltaY < 0
+          ? Math.min(RADAR_ZOOM_MINS.length - 1, s + 1)
+          : Math.max(0, s - 1),
+      );
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+
     let rafId = 0;
     const ro = new ResizeObserver(() => {
       cancelAnimationFrame(rafId);
@@ -222,6 +244,7 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
     return () => {
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      el.removeEventListener("wheel", onWheel);
       chart.dispose();
       chartRef.current = null;
     };
@@ -232,10 +255,11 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
     if (!chart) return;
     const c = readThemeColors();
 
+    const isDark = theme === "dark";
     const chartFont = EDITORIAL_CHART_FONT;
     const option: echarts.EChartsOption = {
       animation: true,
-      animationDuration: 220,
+      animationDuration: 280,
       backgroundColor: "transparent",
       tooltip: {
         ...editorialTooltipBase(theme, c.textPrimary),
@@ -250,27 +274,28 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
               rv !== null
                 ? `${rv.toFixed(ax.decimals)}${ax.unit ? ` ${ax.unit}` : ""}`
                 : "Non évalué";
-            return `<div style="display:flex;justify-content:space-between;gap:14px;">
+            return `<div style="display:flex;justify-content:space-between;gap:14px;margin-top:2px;">
               <span style="color:${c.textMuted};">${escapeHtml(ax.label)}</span>
-              <span style="font-family:var(--font-mono);font-variant-numeric:tabular-nums;${rv === null ? `color:${c.textMuted};font-style:italic;` : ""}">${escapeHtml(txt)}</span>
+              <span style="font-variant-numeric:tabular-nums;font-weight:500;${rv === null ? `color:${c.textMuted};font-style:italic;` : ""}">${escapeHtml(txt)}</span>
             </div>`;
           }).join("");
-          return `<div style="min-width:190px;">
-            <div style="display:flex;align-items:center;gap:6px;margin-bottom:5px;">
-              <span style="display:inline-block;width:8px;height:8px;border-radius:999px;background:${item.tint};"></span>
-              <span style="font-weight:600;font-family:var(--font-mono);font-size:11px;">#${item.index} ${escapeHtml(item.name)}</span>
+          return `<div style="min-width:195px;">
+            <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px;">
+              <span style="display:inline-block;width:7px;height:7px;border-radius:999px;background:${item.tint};box-shadow:0 0 8px ${item.tint};"></span>
+              <span style="font-weight:600;font-size:11.5px;">#${item.index} ${escapeHtml(item.name)}</span>
             </div>
             ${lines}
           </div>`;
         },
       },
       radar: {
-        radius: "65%",
+        radius: "66%",
         center: ["50%", "53%"],
         splitNumber: 4,
-        axisNameGap: 10,
+        axisNameGap: 12,
         indicator: plottedAxes.map((ax, idx) => ({
           name: ax.label,
+          min: radarMin,
           max: 100,
           axisLabel: idx === 0
             ? {
@@ -278,7 +303,12 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
                 color: c.textMuted,
                 fontSize: 9.5,
                 fontFamily: chartFont,
-                formatter: (val: number) => (val === 50 || val === 100 ? String(val) : ""),
+                formatter: (val: number) => {
+                  const mid = Math.round((radarMin + 100) / 2);
+                  return Math.abs(val - mid) < 2 || val === 100 || (radarMin > 0 && Math.abs(val - radarMin) < 1)
+                    ? String(Math.round(val))
+                    : "";
+                },
               }
             : { show: false },
         })),
@@ -288,28 +318,61 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
           fontWeight: 500,
           fontFamily: chartFont,
         },
-        splitLine: { lineStyle: { color: c.border, opacity: 0.75 } },
-        splitArea: { areaStyle: { color: ["transparent", "transparent"] } },
-        axisLine: { lineStyle: { color: c.border, opacity: 0.8 } },
+        splitLine: {
+          lineStyle: {
+            color: isDark ? "rgba(255, 255, 255, 0.065)" : "rgba(15, 23, 42, 0.08)",
+            width: 1,
+          },
+        },
+        splitArea: {
+          areaStyle: {
+            color: [
+              "transparent",
+              isDark ? "rgba(255, 255, 255, 0.015)" : "rgba(15, 23, 42, 0.018)",
+              "transparent",
+              editorialIdealZoneColor(theme, "pass"),
+            ],
+          },
+        },
+        axisLine: {
+          lineStyle: {
+            color: isDark ? "rgba(255, 255, 255, 0.075)" : "rgba(15, 23, 42, 0.09)",
+            width: 1,
+          },
+        },
       },
       series: [
         {
           type: "radar",
           symbol: "circle",
-          symbolSize: 5,
+          symbolSize: 5.5,
+          emphasis: {
+            focus: "self",
+            lineStyle: { width: 2.8 },
+            areaStyle: { opacity: 0.28 },
+          },
           data: seriesPayload.map((item) => ({
             name: `#${item.index} ${item.compact}`,
-            value: item.normValues,
-            lineStyle: { color: item.tint, width: 2 },
-            itemStyle: { color: item.tint },
-            areaStyle: { color: item.tint, opacity: 0.14 },
+            value: item.normValues.map((v) => Math.max(radarMin, v)),
+            lineStyle: {
+              color: item.tint,
+              width: 2.1,
+              shadowColor: item.tint,
+              shadowBlur: isDark ? 8 : 3,
+            },
+            itemStyle: {
+              color: c.bgSurface,
+              borderColor: item.tint,
+              borderWidth: 2,
+            },
+            areaStyle: { color: item.tint, opacity: isDark ? 0.15 : 0.12 },
           })),
         },
       ],
     };
 
     chart.setOption(option, { notMerge: true });
-  }, [seriesPayload, plottedAxes, theme]);
+  }, [seriesPayload, plottedAxes, theme, radarMin]);
 
   return (
     <div className={cn("flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)]", className)}>
@@ -325,6 +388,16 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          <ChartZoomControls
+            size="xs"
+            isZoomed={zoomStep > 0}
+            canZoomIn={zoomStep < RADAR_ZOOM_MINS.length - 1}
+            onZoomIn={() => setZoomStep((s) => Math.min(RADAR_ZOOM_MINS.length - 1, s + 1))}
+            onZoomOut={() => setZoomStep((s) => Math.max(0, s - 1))}
+            onReset={() => setZoomStep(0)}
+            label={zoomStep > 0 ? `${radarMin}–100` : undefined}
+            hint="Ctrl + molette : zoomer la plage haute du radar"
+          />
           {partialAxes.length > 0 && (
             <button
               type="button"
@@ -340,9 +413,9 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
             </button>
           )}
           {overallLeader && (
-            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--status-pass-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--status-pass)]">
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-[5px] border border-[var(--status-pass)]/30 bg-[var(--status-pass-soft)]/50 px-2 py-0.5 text-[10.5px] font-medium text-[var(--status-pass)]">
               <span
-                className="h-2 w-2 rounded-full"
+                className="h-1.5 w-1.5 rounded-full"
                 style={{ backgroundColor: overallLeader.item.tint }}
               />
               <span className="font-mono-num">
@@ -358,7 +431,11 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
 
       {/* ECharts Canvas 2D Radar */}
       <div className="min-h-0 flex-1 overflow-hidden p-2">
-        <div ref={chartElRef} className="h-full w-full" />
+        <div
+          ref={chartElRef}
+          title="Ctrl + molette : zoomer sur la plage haute du radar"
+          className="h-full w-full"
+        />
       </div>
 
       {/* Objective Leaders Summary Grid — zero truncation with compact IDs */}

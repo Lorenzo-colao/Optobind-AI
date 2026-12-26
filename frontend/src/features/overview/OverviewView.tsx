@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { motion } from "framer-motion";
 import {
   Activity,
   ArrowDown,
@@ -693,17 +694,31 @@ export function OverviewView() {
                         ["colab", "Colab"],
                         ["local", "Local"],
                       ] as const
-                    ).map(([id, label]) => (
-                      <button
-                        key={id}
-                        type="button"
-                        data-active={originFilter === id}
-                        onClick={() => setOriginFilter(id)}
-                        className="seg-item h-7 px-2.5 text-[12px]"
-                      >
-                        {label}
-                      </button>
-                    ))}
+                    ).map(([id, label]) => {
+                      const active = originFilter === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => setOriginFilter(id)}
+                          className={cn(
+                            "relative inline-flex h-7 cursor-pointer items-center rounded-[6px] px-2.5 text-[12px] font-medium transition-colors",
+                            active
+                              ? "text-[var(--text-primary)]"
+                              : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
+                          )}
+                        >
+                          {active && (
+                            <motion.span
+                              layoutId="overview-filter-pill"
+                              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                              className="absolute inset-0 rounded-[6px] bg-[var(--bg-pill-active)] shadow-[var(--shadow-pill-active)]"
+                            />
+                          )}
+                          <span className="relative z-10">{label}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -920,7 +935,7 @@ export function OverviewView() {
                               className="px-5 text-right whitespace-nowrap"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              <div className="inline-flex items-center gap-1 opacity-45 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+                              <div className="inline-flex items-center gap-1 opacity-65 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
                                 <button
                                   type="button"
                                   onClick={() => handleOpenLiveRun(run.run_id)}
