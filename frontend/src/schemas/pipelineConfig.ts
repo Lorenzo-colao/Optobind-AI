@@ -376,6 +376,11 @@ export const mdConfigSchema = z.object({
   check_apo: z.boolean(),
   deprotonate_fluorophore_phenolate: z.boolean(),
   ecc_charge_scale: z.number().min(0.5).max(1.0),
+  explicit_solvent_enabled: z.boolean(),
+  explicit_solvent_top_k: z.number().int().min(1).max(6),
+  explicit_solvent_md_ns: z.number().min(0.05).max(10.0),
+  explicit_solvent_ionic_strength_m: z.number().min(0.0).max(0.5),
+  explicit_solvent_padding_nm: z.number().min(0.7).max(1.5),
 });
 
 export const compositeScoringWeightsSchema = z.object({
@@ -656,6 +661,11 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
     check_apo: true,
     deprotonate_fluorophore_phenolate: true,
     ecc_charge_scale: 0.75,
+    explicit_solvent_enabled: false,
+    explicit_solvent_top_k: 2,
+    explicit_solvent_md_ns: 1.0,
+    explicit_solvent_ionic_strength_m: 0.15,
+    explicit_solvent_padding_nm: 1.0,
   },
   scoring_weights: null,
 };

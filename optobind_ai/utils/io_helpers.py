@@ -134,7 +134,12 @@ class ValidationResult:
     md_holo_prot_rmsd_a          : float | None = None  # Stabilité Cα protéine en Mini-MD OpenMM Holo à 310 K (Å)
     md_holo_lig_rmsd_a           : float | None = None  # Rétention fluorophore en Mini-MD OpenMM Holo à 310 K (Å)
     md_holo_photo_mean           : float | None = None  # Score photophysique moyen dynamique en MD Holo à 310 K (0–100)
+    md_holo_twist_mean_deg       : float | None = None  # Angle moyen de torsion méthine du fluorophore en MD Holo (°, 0=plan)
+    md_holo_planar_pct           : float | None = None  # % de frames MD Holo avec fluorophore plan (|twist| <= 15°, état ON)
     md_apo_lig_rmsd_a            : float | None = None  # Mobilité/expulsion fluorophore en Mini-MD Apo à 310 K (Å)
+    md_apo_twist_mean_deg        : float | None = None  # Angle moyen de torsion méthine du fluorophore en MD Apo (°, état OFF)
+    md_apo_planar_pct            : float | None = None  # % de frames MD Apo avec fluorophore plan (|twist| <= 15°)
+    md_solvent_model             : str          = ""    # Modèle de solvant OpenMM final ('GBn2' ou 'TIP3P+150mM')
     md_stability_score           : float | None = None  # Score Wet-Lab Readiness OpenMM + Mini-MD (0–100)
     composite_score          : float = 0.0          # Score global multi-critères sur 100
     passed               : bool  = False

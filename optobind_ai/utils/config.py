@@ -178,7 +178,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "n_frames"         : 20,     # Nombre de snapshots analysés sur la trajectoire
         "check_apo"        : True,   # Simule aussi l'état OFF (Apo) en mode biosenseur (ΔLig_RMSD & ΔPhoto)
         "deprotonate_fluorophore_phenolate": True,  # Ionise DFHBI/DFHBI-1T/DFHO en phénolate (-O⁻, -1) à pH >= 6.8
-        "ecc_charge_scale" : 0.75,   # Correction ECC (0.75× sur ions divalents +2→+1.5 et anions -1→-0.75 en GBn2)
+        "ecc_charge_scale" : 0.75,   # Correction ECC (0.75× sur ions divalents +2→+1.5 et anions -1→-0.75)
+        "explicit_solvent_enabled": False,          # Validation finale en eau explicite TIP3P + NaCl (OFF par défaut)
+        "explicit_solvent_top_k"  : 2,              # Top-K finalistes validés en eau explicite après screening GBn2
+        "explicit_solvent_md_ns"  : 1.0,            # Durée de production NPT en eau explicite (ns)
+        "explicit_solvent_ionic_strength_m": 0.15,  # Force ionique NaCl physiologique (0.15 M = 150 mM)
+        "explicit_solvent_padding_nm": 1.0,         # Marge de boîte d'eau périodique autour du complexe (nm)
     },
 }
 

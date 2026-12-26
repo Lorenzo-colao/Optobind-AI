@@ -236,14 +236,26 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
 
   const selectedVariant = React.useMemo(() => {
     if (!selectedVariantId) return null;
-    return allRows.find((r) => r.variant_name === selectedVariantId) ?? null;
+    return (
+      allRows.find((r) => r.variant_name === selectedVariantId) ??
+      allRows.find((r) => r.variant_name.endsWith(`_${selectedVariantId}`)) ??
+      null
+    );
   }, [allRows, selectedVariantId]);
 
+  // Normalize short variant IDs (e.g. opened from Run en direct) to the exact full variant_name
+  React.useEffect(() => {
+    if (selectedVariant && selectedVariantId && selectedVariant.variant_name !== selectedVariantId) {
+      setSelectedVariantId(selectedVariant.variant_name);
+    }
+  }, [selectedVariant, selectedVariantId, setSelectedVariantId]);
+
   const selectedRankIndex = React.useMemo(() => {
-    if (!selectedVariantId) return null;
-    const idx = filteredRows.findIndex((r) => r.variant_name === selectedVariantId);
+    const targetName = selectedVariant?.variant_name ?? selectedVariantId;
+    if (!targetName) return null;
+    const idx = filteredRows.findIndex((r) => r.variant_name === targetName);
     return idx >= 0 ? idx : null;
-  }, [filteredRows, selectedVariantId]);
+  }, [filteredRows, selectedVariant, selectedVariantId]);
 
   // Auto-select top candidate once a run loads if nothing is selected
   React.useEffect(() => {

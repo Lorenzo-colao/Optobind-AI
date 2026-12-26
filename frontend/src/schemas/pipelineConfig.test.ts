@@ -74,4 +74,21 @@ describe("pipelineConfig schema & contig validation", () => {
     expect(merged.design.n_variants).toBe(12);
     expect(pipelineConfigSchema.safeParse(merged).success).toBe(true);
   });
+
+  it("keeps explicit TIP3P solvent disabled by default and accepts configurable overrides", () => {
+    expect(DEFAULT_PIPELINE_CONFIG.md.explicit_solvent_enabled).toBe(false);
+    expect(DEFAULT_PIPELINE_CONFIG.md.explicit_solvent_top_k).toBe(2);
+    expect(DEFAULT_PIPELINE_CONFIG.md.explicit_solvent_ionic_strength_m).toBeCloseTo(0.15);
+
+    const enabled = mergePipelineConfig({
+      md: {
+        explicit_solvent_enabled: true,
+        explicit_solvent_top_k: 3,
+        explicit_solvent_md_ns: 2.0,
+      },
+    });
+    expect(enabled.md.explicit_solvent_enabled).toBe(true);
+    expect(enabled.md.explicit_solvent_top_k).toBe(3);
+    expect(pipelineConfigSchema.safeParse(enabled).success).toBe(true);
+  });
 });

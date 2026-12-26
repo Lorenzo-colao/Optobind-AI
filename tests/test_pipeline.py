@@ -3781,6 +3781,65 @@ def test_openmm_ecc_charge_scaling():
         assert q_neu_ecc == q_neu_raw
 
 
+def test_md_planarity_and_explicit_solvent_defaults():
+    """Vérifie le suivi de planarité méthine en MD (Holo vs Apo) et que l'eau explicite TIP3P est OFF par défaut."""
+    import xml.etree.ElementTree as ET
+    from optobind_ai.modules.md_relax import (
+        _build_metal_ion_xml,
+        compute_md_dynamic_photo_score,
+        compute_md_stability_score,
+    )
+    from optobind_ai.utils.config import DEFAULT_CONFIG
+    from optobind_ai.web.schemas import MDConfig
+
+    # 1. L'eau explicite TIP3P + 150 mM NaCl doit être OFF par défaut partout (config.py & Pydantic)
+    assert DEFAULT_CONFIG["md"]["explicit_solvent_enabled"] is False
+    assert DEFAULT_CONFIG["md"]["explicit_solvent_top_k"] == 2
+    assert DEFAULT_CONFIG["md"]["explicit_solvent_ionic_strength_m"] == pytest.approx(0.15)
+    md_schema = MDConfig()
+    assert md_schema.explicit_solvent_enabled is False
+    assert md_schema.explicit_solvent_top_k == 2
+    assert md_schema.explicit_solvent_md_ns == pytest.approx(1.0)
+    assert md_schema.explicit_solvent_ionic_strength_m == pytest.approx(0.15)
+
+    # 2. Override XML métal compatible avec amber14/tip3p.xml ET implicit/gbn2.xml
+    metal_xml = _build_metal_ion_xml({"CA"}, ecc_charge_scale=0.75)
+    res_el = ET.fromstring(metal_xml).find(".//Residues/Residue")
+    assert res_el is not None and res_el.attrib.get("override") == "1"
+
+    # 3. Planarité dynamique du pont méthine (fenêtre radiative |twist| <= 15°)
+    holo_dyn = compute_md_dynamic_photo_score([78.0, 82.0, 80.0, 76.0], [6.0, 11.0, 14.0, 18.0])
+    assert holo_dyn["twist_mean_deg"] == pytest.approx(12.2, abs=0.15)
+    assert holo_dyn["planar_15_frac"] == pytest.approx(0.75, abs=1e-3)
+    assert holo_dyn["planar_15_pct"] == pytest.approx(75.0, abs=0.1)
+
+    apo_dyn = compute_md_dynamic_photo_score([30.0, 28.0, 32.0, 26.0], [28.0, 36.0, 42.0, 34.0])
+    assert apo_dyn["twist_mean_deg"] == pytest.approx(35.0, abs=0.1)
+    assert apo_dyn["planar_15_pct"] == pytest.approx(0.0, abs=0.1)
+
+    # 4. Le contraste ΔTwist (Apo tordu vs Holo plan) améliore le score de stabilité MD ON/OFF
+    score_good_switch = compute_md_stability_score(
+        holo_prot_rmsd_a=1.2,
+        holo_lig_rmsd_a=1.4,
+        holo_photo_mean=78.0,
+        apo_lig_rmsd_a=3.8,
+        apo_photo_mean=35.0,
+        holo_twist_mean_deg=8.0,
+        apo_twist_mean_deg=34.0,
+    )
+    score_no_twist_switch = compute_md_stability_score(
+        holo_prot_rmsd_a=1.2,
+        holo_lig_rmsd_a=1.4,
+        holo_photo_mean=78.0,
+        apo_lig_rmsd_a=3.8,
+        apo_photo_mean=35.0,
+        holo_twist_mean_deg=25.0,
+        apo_twist_mean_deg=15.0,
+    )
+    assert score_good_switch > score_no_twist_switch
+
+
+
 
 
 

@@ -21,6 +21,7 @@ interface StageInspectorViewProps {
   mdExecuted?: boolean;
   onSelectStage: (stageId: StageId) => void;
   onOpenLogs: () => void;
+  onOpenCandidate?: (variantName: string) => void;
 }
 
 const TONE_BAR_BG: Record<StageBreakdownSegment["tone"], string> = {
@@ -172,6 +173,7 @@ export function StageInspectorView({
   mdExecuted = true,
   onSelectStage,
   onOpenLogs,
+  onOpenCandidate,
 }: StageInspectorViewProps) {
   const showReportFallback =
     !showAllCandidates &&
@@ -198,7 +200,15 @@ export function StageInspectorView({
           </thead>
           <tbody className="divide-y divide-[var(--border)]/50">
             {allCandidates.map((cand) => (
-              <tr key={cand.variantName} className="transition-colors hover:bg-[var(--bg-hover)]/45">
+              <tr
+                key={cand.variantName}
+                onClick={onOpenCandidate ? () => onOpenCandidate(cand.variantName) : undefined}
+                title={onOpenCandidate ? "Ouvrir en 3D dans l’Explorateur" : undefined}
+                className={cn(
+                  "transition-colors hover:bg-[var(--bg-hover)]/45",
+                  onOpenCandidate && "cursor-pointer",
+                )}
+              >
                 <td className="py-3 pr-3 pl-6">
                   <div className="font-mono-num font-medium text-[var(--text-primary)]">{cand.variantName}</div>
                   {cand.failReason && (
@@ -428,7 +438,7 @@ export function StageInspectorView({
       {/* Stage Body: Structured Scientific Table */}
       {hasStructuredTable ? (
         <div key={`table-${stage.id}`} className="min-h-0 flex-1 overflow-auto">
-          <StageStructuredTable stage={stage} />
+          <StageStructuredTable stage={stage} onOpenCandidate={onOpenCandidate} />
         </div>
       ) : (
         <div key={`empty-${stage.id}`} className="flex min-h-0 flex-1 flex-col justify-center px-6 py-8">
@@ -526,7 +536,13 @@ function StatusPill({
 }
 
 /** Clean, multi-column scientific table tailored to EVERY single pipeline stage */
-function StageStructuredTable({ stage }: { stage: LiveStageSummary }) {
+function StageStructuredTable({
+  stage,
+  onOpenCandidate,
+}: {
+  stage: LiveStageSummary;
+  onOpenCandidate?: (variantName: string) => void;
+}) {
   // 1. BoltzGen / RFdiffusion — Real multi-column scaffold table
   if (stage.id === "boltzgen") {
     return (
@@ -684,7 +700,15 @@ function StageStructuredTable({ stage }: { stage: LiveStageSummary }) {
         </thead>
         <tbody className="divide-y divide-[var(--border)]/50">
           {stage.artifacts.map((art, i) => (
-            <tr key={`${art.name}-${i}`} className="transition-colors hover:bg-[var(--bg-hover)]/45">
+            <tr
+              key={`${art.name}-${i}`}
+              onClick={onOpenCandidate ? () => onOpenCandidate(art.name) : undefined}
+              title={onOpenCandidate ? "Ouvrir en 3D dans l’Explorateur" : undefined}
+              className={cn(
+                "transition-colors hover:bg-[var(--bg-hover)]/45",
+                onOpenCandidate && "cursor-pointer",
+              )}
+            >
               <td className="font-mono-num py-3 pr-3 pl-6 font-medium text-[var(--text-primary)]">
                 {art.name}
               </td>
@@ -729,7 +753,15 @@ function StageStructuredTable({ stage }: { stage: LiveStageSummary }) {
           {candidates.map((c) => {
             const dest = candidateStageDestination(c, stage);
             return (
-              <tr key={c.variantName} className="transition-colors hover:bg-[var(--bg-hover)]/45">
+              <tr
+                key={c.variantName}
+                onClick={onOpenCandidate ? () => onOpenCandidate(c.variantName) : undefined}
+                title={onOpenCandidate ? "Ouvrir en 3D dans l’Explorateur" : undefined}
+                className={cn(
+                  "transition-colors hover:bg-[var(--bg-hover)]/45",
+                  onOpenCandidate && "cursor-pointer",
+                )}
+              >
                 <td className="font-mono-num py-3 pr-3 pl-6 font-medium text-[var(--text-primary)]">{c.variantName}</td>
                 <td className="font-mono-num px-3 py-3">
                   {c.switchScore !== null ? (
@@ -778,7 +810,15 @@ function StageStructuredTable({ stage }: { stage: LiveStageSummary }) {
           {candidates.map((c) => {
             const dest = candidateStageDestination(c, stage);
             return (
-              <tr key={c.variantName} className="transition-colors hover:bg-[var(--bg-hover)]/45">
+              <tr
+                key={c.variantName}
+                onClick={onOpenCandidate ? () => onOpenCandidate(c.variantName) : undefined}
+                title={onOpenCandidate ? "Ouvrir en 3D dans l’Explorateur" : undefined}
+                className={cn(
+                  "transition-colors hover:bg-[var(--bg-hover)]/45",
+                  onOpenCandidate && "cursor-pointer",
+                )}
+              >
                 <td className="font-mono-num py-3 pr-3 pl-6 font-medium text-[var(--text-primary)]">{c.variantName}</td>
                 <td className="font-mono-num px-3 py-3">
                   {c.switchScore !== null ? (
@@ -823,7 +863,15 @@ function StageStructuredTable({ stage }: { stage: LiveStageSummary }) {
           {candidates.map((c) => {
             const dest = candidateStageDestination(c, stage);
             return (
-              <tr key={c.variantName} className="transition-colors hover:bg-[var(--bg-hover)]/45">
+              <tr
+                key={c.variantName}
+                onClick={onOpenCandidate ? () => onOpenCandidate(c.variantName) : undefined}
+                title={onOpenCandidate ? "Ouvrir en 3D dans l’Explorateur" : undefined}
+                className={cn(
+                  "transition-colors hover:bg-[var(--bg-hover)]/45",
+                  onOpenCandidate && "cursor-pointer",
+                )}
+              >
                 <td className="py-3 pr-2.5 pl-5 xl:pl-6">
                   <div className="font-mono-num whitespace-nowrap font-medium text-[var(--text-primary)]">{c.variantName}</div>
                   {c.failReason && dest.tone === "fail" && (
@@ -919,7 +967,15 @@ function StageStructuredTable({ stage }: { stage: LiveStageSummary }) {
             const deltaRet =
               c.mdHoloLig !== null && c.mdApoLig !== null ? c.mdApoLig - c.mdHoloLig : null;
             return (
-              <tr key={c.variantName} className="transition-colors hover:bg-[var(--bg-hover)]/45">
+              <tr
+                key={c.variantName}
+                onClick={onOpenCandidate ? () => onOpenCandidate(c.variantName) : undefined}
+                title={onOpenCandidate ? "Ouvrir en 3D dans l’Explorateur" : undefined}
+                className={cn(
+                  "transition-colors hover:bg-[var(--bg-hover)]/45",
+                  onOpenCandidate && "cursor-pointer",
+                )}
+              >
                 <td className="py-3 pr-3 pl-6">
                   <div className="font-mono-num font-medium text-[var(--text-primary)]">{c.variantName}</div>
                   {c.failReason && (
@@ -991,7 +1047,15 @@ function StageStructuredTable({ stage }: { stage: LiveStageSummary }) {
         {candidates.map((c) => {
           const dest = candidateStageDestination(c, stage);
           return (
-            <tr key={c.variantName} className="transition-colors hover:bg-[var(--bg-hover)]/45">
+            <tr
+                key={c.variantName}
+                onClick={onOpenCandidate ? () => onOpenCandidate(c.variantName) : undefined}
+                title={onOpenCandidate ? "Ouvrir en 3D dans l’Explorateur" : undefined}
+                className={cn(
+                  "transition-colors hover:bg-[var(--bg-hover)]/45",
+                  onOpenCandidate && "cursor-pointer",
+                )}
+              >
               <td className="py-3 pr-3 pl-6">
                 <div className="font-mono-num font-medium text-[var(--text-primary)]">{c.variantName}</div>
                 {c.failReason && dest.tone === "fail" && (

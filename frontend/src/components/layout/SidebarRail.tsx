@@ -14,6 +14,7 @@ import {
   Radio,
   Search,
   SlidersHorizontal,
+  Sparkles,
   Sun,
 } from "lucide-react";
 import type { AppView, ColabHealth } from "@/api/types";
@@ -83,8 +84,13 @@ export function SidebarRail({ colab }: { colab?: ColabHealth }) {
   const jobPct = liveJobStatus ? parseLiveRunTelemetry(liveJobStatus).computedProgressPct : 0;
   const vramTotal = colab?.vram_total_mb ?? 0;
   const vramFree = colab?.vram_free_mb ?? 0;
+  const vramUsedGb = vramTotal > 0 ? Math.max(0, (vramTotal - vramFree) / 1024) : 0;
+  const vramTotalGb = vramTotal > 0 ? vramTotal / 1024 : 0;
   const vramUsedPct =
     vramTotal > 0 ? Math.max(0, Math.min(100, ((vramTotal - vramFree) / vramTotal) * 100)) : 0;
+  const gpuShortName = colab?.gpu_name
+    ? colab.gpu_name.replace(/^NVIDIA\s+/i, "").replace(/-SXM4-/i, " ")
+    : "Colab GPU";
 
   return (
     <aside
@@ -295,52 +301,58 @@ export function SidebarRail({ colab }: { colab?: ColabHealth }) {
         ))}
       </nav>
 
-      {/* Bottom Dock: GPU Card + Clean Controls */}
-      <div className="space-y-2.5 border-t border-[var(--border)] p-3">
+      {/* Bottom Dock: Compact GPU Card + Clean Single-Row Controls */}
+      <div className="space-y-2 border-t border-[var(--border)] p-3">
         {!collapsed ? (
           <button
             type="button"
             onClick={() => setColabModalOpen(true)}
-            className="w-full cursor-pointer rounded-[12px] bg-[var(--bg-subtle)] p-3 text-left transition-colors hover:bg-[var(--bg-hover)]"
+            className="w-full cursor-pointer rounded-[10px] border border-[var(--border)]/80 bg-[var(--bg-subtle)]/70 px-3 py-2.5 text-left transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-secondary)]">
-                <Cpu className="h-3.5 w-3.5 text-[var(--accent)]" />
-                GPU Runtime
+              <span className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--text-primary)]">
+                <span
+                  className={cn(
+                    "h-1.5 w-1.5 shrink-0 rounded-full",
+                    mockMode
+                      ? "bg-[var(--status-warn)]"
+                      : isConnected
+                        ? "bg-[var(--status-pass)]"
+                        : "bg-[var(--text-muted)]/50",
+                  )}
+                />
+                <span className="truncate">
+                  {mockMode ? "Mode Démo" : isConnected ? gpuShortName : "Colab GPU"}
+                </span>
               </span>
-              <span
-                className={cn(
-                  "h-2 w-2 rounded-full",
-                  isConnected ? "bg-[var(--status-pass)]" : "bg-[var(--text-muted)]/50",
-                )}
-              />
-            </div>
-            <div className="mt-1 truncate text-[12px] font-medium text-[var(--text-primary)]">
-              {mockMode
-                ? "Mode Démo actif"
-                : isConnected
-                  ? colab?.gpu_name || "Colab connecté"
-                  : "Connecter Colab GPU"}
+              {isConnected && vramTotalGb > 0 ? (
+                <span className="font-mono-num shrink-0 text-[11px] text-[var(--text-muted)]">
+                  {vramUsedGb.toFixed(0)}/{vramTotalGb.toFixed(0)} Go
+                </span>
+              ) : (
+                <span className="shrink-0 text-[11px] text-[var(--text-muted)]">
+                  {mockMode ? "Simulé" : isConnected ? "Actif" : "Hors ligne"}
+                </span>
+              )}
             </div>
             {isConnected && vramTotal > 0 && (
-              <div className="mt-2">
-                <div className="font-mono-num flex justify-between text-[10px] text-[var(--text-muted)]">
-                  <span>VRAM</span>
-                  <span>
-                    {((vramTotal - vramFree) / 1024).toFixed(1)} / {(vramTotal / 1024).toFixed(0)} Go
-                  </span>
-                </div>
-                <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-surface)]">
-                  <div
-                    className="h-full rounded-full bg-[var(--accent)] transition-[width] duration-300"
-                    style={{ width: `${vramUsedPct}%` }}
-                  />
-                </div>
+              <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--bg-surface)]">
+                <div
+                  className="h-full rounded-full bg-[var(--accent)] transition-[width] duration-300"
+                  style={{ width: `${vramUsedPct}%` }}
+                />
               </div>
             )}
           </button>
         ) : (
-          <InfoTooltip content={isConnected ? colab?.gpu_name || "GPU connecté" : "Connecter Colab GPU"} side="right">
+          <InfoTooltip
+            content={
+              isConnected
+                ? `${gpuShortName}${vramTotalGb > 0 ? ` (${vramUsedGb.toFixed(0)}/${vramTotalGb.toFixed(0)} Go)` : ""}`
+                : "Connecter Colab GPU"
+            }
+            side="right"
+          >
             <button
               type="button"
               onClick={() => setColabModalOpen(true)}
@@ -352,14 +364,14 @@ export function SidebarRail({ colab }: { colab?: ColabHealth }) {
           </InfoTooltip>
         )}
 
-        {/* Controls row */}
+        {/* Controls row: Theme, Density, Demo toggle, Shortcuts */}
         <div className={cn("flex items-center gap-1 rounded-[10px] bg-[var(--bg-subtle)] p-1", collapsed && "flex-col")}>
           <InfoTooltip content={theme === "dark" ? "Mode clair" : "Mode sombre"} side="right">
             <button
               type="button"
               onClick={toggleTheme}
               aria-label="Basculer le thème"
-              className="flex h-7 flex-1 cursor-pointer items-center justify-center gap-1 rounded-[7px] text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+              className="flex h-7 flex-1 cursor-pointer items-center justify-center gap-1 rounded-[7px] text-[11.5px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
             >
               {theme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
               {!collapsed && <span>{theme === "dark" ? "Clair" : "Sombre"}</span>}
@@ -370,9 +382,24 @@ export function SidebarRail({ colab }: { colab?: ColabHealth }) {
               type="button"
               onClick={toggleDensity}
               aria-label="Basculer la densité"
-              className="flex h-7 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[7px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+              className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[7px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
+            </button>
+          </InfoTooltip>
+          <InfoTooltip content={mockMode ? "Quitter le mode Démo" : "Activer le mode Démo (520 designs)"} side="right">
+            <button
+              type="button"
+              onClick={() => setMockMode(!mockMode)}
+              aria-label="Basculer le mode Démo"
+              className={cn(
+                "flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[7px] transition-colors",
+                mockMode
+                  ? "bg-[var(--status-warn-soft)] text-[var(--status-warn)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]",
+              )}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
             </button>
           </InfoTooltip>
           <InfoTooltip content="Raccourcis clavier (?)" side="right">
@@ -380,30 +407,12 @@ export function SidebarRail({ colab }: { colab?: ColabHealth }) {
               type="button"
               onClick={() => setShortcutsOpen(true)}
               aria-label="Raccourcis clavier"
-              className="flex h-7 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[7px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+              className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[7px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
             >
               <HelpCircle className="h-3.5 w-3.5" />
             </button>
           </InfoTooltip>
         </div>
-
-        {!collapsed && (
-          <button
-            type="button"
-            onClick={() => setMockMode(!mockMode)}
-            className={cn(
-              "flex h-8 w-full cursor-pointer items-center justify-between rounded-[10px] px-3 text-[11.5px] font-medium transition-colors",
-              mockMode
-                ? "bg-[var(--status-warn-soft)] text-[var(--status-warn)]"
-                : "text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-secondary)]",
-            )}
-          >
-            <span>Mode Démo</span>
-            <span className="font-mono-num text-[10.5px] font-semibold">
-              {mockMode ? "ACTIF" : "OFF"}
-            </span>
-          </button>
-        )}
       </div>
     </aside>
   );

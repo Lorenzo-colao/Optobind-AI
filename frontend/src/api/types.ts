@@ -155,7 +155,15 @@ export interface VariantRow {
   md_holo_prot_rmsd_a?: string;
   md_holo_lig_rmsd_a?: string;
   md_holo_photo_mean?: string;
+  md_holo_twist_mean_deg?: string;
+  md_holo_twist_std_deg?: string;
+  md_holo_planar_pct?: string;
   md_apo_lig_rmsd_a?: string;
+  md_apo_twist_mean_deg?: string;
+  md_apo_planar_pct?: string;
+  md_delta_twist_deg?: string;
+  md_delta_planar_pct?: string;
+  md_solvent_model?: string;
   md_stability_score?: string;
   fail_reasons?: string;
   has_predicted_pdb?: boolean;
@@ -198,7 +206,40 @@ export interface VariantDiagnostics {
     holo_photo_mean: number | null;
     apo_lig_rmsd_a: number | null;
     stability_score: number | null;
+    md_holo_twist_mean_deg?: string | number | null;
+    md_holo_planar_pct?: string | number | null;
+    md_apo_twist_mean_deg?: string | number | null;
+    md_apo_planar_pct?: string | number | null;
+    md_delta_twist_deg?: string | number | null;
+    md_delta_planar_pct?: string | number | null;
+    md_solvent_model?: string | null;
   };
+  md_trajectory?: {
+    holo?: {
+      solvent_model?: string;
+      md_ns?: number;
+      frames?: Array<{
+        frame: number;
+        time_ns: number;
+        prot_rmsd_a: number | null;
+        lig_rmsd_a: number | null;
+        methine_twist_deg: number | null;
+        photo_score: number | null;
+      }>;
+    } | null;
+    apo?: {
+      solvent_model?: string;
+      md_ns?: number;
+      frames?: Array<{
+        frame: number;
+        time_ns: number;
+        prot_rmsd_a: number | null;
+        lig_rmsd_a: number | null;
+        methine_twist_deg: number | null;
+        photo_score: number | null;
+      }>;
+    } | null;
+  } | null;
 }
 
 export interface LogEntry {

@@ -580,6 +580,21 @@ export function VariantInspector({
   const mdScore =
     diagnosticsQuery.data?.md_metrics?.stability_score ??
     parseMetricNum(variant.md_stability_score);
+  const mdHoloTwist = parseMetricNum(
+    diagnosticsQuery.data?.md_metrics?.md_holo_twist_mean_deg ?? variant.md_holo_twist_mean_deg,
+  );
+  const mdApoTwist = parseMetricNum(
+    diagnosticsQuery.data?.md_metrics?.md_apo_twist_mean_deg ?? variant.md_apo_twist_mean_deg,
+  );
+  const mdHoloPlanar = parseMetricNum(
+    diagnosticsQuery.data?.md_metrics?.md_holo_planar_pct ?? variant.md_holo_planar_pct,
+  );
+  const mdApoPlanar = parseMetricNum(
+    diagnosticsQuery.data?.md_metrics?.md_apo_planar_pct ?? variant.md_apo_planar_pct,
+  );
+  const mdSolventModel = String(
+    diagnosticsQuery.data?.md_metrics?.md_solvent_model ?? variant.md_solvent_model ?? "",
+  ).trim();
 
   const helixPct = parseMetricNum(variant.helix_pct) ?? 0;
   const betaPct = parseMetricNum(variant.beta_pct) ?? 0;
@@ -669,6 +684,27 @@ export function VariantInspector({
       // For a Turn-ON sensor, higher Apo Lig RMSD than Holo Lig RMSD is desirable (Apo - Holo > 0)
       delta: formatSignedDelta(mdLigVal, mdApoLigVal, 2, " Å", true),
     },
+    ...(mdHoloTwist !== null || mdApoTwist !== null
+      ? [
+          {
+            label: "MD Twist méthine",
+            holo: mdHoloTwist !== null ? `${mdHoloTwist.toFixed(1)}°` : "—",
+            apo: mdApoTwist !== null ? `${mdApoTwist.toFixed(1)}°` : "—",
+            // Higher twist in Apo (OFF) than Holo (ON) = radiative locking in Holo
+            delta: formatSignedDelta(mdHoloTwist, mdApoTwist, 1, "°", true),
+          },
+        ]
+      : []),
+    ...(mdHoloPlanar !== null || mdApoPlanar !== null
+      ? [
+          {
+            label: "MD Planarité (≤ 15°)",
+            holo: mdHoloPlanar !== null ? `${mdHoloPlanar.toFixed(0)}%` : "—",
+            apo: mdApoPlanar !== null ? `${mdApoPlanar.toFixed(0)}%` : "—",
+            delta: formatSignedDelta(mdHoloPlanar, mdApoPlanar, 0, "%"),
+          },
+        ]
+      : []),
   ];
 
   const specItems: Array<{ label: string; value: string }> = [
@@ -698,6 +734,7 @@ export function VariantInspector({
     { label: "Boltz-2 ΔΔG", value: fmtMetric(variant.boltz2_delta_delta_g_kcal, 2, " kcal") },
     { label: "Kd Apo/Holo", value: fmtMetric(variant.boltz2_kd_ratio_apo_holo, 1, "×") },
     { label: "Shift ligand", value: fmtMetric(variant.boltz2_ligand_shift_a, 2, " Å") },
+    ...(mdSolventModel ? [{ label: "Solvant MD", value: mdSolventModel }] : []),
   ];
 
   const scoreVal = parseMetricNum(variant.composite_score);

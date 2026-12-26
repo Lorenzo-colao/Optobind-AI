@@ -139,10 +139,20 @@ export function estimateCampaignCost(
   const mdNs = Math.max(0.05, Number(cfg.md.md_ns) || 0.4);
   const mdApoMult = cfg.md.check_apo ? 2 : 1;
   const mdSimulations = cfg.md.enabled ? mdTopK * mdApoMult : 0;
-  const mdMin = cfg.md.enabled
+  const gbn2Min = cfg.md.enabled
     ? (0.6 + mdSimulations * 2.6 * (mdNs / 0.4) * (1 / gpu.parallelFactor) * 0.52) *
       Math.pow(Math.max(0.6, avgLen / 135), 1.1)
     : 0;
+  const expEnabled = cfg.md.enabled && Boolean(cfg.md.explicit_solvent_enabled);
+  const expTopK = expEnabled ? Math.min(mdTopK, Math.max(1, cfg.md.explicit_solvent_top_k ?? 2)) : 0;
+  const expSims = expEnabled ? expTopK * mdApoMult : 0;
+  const expNs = cfg.md.explicit_solvent_md_ns ?? 1.0;
+  const expParallel = gpu.vramGb >= 34 ? Math.min(2, expSims) : 1;
+  const expMin = expEnabled
+    ? (0.8 + (expSims / Math.max(1, expParallel)) * 4.2 * expNs * (1 / Math.max(0.7, gpu.parallelFactor * 0.55))) *
+      Math.pow(Math.max(0.6, avgLen / 135), 1.35)
+    : 0;
+  const mdMin = gbn2Min + expMin;
 
   const candidateSlices: Array<{ stage: StageId; label: string; minutes: number; color: string }> = [
     { stage: "boltzgen", label: "BoltzGen", minutes: bgMin, color: "#3b6ef5" },

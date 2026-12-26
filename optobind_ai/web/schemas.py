@@ -713,7 +713,12 @@ class MDConfig(_BaseCfg):
     n_frames: int = Field(default=20, ge=4, le=200, description="Nombre de snapshots analysés pour RMSD & photophysique dynamique.", json_schema_extra={"stage": "md_reporting", "group": "OpenMM MD", "advanced": True})
     check_apo: bool = Field(default=True, description="Simule aussi l'état OFF (Apo) pour ΔLig_RMSD et ΔPhoto.", json_schema_extra={"stage": "md_reporting", "group": "OpenMM MD", "advanced": False})
     deprotonate_fluorophore_phenolate: bool = Field(default=True, description="Ionise les fluorophores phénoliques acides (DFHBI/DFHO) en phénolate -O⁻ (-1) à pH ≥ 6.8.", json_schema_extra={"stage": "md_reporting", "group": "OpenMM MD", "advanced": True})
-    ecc_charge_scale: float = Field(default=0.75, ge=0.5, le=1.0, description="Facteur ECC (Electronic Continuum Correction) sur ions divalents et fluorophores ionisés en solvant implicite GBn2 (0.75 = recommandé, 1.0 = désactivé).", json_schema_extra={"stage": "md_reporting", "group": "OpenMM MD", "unit": "×", "advanced": True})
+    ecc_charge_scale: float = Field(default=0.75, ge=0.5, le=1.0, description="Facteur ECC (Electronic Continuum Correction) sur ions divalents et fluorophores ionisés (0.75 = recommandé, 1.0 = désactivé).", json_schema_extra={"stage": "md_reporting", "group": "OpenMM MD", "unit": "×", "advanced": True})
+    explicit_solvent_enabled: bool = Field(default=False, description="Valide les meilleurs finalistes en eau explicite TIP3P + NaCl 150 mM (NPT 310 K, PME) après le screening rapide GBn2 (désactivé par défaut).", json_schema_extra={"stage": "md_reporting", "group": "Eau explicite (TIP3P)", "advanced": False})
+    explicit_solvent_top_k: int = Field(default=2, ge=1, le=6, description="Nombre de finalistes (Top-K issus de GBn2) passés en eau explicite TIP3P + NaCl.", json_schema_extra={"stage": "md_reporting", "group": "Eau explicite (TIP3P)", "advanced": False})
+    explicit_solvent_md_ns: float = Field(default=1.0, ge=0.05, le=10.0, description="Durée de production NPT par état en eau explicite TIP3P (ns).", json_schema_extra={"stage": "md_reporting", "group": "Eau explicite (TIP3P)", "unit": "ns", "advanced": False})
+    explicit_solvent_ionic_strength_m: float = Field(default=0.15, ge=0.0, le=0.5, description="Force ionique NaCl en eau explicite (0.15 M = 150 mM physiologique).", json_schema_extra={"stage": "md_reporting", "group": "Eau explicite (TIP3P)", "unit": "M", "advanced": True})
+    explicit_solvent_padding_nm: float = Field(default=1.0, ge=0.7, le=1.5, description="Marge de boîte périodique d'eau TIP3P autour de la protéine (nm).", json_schema_extra={"stage": "md_reporting", "group": "Eau explicite (TIP3P)", "unit": "nm", "advanced": True})
 
 
 class CompositeScoringWeights(_BaseCfg):

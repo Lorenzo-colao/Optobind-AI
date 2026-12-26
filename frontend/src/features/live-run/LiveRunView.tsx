@@ -121,6 +121,7 @@ export function LiveRunView() {
   const setLiveJobStatus = useStudioStore((s) => s.setLiveJobStatus);
   const setLiveJobError = useStudioStore((s) => s.setLiveJobError);
   const setCurrentRunId = useStudioStore((s) => s.setCurrentRunId);
+  const setSelectedVariantId = useStudioStore((s) => s.setSelectedVariantId);
   const setActiveView = useStudioStore((s) => s.setActiveView);
 
   const [rightTab, setRightTab] = useState<RightTab>("results");
@@ -517,6 +518,13 @@ export function LiveRunView() {
   const handleOpenInExplorer = () => {
     if (!activeJobId) return;
     setCurrentRunId(activeJobId);
+    setActiveView("analytics");
+  };
+
+  const handleOpenCandidate = (variantName: string) => {
+    if (!activeJobId) return;
+    setCurrentRunId(activeJobId);
+    setSelectedVariantId(variantName);
     setActiveView("analytics");
   };
 
@@ -1399,6 +1407,7 @@ export function LiveRunView() {
                     setFilterByStage(true);
                     setRightTab("logs");
                   }}
+                  onOpenCandidate={handleOpenCandidate}
                 />
 
                 {/* Live GPU Heartbeat Strip at bottom */}

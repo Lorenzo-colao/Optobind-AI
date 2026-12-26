@@ -32,9 +32,11 @@ Architecture universelle (zéro dépendance Conda/AmberTools requise) :
 from __future__ import annotations
 
 import csv
+import json
 import logging
 import math
 import re
+import shutil
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -195,45 +197,73 @@ def compute_md_dynamic_photo_score(
     """
     Agrège la photophysique dynamique sur la trajectoire MD thermalisée à 310 K :
       - ``photo_raw_mean`` : moyenne des scores photophysiques par frame,
+      - ``twist_mean_deg`` : angle moyen de torsion du pont méthine (°, 0° = parfaitement plan),
       - ``twist_std_deg`` : écart-type temporel de l'angle de torsion méthine (rigidité TICT),
-      - ``planar_frame_frac`` : fraction de frames avec ``twist <= 25°``,
+      - ``planar_15_frac`` / ``planar_15_pct`` : fraction (%) de frames dans la fenêtre radiative
+        stricte du DFHBI (``|twist| <= 15°``),
+      - ``planar_frame_frac`` : fraction de frames quasi-planes (``|twist| <= 25°``),
       - ``photo_mean`` : score dynamique effectif modulé par la rigidité angulaire
         (un chromophore oscillant librement ``σ > 10°`` est pénalisé jusqu'à ``×0.55``).
     """
+    if not photo_scores and not twist_angles:
+        return {
+            "photo_mean": None,
+            "photo_raw_mean": None,
+            "twist_mean_deg": None,
+            "twist_std_deg": None,
+            "planar_15_frac": None,
+            "planar_15_pct": None,
+            "planar_frame_frac": None,
+        }
+    twist_mean: float | None = None
+    twist_std: float | None = None
+    planar_15_frac: float | None = None
+    planar_15_pct: float | None = None
+    planar_frac: float | None = None
+    rigidity_factor = 1.0
+    if twist_angles:
+        vals_t = [abs(float(t)) for t in twist_angles]
+        twist_mean = round(float(np.mean(vals_t)), 1)
+        planar_15_frac = round(sum(1 for t in vals_t if t <= 15.0) / len(vals_t), 3)
+        planar_15_pct = round(100.0 * planar_15_frac, 1)
+        planar_frac = round(sum(1 for t in vals_t if t <= 25.0) / len(vals_t), 2)
+        if len(vals_t) >= 2:
+            twist_std = round(float(np.std(vals_t)), 1)
+            rigidity_factor = max(0.55, min(1.0, 1.0 - max(0.0, twist_std - 10.0) / 35.0))
     if not photo_scores:
         return {
             "photo_mean": None,
             "photo_raw_mean": None,
-            "twist_std_deg": None,
-            "planar_frame_frac": None,
+            "twist_mean_deg": twist_mean,
+            "twist_std_deg": twist_std,
+            "planar_15_frac": planar_15_frac,
+            "planar_15_pct": planar_15_pct,
+            "planar_frame_frac": planar_frac,
         }
     raw_mean = float(np.mean(photo_scores))
-    twist_std: float | None = None
-    planar_frac: float | None = None
-    rigidity_factor = 1.0
-    if twist_angles:
-        planar_frac = round(sum(1 for t in twist_angles if float(t) <= 25.0) / len(twist_angles), 2)
-        if len(twist_angles) >= 2:
-            twist_std = round(float(np.std(twist_angles)), 1)
-            rigidity_factor = max(0.55, min(1.0, 1.0 - max(0.0, twist_std - 10.0) / 35.0))
     eff_mean = round(max(0.0, min(100.0, raw_mean * rigidity_factor)), 1)
     return {
         "photo_mean": eff_mean,
         "photo_raw_mean": round(raw_mean, 1),
+        "twist_mean_deg": twist_mean,
         "twist_std_deg": twist_std,
+        "planar_15_frac": planar_15_frac,
+        "planar_15_pct": planar_15_pct,
         "planar_frame_frac": planar_frac,
     }
 
 
 def compute_md_stability_score(
     *,
-    holo_prot_rmsd_a  : float | None,
-    holo_lig_rmsd_a   : float | None,
-    holo_photo_mean   : float | None = None,
-    apo_lig_rmsd_a    : float | None = None,
-    apo_photo_mean    : float | None = None,
-    holo_clashes      : int = 0,
-    scoring_weights   : dict[str, float] | None = None,
+    holo_prot_rmsd_a    : float | None,
+    holo_lig_rmsd_a     : float | None,
+    holo_photo_mean     : float | None = None,
+    apo_lig_rmsd_a      : float | None = None,
+    apo_photo_mean      : float | None = None,
+    holo_twist_mean_deg : float | None = None,
+    apo_twist_mean_deg  : float | None = None,
+    holo_clashes        : int = 0,
+    scoring_weights     : dict[str, float] | None = None,
 ) -> float:
     """
     Calcule le score **Wet-Lab Readiness MD (0–100)** à partir de la trajectoire
@@ -241,7 +271,7 @@ def compute_md_stability_score(
       - **35 pts** : rétention du fluorophore en Holo (``lig_rmsd <= 1.5 Å`` = 100%, ``>= 5.0 Å`` = 0%)
       - **25 pts** : stabilité du squelette protéique en Holo (``prot_rmsd <= 1.5 Å`` = 100%, ``>= 4.5 Å`` = 0%)
       - **20 pts** : photophysique dynamique moyenne en Holo (``photo_mean / 75``)
-      - **20 pts** : contraste dynamique ON/OFF Holo vs Apo (``Δlig_rmsd`` + ``Δphoto``)
+      - **20 pts** : contraste dynamique ON/OFF Holo vs Apo (``Δlig_rmsd``, ``Δphoto``, et ``Δtwist`` méthine)
       - Malus ``-8 pts`` par clash résiduel post-relaxation OpenMM.
     """
     def _cl(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
@@ -285,6 +315,15 @@ def compute_md_stability_score(
     ):
         delta_p = holo_photo_mean - apo_photo_mean
         dyn_parts.append(_cl(delta_p / 25.0))
+    if (
+        apo_twist_mean_deg is not None
+        and holo_twist_mean_deg is not None
+        and math.isfinite(apo_twist_mean_deg)
+        and math.isfinite(holo_twist_mean_deg)
+    ):
+        # Verrouillage planaire ON/OFF : Apo tordu (> Holo plan) => ΔTwist > 0
+        delta_tw = apo_twist_mean_deg - holo_twist_mean_deg
+        dyn_parts.append(_cl(delta_tw / 20.0))
     if dyn_parts:
         acc += w_on_off * (sum(dyn_parts) / len(dyn_parts))
         total_w += w_on_off
@@ -1125,7 +1164,7 @@ def _build_metal_ion_xml(
         mass = _METAL_MASS_BY_ELEM.get(m_el, 65.380)
         tname = f"OPTOMET_{rname}"
         ET.SubElement(at_el, "Type", name=tname, **{"class": tname}, element=m_el.capitalize(), mass=f"{mass:.3f}")
-        re_el = ET.SubElement(res_p, "Residue", name=rname)
+        re_el = ET.SubElement(res_p, "Residue", name=rname, override="1")
         ET.SubElement(re_el, "Atom", name=rname, type=tname, charge=f"{eff_chg:.4f}")
         ET.SubElement(nb_el, "Atom", type=tname, charge=f"{eff_chg:.4f}", sigma=f"{sig:.4f}", epsilon=f"{eps:.4f}")
     return ET.tostring(root, encoding="unicode")
@@ -1144,15 +1183,18 @@ def run_openmm_state_md(
     ph                   : float = 7.4,
     deprotonate_phenolate: bool = True,
     ecc_charge_scale     : float = DEFAULT_ECC_CHARGE_SCALE,
+    solvent_model        : str = "implicit_gbn2",
+    ionic_strength_m     : float = 0.15,
+    box_padding_nm       : float = 1.0,
     logger               : logging.Logger | None = None,
 ) -> dict[str, Any]:
     """
-    Exécute la **minimisation d'énergie OpenMM** puis la **Mini-MD à 310 K** en solvant
-    implicite (GBn2) avec correction de charges ECC (``0.75×`` par défaut sur ions divalents
-    et fluorophore phénolate) sur un état (Holo ou Apo) et calcule toutes les métriques :
-      - ``minimized_pdb``, ``final_pdb``, ``minimized_energy_kj``
-      - ``prot_rmsd_a``, ``lig_rmsd_a``, ``photo_mean``, ``clashes_post_min``, ``platform``
+    Exécute la **minimisation d'énergie OpenMM** puis la **Mini-MD à 310 K** sur un état
+    (Holo ou Apo) en solvant implicite (**GBn2**) ou en **eau explicite TIP3P + NaCl (NPT, PME)**,
+    avec correction de charges ECC (``0.75×`` par défaut sur ions divalents et fluorophore phénolate)
+    et suivi dynamique complet de la planarité du pont méthine (``methine_twist_deg``).
     """
+    import copy
     import io
     import openmm as mm
     import openmm.app as app
@@ -1164,6 +1206,12 @@ def run_openmm_state_md(
     _log = logger or logging.getLogger("optobind")
     out_dir.mkdir(parents=True, exist_ok=True)
     eff_ecc = max(0.5, min(1.0, float(ecc_charge_scale)))
+    is_explicit = str(solvent_model).strip().lower() in ("explicit", "explicit_tip3p", "tip3p")
+    eff_ionic_m = max(0.0, min(0.5, float(ionic_strength_m)))
+    eff_padding_nm = max(0.7, min(1.5, float(box_padding_nm)))
+    solvent_label = (
+        f"TIP3P+{int(round(eff_ionic_m * 1000))}mM" if is_explicit else "GBn2"
+    )
 
     # 1. Préparer le ligand RDKit + ionisation phénolate (-O⁻ à pH 7.4) + ECC + XML dynamique
     lig_mol, lig_resname = _build_aligned_rdkit_ligand_from_pdb(src_pdb, ligand_sdf)
@@ -1173,13 +1221,15 @@ def run_openmm_state_md(
         if phenolate_ionized:
             eff_lig_q = -1.0 * eff_ecc
             _log.info(
-                "     ↳ [OpenMM Chimie] Fluorophore %s ionisé en phénolate anionique (-O⁻, charge=%.2fe à pH %.1f | ECC %.2f×)",
+                "     ↳ [OpenMM Chimie] Fluorophore %s ionisé en phénolate anionique (-O⁻, charge=%.2fe à pH %.1f | ECC %.2f× | %s)",
                 lig_resname,
                 eff_lig_q,
                 ph,
                 eff_ecc,
+                solvent_label,
             )
     lig_xml_str = ""
+    lig_xml_neutral = ""
     lig_atom_names: list[str] = []
     if lig_mol is not None:
         lig_xml_str, lig_atom_names = build_rdkit_ligand_openmm_xml(
@@ -1187,6 +1237,12 @@ def run_openmm_state_md(
             resname=lig_resname,
             ecc_charge_scale=eff_ecc,
         )
+        if is_explicit:
+            lig_xml_neutral, _ = build_rdkit_ligand_openmm_xml(
+                lig_mol,
+                resname=lig_resname,
+                ecc_charge_scale=1.0,
+            )
 
     clean_pdb, metals_found = _write_clean_complex_pdb_for_openmm(
         src_pdb=src_pdb,
@@ -1199,84 +1255,147 @@ def run_openmm_state_md(
     if metals_found and eff_ecc < 0.999:
         metal_lbls = ",".join(sorted({m[0] for m in metals_found}))
         _log.info(
-            "     ↳ [OpenMM ECC] Correction électronique %.2f× sur %s (+%.2fe effectif en GBn2)",
+            "     ↳ [OpenMM ECC] Correction électronique %.2f× sur %s (+%.2fe effectif en %s)",
             eff_ecc,
             metal_lbls,
             2.0 * eff_ecc,
+            solvent_label,
         )
 
-    # 2. Charger le champ de force Amber14 + GBn2 implicite + XML ligand/métaux
+    # 2. Charger le champ de force Amber14 + solvant (GBn2 implicite ou TIP3P explicite)
     pdb_obj = app.PDBFile(str(clean_pdb))
     modeller = app.Modeller(pdb_obj.topology, pdb_obj.positions)
 
-    def _make_ff(include_custom_metals: bool = True, implicit_xml: str = "implicit/gbn2.xml") -> app.ForceField:
+    def _make_ff(
+        include_custom_metals: bool = True,
+        solvent_xml: str = "implicit/gbn2.xml",
+        ecc_override: float | None = None,
+        use_neutral_lig: bool = False,
+    ) -> app.ForceField:
         srcs: list[Any] = ["amber14-all.xml"]
-        if implicit_xml:
-            srcs.append(implicit_xml)
-        if lig_xml_str:
-            srcs.append(io.StringIO(lig_xml_str))
+        if solvent_xml:
+            srcs.append(solvent_xml)
+        lxml = lig_xml_neutral if (use_neutral_lig and lig_xml_neutral) else lig_xml_str
+        if lxml:
+            srcs.append(io.StringIO(lxml))
         if include_custom_metals and metals_found:
             srcs.append(
                 io.StringIO(
                     _build_metal_ion_xml(
                         {m[0] for m in metals_found},
-                        ecc_charge_scale=eff_ecc,
+                        ecc_charge_scale=eff_ecc if ecc_override is None else ecc_override,
                     )
                 )
             )
         return app.ForceField(*srcs)
 
-    ff = _make_ff(include_custom_metals=True, implicit_xml="implicit/gbn2.xml")
-    try:
-        modeller.addHydrogens(ff, pH=7.4)
+    n_waters = 0
+    n_na_ions = 0
+    n_cl_ions = 0
+    if is_explicit:
+        ff_neutral = _make_ff(
+            include_custom_metals=True,
+            solvent_xml="amber14/tip3p.xml",
+            ecc_override=1.0,
+            use_neutral_lig=True,
+        )
+        ff = _make_ff(
+            include_custom_metals=True,
+            solvent_xml="amber14/tip3p.xml",
+            ecc_override=eff_ecc,
+            use_neutral_lig=False,
+        )
+        modeller.addHydrogens(ff_neutral, pH=ph)
+        # Sauvegarder la topologie soluté exacte avant ajout de la boîte d'eau + NaCl
+        solute_topology = copy.deepcopy(modeller.topology)
+        n_solute_atoms = modeller.topology.getNumAtoms()
+        modeller.addSolvent(
+            ff_neutral,
+            model="tip3p",
+            padding=eff_padding_nm * unit.nanometer,
+            ionicStrength=eff_ionic_m * unit.molar,
+            neutralize=True,
+        )
+        for res in modeller.topology.residues():
+            if res.name == "HOH":
+                n_waters += 1
+            elif res.name == "NA":
+                n_na_ions += 1
+            elif res.name == "CL":
+                n_cl_ions += 1
+        _log.info(
+            "     ↳ [OpenMM TIP3P] Boîte périodique : %d HOH, %d Na⁺, %d Cl⁻ (%.0f mM NaCl | marge %.1f nm | %d atomes)",
+            n_waters,
+            n_na_ions,
+            n_cl_ions,
+            eff_ionic_m * 1000.0,
+            eff_padding_nm,
+            modeller.topology.getNumAtoms(),
+        )
         system = ff.createSystem(
             modeller.topology,
-            nonbondedMethod=app.CutoffNonPeriodic,
-            nonbondedCutoff=1.4 * unit.nanometer,
+            nonbondedMethod=app.PME,
+            nonbondedCutoff=1.0 * unit.nanometer,
             constraints=app.HBonds,
         )
-    except Exception:
-        # Fallback propre : GBn2 sans ions métalliques si un métal rare bloque le rayon GB
-        clean_pdb_nom, _ = _write_clean_complex_pdb_for_openmm(
-            src_pdb=src_pdb,
-            out_pdb=out_dir / "input_clean_nom.pdb",
-            lig_mol=lig_mol,
-            lig_resname=lig_resname,
-            lig_atom_names=lig_atom_names,
-            strip_metals=True,
+        system.addForce(
+            mm.MonteCarloBarostat(1.0 * unit.bar, float(temperature_k) * unit.kelvin, 25)
         )
-        pdb_obj = app.PDBFile(str(clean_pdb_nom))
-        modeller = app.Modeller(pdb_obj.topology, pdb_obj.positions)
-        ff = _make_ff(include_custom_metals=False, implicit_xml="implicit/gbn2.xml")
-        modeller.addHydrogens(ff, pH=7.4)
-        system = ff.createSystem(
-            modeller.topology,
-            nonbondedMethod=app.CutoffNonPeriodic,
-            nonbondedCutoff=1.4 * unit.nanometer,
-            constraints=app.HBonds,
-        )
+    else:
+        ff = _make_ff(include_custom_metals=True, solvent_xml="implicit/gbn2.xml")
+        try:
+            modeller.addHydrogens(ff, pH=ph)
+            system = ff.createSystem(
+                modeller.topology,
+                nonbondedMethod=app.CutoffNonPeriodic,
+                nonbondedCutoff=1.4 * unit.nanometer,
+                constraints=app.HBonds,
+            )
+        except Exception:
+            # Fallback propre : GBn2 sans ions métalliques si un métal rare bloque le rayon GB
+            clean_pdb_nom, _ = _write_clean_complex_pdb_for_openmm(
+                src_pdb=src_pdb,
+                out_pdb=out_dir / "input_clean_nom.pdb",
+                lig_mol=lig_mol,
+                lig_resname=lig_resname,
+                lig_atom_names=lig_atom_names,
+                strip_metals=True,
+            )
+            pdb_obj = app.PDBFile(str(clean_pdb_nom))
+            modeller = app.Modeller(pdb_obj.topology, pdb_obj.positions)
+            ff = _make_ff(include_custom_metals=False, solvent_xml="implicit/gbn2.xml")
+            modeller.addHydrogens(ff, pH=ph)
+            system = ff.createSystem(
+                modeller.topology,
+                nonbondedMethod=app.CutoffNonPeriodic,
+                nonbondedCutoff=1.4 * unit.nanometer,
+                constraints=app.HBonds,
+            )
+        solute_topology = modeller.topology
+        n_solute_atoms = modeller.topology.getNumAtoms()
 
     # 3. Ressorts harmoniques doux sur les liaisons métal-donneur (<= 2.85 Å) pour préserver la sphère de coordination
     atoms_list = list(modeller.topology.atoms())
+    solute_atoms = atoms_list[:n_solute_atoms]
     init_pos_nm = np.array(
-        [[p.x, p.y, p.z] for p in modeller.positions.value_in_unit(unit.nanometer)],
+        [[p.x, p.y, p.z] for p in modeller.positions[:n_solute_atoms].value_in_unit(unit.nanometer)],
         dtype=np.float64,
     )
     ca_indices = [
-        a.index for a in atoms_list
+        a.index for a in solute_atoms
         if a.name == "CA" and a.residue.name not in (lig_resname, *list(_AMBER_METAL_RESNAMES.keys()))
     ]
     lig_heavy_indices = [
-        a.index for a in atoms_list
+        a.index for a in solute_atoms
         if a.residue.name == lig_resname and a.element is not None and a.element.symbol != "H"
     ]
     metal_indices = [
-        a.index for a in atoms_list
+        a.index for a in solute_atoms
         if a.residue.name in _AMBER_METAL_RESNAMES
     ]
     if metal_indices:
         donor_indices = [
-            a.index for a in atoms_list
+            a.index for a in solute_atoms
             if a.residue.name not in (lig_resname, *list(_AMBER_METAL_RESNAMES.keys()))
             and a.element is not None and a.element.symbol in ("N", "O", "S")
             and a.name not in ("N", "C")
@@ -1292,6 +1411,22 @@ def run_openmm_state_md(
                     n_restraints += 1
         if n_restraints > 0:
             system.addForce(coord_force)
+
+    # Retenue douce soluté pour équilibrage NPT du solvant explicite (relâchée avant production)
+    pos_restraint_added = False
+    if is_explicit:
+        restraint_force = mm.CustomExternalForce(
+            "0.5 * k_restraint * periodicdistance(x, y, z, x0, y0, z0)^2"
+        )
+        restraint_force.addGlobalParameter("k_restraint", 500.0)
+        restraint_force.addPerParticleParameter("x0")
+        restraint_force.addPerParticleParameter("y0")
+        restraint_force.addPerParticleParameter("z0")
+        for idx_r in ca_indices + lig_heavy_indices + metal_indices:
+            p0 = init_pos_nm[idx_r]
+            restraint_force.addParticle(idx_r, [float(p0[0]), float(p0[1]), float(p0[2])])
+        system.addForce(restraint_force)
+        pos_restraint_added = True
 
     # 4. Sélection automatique de plateforme (CUDA > OpenCL > CPU) — dt=2 fs inconditionnellement stable
     dt_fs = 2.0
@@ -1322,22 +1457,44 @@ def run_openmm_state_md(
     sim.minimizeEnergy(maxIterations=500)
     min_state = sim.context.getState(getPositions=True, getEnergy=True)
     min_energy_kj = round(float(min_state.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole)), 1)
+    min_pos_solute = min_state.getPositions()[:n_solute_atoms]
     min_pos_a = np.array(
-        [[p.x, p.y, p.z] for p in min_state.getPositions().value_in_unit(unit.angstrom)],
+        [[p.x, p.y, p.z] for p in min_pos_solute.value_in_unit(unit.angstrom)],
         dtype=np.float64,
     )
     min_pdb = out_dir / "pred_minimized.pdb"
     with min_pdb.open("w", encoding="utf-8") as fh:
-        app.PDBFile.writeFile(modeller.topology, min_state.getPositions(), fh, keepIds=True)
+        app.PDBFile.writeFile(solute_topology, min_pos_solute, fh, keepIds=True)
     clashes_post_min = _count_clashes(min_pdb, vdw_cutoff=0.6, logger=_log)
 
-    # 6. Étape 4B : Mini-MD à 310 K (solvant implicite GBn2, HMR dt = 4 fs)
+    # 6. Étape 4B : Thermalisation + Production MD à 310 K
     sim.context.setVelocitiesToTemperature(float(temperature_k) * unit.kelvin)
     eff_md_ns = float(md_ns)
-    if plat_name not in ("CUDA", "OpenCL") and eff_md_ns > 0.005:
-        _log.info("    ▸ [OPENMM CPU] Pas de GPU CUDA détecté → durée MD plafonnée à 5 ps (au lieu de %.2f ns) pour éviter un blocage CPU.", eff_md_ns)
-        eff_md_ns = 0.005
-    steps_per_ns = int(round(1_000_000.0 / dt_fs))  # 250 000 pas/ns à dt=4 fs (HMR 3 amu)
+    if plat_name not in ("CUDA", "OpenCL"):
+        cpu_cap = 0.002 if is_explicit else 0.005
+        if eff_md_ns > cpu_cap:
+            _log.info(
+                "    ▸ [OPENMM CPU | %s] Pas de GPU CUDA détecté → durée MD plafonnée à %.0f ps (au lieu de %.2f ns) pour éviter un blocage CPU.",
+                solvent_label,
+                cpu_cap * 1000.0,
+                eff_md_ns,
+            )
+            eff_md_ns = cpu_cap
+
+    # Équilibrage court NPT de l'eau explicite avant de libérer les retenues soluté
+    if is_explicit and pos_restraint_added:
+        eq_steps = 5000 if plat_name in ("CUDA", "OpenCL") else 100  # 10 ps GPU / 0.2 ps CPU
+        sim.step(eq_steps)
+        sim.context.setParameter("k_restraint", 0.0)
+        # Re-référencer les coordonnées post-équilibrage pour la production
+        eq_state = sim.context.getState(getPositions=True)
+        min_pos_solute = eq_state.getPositions()[:n_solute_atoms]
+        min_pos_a = np.array(
+            [[p.x, p.y, p.z] for p in min_pos_solute.value_in_unit(unit.angstrom)],
+            dtype=np.float64,
+        )
+
+    steps_per_ns = int(round(1_000_000.0 / dt_fs))  # 500 000 pas/ns à dt=2 fs
     total_steps = max(200, int(round(eff_md_ns * steps_per_ns)))
     eff_frames = max(2, min(int(n_frames), max(2, total_steps // 100)))
     steps_per_frame = max(50, total_steps // eff_frames)
@@ -1347,60 +1504,114 @@ def run_openmm_state_md(
 
     prot_rmsds: list[float] = []
     lig_rmsds: list[float] = []
-    photo_scores: list[float] = []
-    twist_angles: list[float] = []
+    all_photo_scores: list[float | None] = []
+    all_twist_angles: list[float | None] = []
+    trajectory_frames: list[dict[str, Any]] = []
     snap_pdb = out_dir / "_snap_tmp.pdb"
+    dt_frame_ns = (steps_per_frame * dt_fs) / 1_000_000.0
 
     for f_i in range(eff_frames):
         sim.step(steps_per_frame)
+        # enforcePeriodicBox=False (défaut OpenMM) : trajectoire continue sans saut périodique ligand↔protéine
         st_f = sim.context.getState(getPositions=True)
+        pos_solute = st_f.getPositions()[:n_solute_atoms]
         pos_a = np.array(
-            [[p.x, p.y, p.z] for p in st_f.getPositions().value_in_unit(unit.angstrom)],
+            [[p.x, p.y, p.z] for p in pos_solute.value_in_unit(unit.angstrom)],
             dtype=np.float64,
         )
+        cur_prot_rmsd: float | None = None
+        cur_lig_rmsd: float | None = None
         if ref_ca is not None and len(ca_indices) >= 3:
             cur_ca = pos_a[ca_indices]
             R, p_m, q_m = _kabsch_align(cur_ca, ref_ca)
             aligned_ca = (cur_ca - p_m) @ R.T + q_m
-            prot_rmsds.append(float(np.sqrt(np.mean(np.sum((aligned_ca - ref_ca) ** 2, axis=1)))))
+            cur_prot_rmsd = float(np.sqrt(np.mean(np.sum((aligned_ca - ref_ca) ** 2, axis=1))))
+            prot_rmsds.append(cur_prot_rmsd)
             if ref_lig is not None and len(lig_heavy_indices) >= 3:
                 aligned_lig = (pos_a[lig_heavy_indices] - p_m) @ R.T + q_m
-                lig_rmsds.append(float(np.sqrt(np.mean(np.sum((aligned_lig - ref_lig) ** 2, axis=1)))))
+                cur_lig_rmsd = float(np.sqrt(np.mean(np.sum((aligned_lig - ref_lig) ** 2, axis=1))))
+                lig_rmsds.append(cur_lig_rmsd)
 
-        # Photophysique dynamique sur la seconde moitié (état thermalisé à 310 K)
-        if lig_heavy_indices and f_i >= eff_frames // 2:
+        # Suivi complet photophysique & planarité du pont méthine sur toute la trajectoire
+        cur_photo: float | None = None
+        cur_twist: float | None = None
+        if lig_heavy_indices:
             with snap_pdb.open("w", encoding="utf-8") as fh:
-                app.PDBFile.writeFile(modeller.topology, st_f.getPositions(), fh, keepIds=True)
+                app.PDBFile.writeFile(solute_topology, pos_solute, fh, keepIds=True)
             p_inf = analyze_fluorophore_photophysics(snap_pdb, expected_heavy_atoms=expected_heavy, logger=_log)
-            if p_inf.get("has_fluorophore") and p_inf.get("photophysics_score") is not None:
-                photo_scores.append(float(p_inf["photophysics_score"]))
+            if p_inf.get("has_fluorophore"):
+                if p_inf.get("photophysics_score") is not None:
+                    cur_photo = float(p_inf["photophysics_score"])
                 if p_inf.get("methine_twist_deg") is not None:
-                    twist_angles.append(float(p_inf["methine_twist_deg"]))
+                    cur_twist = float(p_inf["methine_twist_deg"])
+        all_photo_scores.append(cur_photo)
+        all_twist_angles.append(cur_twist)
+
+        trajectory_frames.append({
+            "frame": f_i + 1,
+            "time_ns": round((f_i + 1) * dt_frame_ns, 4),
+            "prot_rmsd_a": round(cur_prot_rmsd, 2) if cur_prot_rmsd is not None else None,
+            "lig_rmsd_a": round(cur_lig_rmsd, 2) if cur_lig_rmsd is not None else None,
+            "methine_twist_deg": round(cur_twist, 1) if cur_twist is not None else None,
+            "photo_score": round(cur_photo, 1) if cur_photo is not None else None,
+        })
 
     final_state = sim.context.getState(getPositions=True)
     final_pdb = out_dir / "pred_md_final.pdb"
     with final_pdb.open("w", encoding="utf-8") as fh:
-        app.PDBFile.writeFile(modeller.topology, final_state.getPositions(), fh, keepIds=True)
+        app.PDBFile.writeFile(solute_topology, final_state.getPositions()[:n_solute_atoms], fh, keepIds=True)
     snap_pdb.unlink(missing_ok=True)
 
-    # Moyennes sur la 2e moitié de la trajectoire (régime stationnaire à 310 K)
-    half = max(1, len(prot_rmsds) // 2)
+    # Moyennes sur la 2e moitié de la trajectoire (régime stationnaire thermalisé à 310 K)
+    half = max(1, eff_frames // 2)
     prot_mean = round(float(np.mean(prot_rmsds[half:])), 2) if prot_rmsds else None
     lig_mean = round(float(np.mean(lig_rmsds[half:])), 2) if lig_rmsds else None
-    dyn_photo = compute_md_dynamic_photo_score(photo_scores, twist_angles)
+    ss_photo = [v for v in all_photo_scores[half:] if v is not None]
+    ss_twist = [v for v in all_twist_angles[half:] if v is not None]
+    dyn_photo = compute_md_dynamic_photo_score(ss_photo, ss_twist)
     photo_mean = dyn_photo["photo_mean"]
+
+    traj_json_path = out_dir / "md_trajectory.json"
+    try:
+        traj_payload = {
+            "solvent_model": solvent_label,
+            "temperature_k": float(temperature_k),
+            "md_ns": round(eff_md_ns, 4),
+            "n_waters": n_waters,
+            "n_na_ions": n_na_ions,
+            "n_cl_ions": n_cl_ions,
+            "summary": {
+                "prot_rmsd_a": prot_mean,
+                "lig_rmsd_a": lig_mean,
+                "photo_mean": photo_mean,
+                "twist_mean_deg": dyn_photo["twist_mean_deg"],
+                "twist_std_deg": dyn_photo["twist_std_deg"],
+                "planar_15_pct": dyn_photo["planar_15_pct"],
+                "planar_frame_frac": dyn_photo["planar_frame_frac"],
+            },
+            "frames": trajectory_frames,
+        }
+        traj_json_path.write_text(json.dumps(traj_payload, indent=2), encoding="utf-8")
+    except Exception:
+        pass
 
     return {
         "minimized_pdb": min_pdb,
         "final_pdb": final_pdb,
+        "trajectory_json": traj_json_path,
         "minimized_energy_kj": min_energy_kj,
         "prot_rmsd_a": prot_mean,
         "lig_rmsd_a": lig_mean,
         "photo_mean": photo_mean,
+        "photo_twist_mean_deg": dyn_photo["twist_mean_deg"],
         "photo_twist_std_deg": dyn_photo["twist_std_deg"],
+        "photo_planar_15_frac": dyn_photo["planar_15_frac"],
+        "photo_planar_15_pct": dyn_photo["planar_15_pct"],
         "photo_planar_frac": dyn_photo["planar_frame_frac"],
         "clashes_post_min": clashes_post_min,
         "platform": plat_name,
+        "solvent_model": solvent_label,
+        "n_waters": n_waters,
         "elapsed_sec": round(time.time() - t_sim_start, 1),
     }
 
@@ -1408,6 +1619,66 @@ def run_openmm_state_md(
 # ──────────────────────────────────────────────────────────────────────────────
 # 4. Point d'entrée public Module 4 (Relaxation OpenMM + Mini-MD Holo vs Apo)
 # ──────────────────────────────────────────────────────────────────────────────
+
+def _apply_md_results_to_candidate(
+    cand: ValidationResult,
+    holo_res: dict[str, Any],
+    apo_res: dict[str, Any] | None,
+    *,
+    solvent_label: str,
+) -> tuple[float, float | None]:
+    """Applique les métriques MD (Holo + Apo) sur un ``ValidationResult`` et retourne ``(md_score, a_photo)``."""
+    h_prot = holo_res.get("prot_rmsd_a")
+    h_lig = holo_res.get("lig_rmsd_a")
+    h_photo = holo_res.get("photo_mean")
+    h_twist = holo_res.get("photo_twist_mean_deg")
+    h_twist_std = holo_res.get("photo_twist_std_deg")
+    h_planar_pct = holo_res.get("photo_planar_15_pct")
+    h_clashes = int(holo_res.get("clashes_post_min", 0))
+
+    a_lig = apo_res.get("lig_rmsd_a") if apo_res else None
+    a_photo = apo_res.get("photo_mean") if apo_res else None
+    a_twist = apo_res.get("photo_twist_mean_deg") if apo_res else None
+    a_planar_pct = apo_res.get("photo_planar_15_pct") if apo_res else None
+
+    md_score = compute_md_stability_score(
+        holo_prot_rmsd_a=h_prot,
+        holo_lig_rmsd_a=h_lig,
+        holo_photo_mean=h_photo,
+        apo_lig_rmsd_a=a_lig,
+        apo_photo_mean=a_photo,
+        holo_twist_mean_deg=h_twist,
+        apo_twist_mean_deg=a_twist,
+        holo_clashes=h_clashes,
+    )
+
+    cand.md_holo_prot_rmsd_a = h_prot
+    cand.md_holo_lig_rmsd_a = h_lig
+    cand.md_holo_photo_mean = h_photo
+    cand.md_holo_twist_mean_deg = h_twist
+    cand.md_holo_planar_pct = h_planar_pct
+    cand.md_apo_lig_rmsd_a = a_lig
+    cand.md_apo_twist_mean_deg = a_twist
+    cand.md_apo_planar_pct = a_planar_pct
+    cand.md_solvent_model = solvent_label
+    cand.md_stability_score = md_score
+
+    if h_twist_std is not None:
+        cand.metadata["md_holo_twist_std_deg"] = h_twist_std
+    if holo_res.get("photo_planar_frac") is not None:
+        cand.metadata["md_holo_planar_frac"] = holo_res["photo_planar_frac"]
+    if h_planar_pct is not None:
+        cand.metadata["md_holo_planar_15_pct"] = h_planar_pct
+    if a_planar_pct is not None:
+        cand.metadata["md_apo_planar_15_pct"] = a_planar_pct
+    cand.refresh_composite_score()
+    cand.metadata["md_clashes_post_min"] = h_clashes
+    cand.metadata["md_minimized_pdb"] = str(holo_res["minimized_pdb"])
+    cand.metadata["md_final_pdb"] = str(holo_res["final_pdb"])
+    cand.metadata["md_platform"] = holo_res.get("platform", "")
+    cand.metadata["md_solvent_model"] = solvent_label
+    return md_score, a_photo
+
 
 def run_openmm_md_validation(
     validation_results : list[ValidationResult],
@@ -1421,14 +1692,9 @@ def run_openmm_md_validation(
 ) -> list[ValidationResult]:
     """
     Exécute **Module 4 (Wet-Lab Readiness : OpenMM Relaxation + Mini-MD 310 K Holo vs Apo)**
-    sur les **Top-4 candidats (et tous les ``PASS`` jusqu'à 6)**.
-
-    - Met à jour les métriques MD sur chaque ``ValidationResult`` et dans ``metadata``.
-    - Si ``md.update_clashes_after_relax`` est vrai et qu'un candidat avait 1 clash de
-      diffusion résolu à 0 par OpenMM, consigne la résolution dans ``metadata``.
-    - Écrit un rapport dédié ``reports/md_validation.csv`` (zéro rupture sur les 74 colonnes
-      de ``report.csv``).
-    - Garanti non-bloquant si OpenMM n'est pas encore installé.
+    sur les **Top-4 candidats (et tous les ``PASS`` jusqu'à 6)** en solvant implicite **GBn2 + ECC**,
+    suivi optionnellement (si ``md.explicit_solvent_enabled = True``, OFF par défaut) d'une
+    validation finale en **eau explicite TIP3P + NaCl 150 mM (NPT, PME)** sur le Top-K finalistes.
     """
     md_cfg = cfg.get("md", {}) or {}
     if not md_cfg.get("enabled", True) or not validation_results:
@@ -1446,6 +1712,13 @@ def run_openmm_md_validation(
     deprot_phenolate = bool(md_cfg.get("deprotonate_fluorophore_phenolate", True))
     ecc_scale = max(0.5, min(1.0, float(md_cfg.get("ecc_charge_scale", DEFAULT_ECC_CHARGE_SCALE))))
 
+    explicit_enabled = bool(md_cfg.get("explicit_solvent_enabled", False))
+    explicit_top_k = max(1, min(6, int(md_cfg.get("explicit_solvent_top_k", 2))))
+    explicit_md_ns = max(0.001, float(md_cfg.get("explicit_solvent_md_ns", 1.0)))
+    explicit_ionic_m = max(0.0, min(0.5, float(md_cfg.get("explicit_solvent_ionic_strength_m", 0.15))))
+    explicit_padding_nm = max(0.7, min(1.5, float(md_cfg.get("explicit_solvent_padding_nm", 1.0))))
+    explicit_label = f"TIP3P+{int(round(explicit_ionic_m * 1000))}mM"
+
     meta = extract_biosensor_metadata(target_pdb) if (target_pdb and Path(target_pdb).is_file()) else {}
     is_biosensor = (meta.get("biosensor") is True) or (
         meta.get("biosensor") is None
@@ -1454,39 +1727,65 @@ def run_openmm_md_validation(
     do_apo = run_apo and is_biosensor
 
     logger.info(
-        "  ▸ OpenMM Relaxation + Mini-MD %.2f ns @ %.0f K (%d candidat(s) | Holo%s)",
-        md_ns, temp_k, len(selected), " + Apo" if do_apo else "",
+        "  ▸ OpenMM Relaxation + Mini-MD %.2f ns @ %.0f K (%d candidat(s) | GBn2 ECC %.2f× | Holo%s%s)",
+        md_ns,
+        temp_k,
+        len(selected),
+        ecc_scale,
+        " + Apo" if do_apo else "",
+        f" → + {explicit_label} Top-{explicit_top_k} ({explicit_md_ns:.2f} ns)" if explicit_enabled else "",
     )
 
     if dry_run:
         import random
         rows_dry: list[dict[str, Any]] = []
-        for cand in selected:
+        for idx_c, cand in enumerate(selected, 1):
             h_prot = round(random.uniform(0.8, 1.8), 2)
             h_lig = round(random.uniform(0.9, 2.1), 2)
             h_photo = round(random.uniform(62.0, 88.0), 1)
+            h_twist = round(random.uniform(5.0, 14.0), 1)
+            h_planar = round(random.uniform(75.0, 98.0), 1)
             a_lig = round(h_lig + random.uniform(1.4, 3.8), 2) if do_apo else None
             a_photo = round(max(10.0, h_photo - random.uniform(15.0, 35.0)), 1) if do_apo else None
+            a_twist = round(random.uniform(22.0, 48.0), 1) if do_apo else None
+            a_planar = round(random.uniform(5.0, 35.0), 1) if do_apo else None
+            solv_lbl = explicit_label if (explicit_enabled and idx_c <= explicit_top_k) else "GBn2"
             score = compute_md_stability_score(
                 holo_prot_rmsd_a=h_prot,
                 holo_lig_rmsd_a=h_lig,
                 holo_photo_mean=h_photo,
                 apo_lig_rmsd_a=a_lig,
                 apo_photo_mean=a_photo,
+                holo_twist_mean_deg=h_twist,
+                apo_twist_mean_deg=a_twist,
                 holo_clashes=0,
             )
             cand.md_holo_prot_rmsd_a = h_prot
             cand.md_holo_lig_rmsd_a = h_lig
             cand.md_holo_photo_mean = h_photo
+            cand.md_holo_twist_mean_deg = h_twist
+            cand.md_holo_planar_pct = h_planar
             cand.md_apo_lig_rmsd_a = a_lig
+            cand.md_apo_twist_mean_deg = a_twist
+            cand.md_apo_planar_pct = a_planar
+            cand.md_solvent_model = solv_lbl
             cand.md_stability_score = score
             cand.refresh_composite_score()
             cand.metadata["md_clashes_post_min"] = 0
             cand.metadata["md_platform"] = "DRY-RUN"
+            cand.metadata["md_solvent_model"] = solv_lbl
+            cand.metadata["md_holo_twist_std_deg"] = 3.2
             logger.info(
-                "    ✓ [DRY-RUN MD] %s | MD_Score=%.1f/100 | Holo(Prot=%.2f Å, Lig=%.2f Å, Photo=%.1f)%s",
-                cand.sequence.name, score, h_prot, h_lig, h_photo,
-                f" | Apo(Lig={a_lig:.2f} Å, ΔLig={a_lig - h_lig:+.2f} Å)" if a_lig is not None else "",
+                "    ✓ [DRY-RUN MD | %s] %s | MD_Score=%.1f/100 | Holo(Prot=%.2f Å, Lig=%.2f Å, Photo=%.1f, Twist=%.1f° [%.0f%% plan])%s",
+                solv_lbl,
+                cand.sequence.name,
+                score,
+                h_prot,
+                h_lig,
+                h_photo,
+                h_twist,
+                h_planar,
+                f" | Apo(Lig={a_lig:.2f} Å, ΔLig={a_lig - h_lig:+.2f} Å, Twist={a_twist:.1f}° [Δ{a_twist - h_twist:+.1f}°])" if (a_lig is not None and a_twist is not None) else "",
             )
             rows_dry.append(_md_row(cand, a_photo=a_photo, energy_kj=-4200.0, clashes=0, plat="DRY-RUN"))
         _write_md_report(reports_dir / "md_validation.csv", rows_dry)
@@ -1512,7 +1811,7 @@ def run_openmm_md_validation(
         except Exception:
             expected_heavy = None
 
-    # Construire toutes les tâches MD (Holo + Apo) et auto-scaler les workers sur (VRAM × longueur AA)
+    # Construire toutes les tâches MD GBn2 (Holo + Apo) et auto-scaler les workers sur (VRAM × longueur AA)
     md_jobs: list[tuple[int, ValidationResult, str, Path, bool]] = []
     for idx_c, cand in enumerate(selected, 1):
         md_jobs.append((idx_c, cand, "holo", Path(cand.pdb_path), False))
@@ -1541,7 +1840,7 @@ def run_openmm_md_validation(
     )
     if n_md_workers > 1:
         logger.info(
-            "  ⚡ [OPENMM MD BATCH] %d workers CUDA concurrents pour %d simulations (len_max=%d AA | %s %.1f/%.1f Go)",
+            "  ⚡ [OPENMM MD BATCH] %d workers CUDA concurrents pour %d simulations GBn2 (len_max=%d AA | %s %.1f/%.1f Go)",
             n_md_workers, len(md_jobs), max_seq_len, gpu_name, free_vram, total_vram,
         )
 
@@ -1549,15 +1848,21 @@ def run_openmm_md_validation(
     retry_jobs: list[tuple[int, ValidationResult, str, Path, bool]] = []
     t_all = time.time()
 
-    def _run_one_job(job: tuple[int, ValidationResult, str, Path, bool]) -> tuple[tuple[str, str], dict[str, Any] | None, str | None]:
+    def _run_one_job(
+        job: tuple[int, ValidationResult, str, Path, bool],
+        *,
+        solv_mode: str = "implicit_gbn2",
+        dur_ns: float = md_ns,
+        subdir_suffix: str = "",
+    ) -> tuple[tuple[str, str], dict[str, Any] | None, str | None]:
         _, cand, state_name, src_p, strip_m = job
-        out_sub = output_dir / cand.sequence.name / "_openmm_md" / state_name
+        out_sub = output_dir / cand.sequence.name / "_openmm_md" / f"{state_name}{subdir_suffix}"
         try:
             res = run_openmm_state_md(
                 src_pdb=src_p,
                 out_dir=out_sub,
                 ligand_sdf=ligand_file,
-                md_ns=md_ns,
+                md_ns=dur_ns,
                 temperature_k=temp_k,
                 n_frames=n_frames,
                 strip_metals=strip_m,
@@ -1565,11 +1870,23 @@ def run_openmm_md_validation(
                 ph=design_ph,
                 deprotonate_phenolate=deprot_phenolate,
                 ecc_charge_scale=ecc_scale,
+                solvent_model=solv_mode,
+                ionic_strength_m=explicit_ionic_m,
+                box_padding_nm=explicit_padding_nm,
                 logger=logger,
             )
             return (cand.sequence.name, state_name), res, None
         except Exception as exc:
             return (cand.sequence.name, state_name), None, str(exc)
+
+    def _fmt_twist_log(res: dict[str, Any]) -> str:
+        tw = res.get("photo_twist_mean_deg")
+        pl = res.get("photo_planar_15_pct")
+        if tw is None:
+            return ""
+        if pl is not None:
+            return f" | Twist={tw:.1f}° ({pl:.0f}% ≤15°)"
+        return f" | Twist={tw:.1f}°"
 
     if n_md_workers > 1:
         done_cnt = 0
@@ -1582,12 +1899,13 @@ def run_openmm_md_validation(
                 if res is not None:
                     results_by_key[key] = res
                     logger.info(
-                        "    ▸ [MD %d/%d | %s | %.1fs] %s (%s) | Prot=%s Å | Lig=%s Å | Photo=%s | Clash=%d",
+                        "    ▸ [MD %d/%d | %s | %.1fs] %s (%s) | Prot=%s Å | Lig=%s Å | Photo=%s%s | Clash=%d",
                         done_cnt, len(md_jobs), res.get("platform", "CPU"), float(res.get("elapsed_sec", 0.0)),
                         key[0], key[1],
                         f"{res['prot_rmsd_a']:.2f}" if res.get("prot_rmsd_a") is not None else "N/A",
                         f"{res['lig_rmsd_a']:.2f}" if res.get("lig_rmsd_a") is not None else "N/A",
                         f"{res['photo_mean']:.1f}" if res.get("photo_mean") is not None else "N/A",
+                        _fmt_twist_log(res),
                         int(res.get("clashes_post_min", 0)),
                     )
                 elif err and any(tok in err.lower() for tok in ("cuda", "memory", "oom", "context")):
@@ -1611,71 +1929,202 @@ def run_openmm_md_validation(
             if res is not None:
                 results_by_key[key] = res
                 logger.info(
-                    "    ▸ [MD %d/%d | %s | %.1fs] %s (%s) | Prot=%s Å | Lig=%s Å | Photo=%s | Clash=%d",
+                    "    ▸ [MD %d/%d | %s | %.1fs] %s (%s) | Prot=%s Å | Lig=%s Å | Photo=%s%s | Clash=%d",
                     idx_j, len(md_jobs), res.get("platform", "CPU"), float(res.get("elapsed_sec", 0.0)),
                     key[0], key[1],
                     f"{res['prot_rmsd_a']:.2f}" if res.get("prot_rmsd_a") is not None else "N/A",
                     f"{res['lig_rmsd_a']:.2f}" if res.get("lig_rmsd_a") is not None else "N/A",
                     f"{res['photo_mean']:.1f}" if res.get("photo_mean") is not None else "N/A",
+                    _fmt_twist_log(res),
                     int(res.get("clashes_post_min", 0)),
                 )
             else:
                 logger.warning("    ✗ [MD %d/%d] %s (%s) échoué : %s", idx_j, len(md_jobs), key[0], key[1], err)
 
-    md_rows: list[dict[str, Any]] = []
+    # Agréger les résultats GBn2 sur chaque candidat
+    cand_holo_res: dict[str, dict[str, Any]] = {}
+    cand_apo_res: dict[str, dict[str, Any] | None] = {}
+    cand_a_photo: dict[str, float | None] = {}
     dt_total = time.time() - t_all
-    for idx_c, cand in enumerate(selected, 1):
+    for cand in selected:
         holo_res = results_by_key.get((cand.sequence.name, "holo"))
         if not holo_res:
             continue
         apo_res = results_by_key.get((cand.sequence.name, "apo"))
+        _, a_photo = _apply_md_results_to_candidate(
+            cand, holo_res, apo_res, solvent_label="GBn2",
+        )
+        cand_holo_res[cand.sequence.name] = holo_res
+        cand_apo_res[cand.sequence.name] = apo_res
+        cand_a_photo[cand.sequence.name] = a_photo
 
-        h_prot = holo_res.get("prot_rmsd_a")
-        h_lig = holo_res.get("lig_rmsd_a")
-        h_photo = holo_res.get("photo_mean")
+    # Phase 4C optionnelle : Validation finale en eau explicite TIP3P + NaCl 150 mM (Top-K finalistes)
+    if explicit_enabled and cand_holo_res:
+        ranked_for_explicit = sorted(
+            [c for c in selected if c.sequence.name in cand_holo_res],
+            key=lambda c: (
+                float(c.md_stability_score if c.md_stability_score is not None else -1.0),
+                float(c.composite_score or 0.0),
+            ),
+            reverse=True,
+        )[:explicit_top_k]
+
+        exp_jobs: list[tuple[int, ValidationResult, str, Path, bool]] = []
+        for idx_e, cand in enumerate(ranked_for_explicit, 1):
+            exp_jobs.append((idx_e, cand, "holo", Path(cand.pdb_path), False))
+            if do_apo:
+                apo_pdb = output_dir / f"{cand.sequence.name}__apo" / "pred.pdb"
+                apo_src = apo_pdb if apo_pdb.is_file() else Path(cand.pdb_path)
+                exp_jobs.append((idx_e, cand, "apo", apo_src, True))
+
+        exp_workers = 2 if (has_cuda_omm and total_vram >= 34.0 and len(exp_jobs) >= 2) else 1
+        logger.info(
+            "  💧 [OPENMM EAU EXPLICITE %s] Validation NPT %.2f ns sur Top-%d finaliste(s) (%d sim., %d worker(s))",
+            explicit_label,
+            explicit_md_ns,
+            len(ranked_for_explicit),
+            len(exp_jobs),
+            exp_workers,
+        )
+
+        exp_results: dict[tuple[str, str], dict[str, Any]] = {}
+        if exp_workers > 1:
+            with ThreadPoolExecutor(max_workers=exp_workers) as pool:
+                fut_map = {
+                    pool.submit(
+                        _run_one_job,
+                        job,
+                        solv_mode="explicit_tip3p",
+                        dur_ns=explicit_md_ns,
+                        subdir_suffix="_explicit",
+                    ): job
+                    for job in exp_jobs
+                }
+                for fut in as_completed(fut_map):
+                    key, res, err = fut.result()
+                    if res is not None:
+                        exp_results[key] = res
+                        logger.info(
+                            "    💧 [TIP3P | %s | %.1fs] %s (%s) | Prot=%s Å | Lig=%s Å | Photo=%s%s | HOH=%d",
+                            res.get("platform", "CPU"),
+                            float(res.get("elapsed_sec", 0.0)),
+                            key[0],
+                            key[1],
+                            f"{res['prot_rmsd_a']:.2f}" if res.get("prot_rmsd_a") is not None else "N/A",
+                            f"{res['lig_rmsd_a']:.2f}" if res.get("lig_rmsd_a") is not None else "N/A",
+                            f"{res['photo_mean']:.1f}" if res.get("photo_mean") is not None else "N/A",
+                            _fmt_twist_log(res),
+                            int(res.get("n_waters", 0)),
+                        )
+                    else:
+                        logger.warning("    ✗ [TIP3P] %s (%s) échoué : %s", key[0], key[1], err)
+        else:
+            for job in exp_jobs:
+                key, res, err = _run_one_job(
+                    job,
+                    solv_mode="explicit_tip3p",
+                    dur_ns=explicit_md_ns,
+                    subdir_suffix="_explicit",
+                )
+                if res is not None:
+                    exp_results[key] = res
+                    logger.info(
+                        "    💧 [TIP3P | %s | %.1fs] %s (%s) | Prot=%s Å | Lig=%s Å | Photo=%s%s | HOH=%d",
+                        res.get("platform", "CPU"),
+                        float(res.get("elapsed_sec", 0.0)),
+                        key[0],
+                        key[1],
+                        f"{res['prot_rmsd_a']:.2f}" if res.get("prot_rmsd_a") is not None else "N/A",
+                        f"{res['lig_rmsd_a']:.2f}" if res.get("lig_rmsd_a") is not None else "N/A",
+                        f"{res['photo_mean']:.1f}" if res.get("photo_mean") is not None else "N/A",
+                        _fmt_twist_log(res),
+                        int(res.get("n_waters", 0)),
+                    )
+                else:
+                    logger.warning("    ✗ [TIP3P] %s (%s) échoué : %s", key[0], key[1], err)
+
+        for cand in ranked_for_explicit:
+            exp_holo = exp_results.get((cand.sequence.name, "holo"))
+            if not exp_holo:
+                continue
+            exp_apo = exp_results.get((cand.sequence.name, "apo"))
+            # Archiver les métriques GBn2 avant promotion des métriques autoritaires TIP3P
+            gbn2_score = cand.md_stability_score
+            gbn2_lig = cand.md_holo_lig_rmsd_a
+            cand.metadata["md_gbn2_stability_score"] = gbn2_score
+            cand.metadata["md_gbn2_holo_lig_rmsd_a"] = gbn2_lig
+            new_score, new_a_photo = _apply_md_results_to_candidate(
+                cand, exp_holo, exp_apo, solvent_label=explicit_label,
+            )
+            cand_holo_res[cand.sequence.name] = exp_holo
+            cand_apo_res[cand.sequence.name] = exp_apo
+            cand_a_photo[cand.sequence.name] = new_a_photo
+            # Copier les PDB finaux soluté-only + trajectoire vers _openmm_md/<state>/ pour le viewer 3D
+            for st_lbl, st_res in (("holo", exp_holo), ("apo", exp_apo)):
+                if not st_res:
+                    continue
+                dst_dir = output_dir / cand.sequence.name / "_openmm_md" / st_lbl
+                dst_dir.mkdir(parents=True, exist_ok=True)
+                for fname in ("pred_md_final.pdb", "pred_minimized.pdb", "md_trajectory.json"):
+                    src_f = Path(st_res["final_pdb"]).parent / fname
+                    if src_f.is_file():
+                        try:
+                            shutil.copy2(src_f, dst_dir / fname)
+                        except Exception:
+                            pass
+            logger.info(
+                "    ✓ [PROMU %s] %s | GBn2(Score=%s, Lig=%s Å) → %s(Score=%.1f, Lig=%s Å)",
+                explicit_label,
+                cand.sequence.name,
+                f"{gbn2_score:.1f}" if gbn2_score is not None else "N/A",
+                f"{gbn2_lig:.2f}" if gbn2_lig is not None else "N/A",
+                explicit_label,
+                new_score,
+                f"{cand.md_holo_lig_rmsd_a:.2f}" if cand.md_holo_lig_rmsd_a is not None else "N/A",
+            )
+
+    md_rows: list[dict[str, Any]] = []
+    for idx_c, cand in enumerate(selected, 1):
+        holo_res = cand_holo_res.get(cand.sequence.name)
+        if not holo_res:
+            continue
+        apo_res = cand_apo_res.get(cand.sequence.name)
+        a_photo = cand_a_photo.get(cand.sequence.name)
+
+        h_prot = cand.md_holo_prot_rmsd_a
+        h_lig = cand.md_holo_lig_rmsd_a
+        h_photo = cand.md_holo_photo_mean
+        h_twist = cand.md_holo_twist_mean_deg
+        h_planar = cand.md_holo_planar_pct
         h_clashes = int(holo_res.get("clashes_post_min", 0))
-        a_lig = apo_res.get("lig_rmsd_a") if apo_res else None
-        a_photo = apo_res.get("photo_mean") if apo_res else None
+        a_lig = cand.md_apo_lig_rmsd_a
+        a_twist = cand.md_apo_twist_mean_deg
+        md_score = float(cand.md_stability_score or 0.0)
+        solv_lbl = cand.md_solvent_model or "GBn2"
 
-        md_score = compute_md_stability_score(
-            holo_prot_rmsd_a=h_prot,
-            holo_lig_rmsd_a=h_lig,
-            holo_photo_mean=h_photo,
-            apo_lig_rmsd_a=a_lig,
-            apo_photo_mean=a_photo,
-            holo_clashes=h_clashes,
+        twist_holo_str = (
+            f", Twist={h_twist:.1f}° [{h_planar:.0f}% plan]"
+            if (h_twist is not None and h_planar is not None)
+            else (f", Twist={h_twist:.1f}°" if h_twist is not None else "")
         )
+        delta_parts: list[str] = []
+        if a_lig is not None and h_lig is not None:
+            delta_parts.append(f"Lig={a_lig:.2f} Å, ΔLig={a_lig - h_lig:+.2f} Å")
+        if a_twist is not None and h_twist is not None:
+            delta_parts.append(f"Twist={a_twist:.1f}° (Δ{a_twist - h_twist:+.1f}°)")
+        delta_str = f" | Apo({', '.join(delta_parts)})" if delta_parts else ""
 
-        cand.md_holo_prot_rmsd_a = h_prot
-        cand.md_holo_lig_rmsd_a = h_lig
-        cand.md_holo_photo_mean = h_photo
-        cand.md_apo_lig_rmsd_a = a_lig
-        cand.md_stability_score = md_score
-        if holo_res.get("photo_twist_std_deg") is not None:
-            cand.metadata["md_holo_twist_std_deg"] = holo_res["photo_twist_std_deg"]
-        if holo_res.get("photo_planar_frac") is not None:
-            cand.metadata["md_holo_planar_frac"] = holo_res["photo_planar_frac"]
-        cand.refresh_composite_score()
-        cand.metadata["md_clashes_post_min"] = h_clashes
-        cand.metadata["md_minimized_pdb"] = str(holo_res["minimized_pdb"])
-        cand.metadata["md_final_pdb"] = str(holo_res["final_pdb"])
-        cand.metadata["md_platform"] = holo_res.get("platform", "")
-
-        delta_str = (
-            f" | Apo(Lig={a_lig:.2f} Å, ΔLig={a_lig - h_lig:+.2f} Å)"
-            if (a_lig is not None and h_lig is not None)
-            else ""
-        )
         cand_elapsed = float(holo_res.get("elapsed_sec") or 0.0) + float((apo_res or {}).get("elapsed_sec") or 0.0)
         if cand_elapsed <= 0.0:
             cand_elapsed = dt_total / max(1, len(selected))
         logger.info(
-            "    ✓ [MD %d/%d | %s | %.1fs] %s | MD_Score=%.1f/100 | Holo(Prot=%s Å, Lig=%s Å, Photo=%s, Clash=%d)%s",
-            idx_c, len(selected), holo_res.get("platform", "CPU"), cand_elapsed,
+            "    ✓ [MD %d/%d | %s | %s | %.1fs] %s | MD_Score=%.1f/100 | Holo(Prot=%s Å, Lig=%s Å, Photo=%s%s, Clash=%d)%s",
+            idx_c, len(selected), solv_lbl, holo_res.get("platform", "CPU"), cand_elapsed,
             cand.sequence.name, md_score,
             f"{h_prot:.2f}" if h_prot is not None else "N/A",
             f"{h_lig:.2f}" if h_lig is not None else "N/A",
             f"{h_photo:.1f}" if h_photo is not None else "N/A",
+            twist_holo_str,
             h_clashes,
             delta_str,
         )
@@ -1712,6 +2161,17 @@ def _md_row(
         if (cand.md_holo_photo_mean is not None and a_photo is not None)
         else "N/A"
     )
+    d_twist = (
+        round(cand.md_apo_twist_mean_deg - cand.md_holo_twist_mean_deg, 1)
+        if (cand.md_apo_twist_mean_deg is not None and cand.md_holo_twist_mean_deg is not None)
+        else "N/A"
+    )
+    d_planar = (
+        round(cand.md_holo_planar_pct - cand.md_apo_planar_pct, 1)
+        if (cand.md_holo_planar_pct is not None and cand.md_apo_planar_pct is not None)
+        else "N/A"
+    )
+    h_twist_std = cand.metadata.get("md_holo_twist_std_deg")
     return {
         "variant_name": cand.sequence.name,
         "passed": str(cand.passed),
@@ -1719,9 +2179,17 @@ def _md_row(
         "md_holo_prot_rmsd_a": cand.md_holo_prot_rmsd_a if cand.md_holo_prot_rmsd_a is not None else "N/A",
         "md_holo_lig_rmsd_a": cand.md_holo_lig_rmsd_a if cand.md_holo_lig_rmsd_a is not None else "N/A",
         "md_holo_photo_mean": cand.md_holo_photo_mean if cand.md_holo_photo_mean is not None else "N/A",
+        "md_holo_twist_mean_deg": cand.md_holo_twist_mean_deg if cand.md_holo_twist_mean_deg is not None else "N/A",
+        "md_holo_twist_std_deg": h_twist_std if h_twist_std is not None else "N/A",
+        "md_holo_planar_pct": cand.md_holo_planar_pct if cand.md_holo_planar_pct is not None else "N/A",
         "md_apo_lig_rmsd_a": cand.md_apo_lig_rmsd_a if cand.md_apo_lig_rmsd_a is not None else "N/A",
+        "md_apo_twist_mean_deg": cand.md_apo_twist_mean_deg if cand.md_apo_twist_mean_deg is not None else "N/A",
+        "md_apo_planar_pct": cand.md_apo_planar_pct if cand.md_apo_planar_pct is not None else "N/A",
         "md_delta_lig_rmsd_a": d_lig,
         "md_delta_photo": d_photo,
+        "md_delta_twist_deg": d_twist,
+        "md_delta_planar_pct": d_planar,
+        "md_solvent_model": cand.md_solvent_model or "GBn2",
         "md_clashes_post_min": clashes,
         "md_minimized_energy_kj": energy_kj if energy_kj is not None else "N/A",
         "md_platform": plat,

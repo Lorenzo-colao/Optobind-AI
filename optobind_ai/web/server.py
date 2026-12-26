@@ -1464,8 +1464,13 @@ def _reconstruct_historical_logs(
                 h_photo = _safe_float_cell(mrow, "md_holo_photo_mean")
                 a_lig = _safe_float_cell(mrow, "md_apo_lig_rmsd_a")
                 d_lig = _safe_float_cell(mrow, "md_delta_lig_rmsd_a")
+                h_twist = _safe_float_cell(mrow, "md_holo_twist_mean_deg")
+                h_planar = _safe_float_cell(mrow, "md_holo_planar_pct")
+                a_twist = _safe_float_cell(mrow, "md_apo_twist_mean_deg")
                 cl = _safe_float_cell(mrow, "md_clashes_post_min")
                 plat = str(mrow.get("md_platform") or "CUDA")
+                solv = str(mrow.get("md_solvent_model") or "").strip()
+                solv_prefix = f"{solv} | " if solv else ""
                 holo_bits = []
                 if h_prot is not None:
                     holo_bits.append(f"Prot={h_prot:.2f} Å")
@@ -1473,14 +1478,23 @@ def _reconstruct_historical_logs(
                     holo_bits.append(f"Lig={h_lig:.2f} Å")
                 if h_photo is not None:
                     holo_bits.append(f"Photo={h_photo:.1f}")
+                if h_twist is not None:
+                    holo_bits.append(
+                        f"Twist={h_twist:.1f}° [{h_planar:.0f}% plan]"
+                        if h_planar is not None
+                        else f"Twist={h_twist:.1f}°"
+                    )
                 if cl is not None:
                     holo_bits.append(f"Clash={int(cl)}")
-                apo_str = ""
+                apo_bits = []
                 if a_lig is not None:
                     dl_s = f", ΔLig={d_lig:+.2f} Å" if d_lig is not None else ""
-                    apo_str = f" | Apo(Lig={a_lig:.2f} Å{dl_s})"
+                    apo_bits.append(f"Lig={a_lig:.2f} Å{dl_s}")
+                if a_twist is not None and h_twist is not None:
+                    apo_bits.append(f"Twist={a_twist:.1f}° (Δ{a_twist - h_twist:+.1f}°)")
+                apo_str = f" | Apo({', '.join(apo_bits)})" if apo_bits else ""
                 lines.append(
-                    f"00:30:00  INFO          ✓ [MD {idx_m}/{len(md_rows)} | {plat}] {vname} | "
+                    f"00:30:00  INFO          ✓ [MD {idx_m}/{len(md_rows)} | {solv_prefix}{plat}] {vname} | "
                     f"MD_Score={(md_sc if md_sc is not None else 0.0):.1f}/100 | Holo({', '.join(holo_bits)}){apo_str}"
                 )
         except Exception:
@@ -2358,6 +2372,15 @@ async def api_run_variant_diagnostics(request: Request) -> JSONResponse:
     md_map = _load_md_validation_map(run_dir)
     md_metrics = md_map.get(variant_name)
 
+    md_trajectory: dict[str, Any] = {}
+    for st_name in ("holo", "apo"):
+        tj_path = run_dir / "pdbs" / variant_name / "_openmm_md" / st_name / "md_trajectory.json"
+        if tj_path.is_file():
+            try:
+                md_trajectory[st_name] = json.loads(tj_path.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+
     seq_len = len(seq_str) if seq_str else (
         int(_safe_float(variant_row.get("sequence_length"), 0.0)) or len(per_res_plddt)
     )
@@ -2378,6 +2401,7 @@ async def api_run_variant_diagnostics(request: Request) -> JSONResponse:
         "pocket_positions": pocket_positions,
         "liability_positions": liability_positions,
         "md_metrics": md_metrics,
+        "md_trajectory": md_trajectory or None,
         "fail_reasons": variant_row.get("fail_reasons", ""),
     })
 

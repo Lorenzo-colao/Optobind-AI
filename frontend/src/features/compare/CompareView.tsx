@@ -28,7 +28,7 @@ import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import { api } from "@/api/client";
 import type { ExportFormat, StructureKind, VariantRow } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
-import { Badge, Button, PanelHeader, Skeleton, cn } from "@/ui/design-system";
+import { Button, Skeleton, cn } from "@/ui/design-system";
 import {
   COMPARE_TINTS,
   formatMetricValue,
@@ -107,6 +107,9 @@ const COMPARE_METRIC_GROUPS: Array<{ title: string; keys: string[] }> = [
       "md_apo_lig_rmsd_a",
       "md_holo_prot_rmsd_a",
       "md_holo_photo_mean",
+      "md_holo_twist_mean_deg",
+      "md_holo_planar_pct",
+      "md_delta_twist_deg",
     ],
   },
   {
@@ -572,11 +575,13 @@ function ComparativeMetricsMatrix({
   candidates,
   runId,
   rmsdByVariant,
+  loadingStructures,
   onPromoteRef,
 }: {
   candidates: VariantRow[];
   runId: string | null;
   rmsdByVariant: Record<string, number | null>;
+  loadingStructures: boolean;
   onPromoteRef: (variantName: string) => void;
 }) {
   const [onlyDiffs, setOnlyDiffs] = React.useState(false);
@@ -661,10 +666,10 @@ function ComparativeMetricsMatrix({
 
       {/* Fixed-layout table so ALL 3–4 candidate columns fit cleanly with ZERO sliced numbers */}
       <div className="min-h-0 flex-1 overflow-auto">
-        <table className="w-full table-fixed border-collapse text-[12px]">
+        <table className="w-full table-fixed border-collapse text-[12.5px]">
           <thead className="sticky top-0 z-10 bg-[var(--bg-subtle)]">
             <tr className="border-b border-[var(--border)]">
-              <th className="w-[33%] px-2.5 py-2 text-left text-[11px] font-medium text-[var(--text-muted)]">
+              <th className="w-[26%] px-3 py-2.5 text-left text-[12px] font-medium text-[var(--text-muted)]">
                 Métrique
               </th>
               {candidates.map((c, idx) => {
@@ -673,8 +678,8 @@ function ComparativeMetricsMatrix({
                 return (
                   <th
                     key={c.variant_name}
-                    className="px-2 py-2 text-right"
-                    style={{ width: `${67 / Math.max(1, candidates.length)}%` }}
+                    className="px-2 py-2.5 text-right"
+                    style={{ width: `${74 / Math.max(1, candidates.length)}%` }}
                   >
                     <div className="flex items-center justify-end gap-1">
                       <span
@@ -682,7 +687,7 @@ function ComparativeMetricsMatrix({
                         style={{ backgroundColor: tint }}
                       />
                       <span
-                        className="font-mono-num truncate text-[11px] font-semibold text-[var(--text-primary)]"
+                        className="font-mono-num truncate text-[11.5px] font-semibold text-[var(--text-primary)]"
                         title={c.variant_name}
                       >
                         #{idx + 1} {compactVariantLabel(c.variant_name, runId)}
@@ -699,26 +704,30 @@ function ComparativeMetricsMatrix({
                         </button>
                       )}
                     </div>
-                    <div className="mt-0.5 flex items-center justify-end gap-1.5 text-[10px] font-normal text-[var(--text-muted)]">
+                    <div className="mt-1 flex items-center justify-end gap-1.5 text-[11px] font-normal text-[var(--text-secondary)]">
                       {idx === 0 ? (
                         <span className="font-medium text-[var(--accent)]">Réf.</span>
                       ) : (
-                        <span className="font-mono-num truncate">
-                          {caRmsd != null ? `${caRmsd.toFixed(2)}Å` : "Δ #1"}
+                        <span className="font-mono-num whitespace-nowrap text-[var(--text-muted)]">
+                          {caRmsd != null
+                            ? `${caRmsd.toFixed(2)} Å`
+                            : loadingStructures
+                              ? "…"
+                              : "—"}
                         </span>
                       )}
                       <span
                         title={`${winCounts[idx]} meilleur(s) score(s)`}
-                        className="font-mono-num rounded bg-[var(--status-pass-soft)] px-1 py-0 text-[9.5px] font-semibold text-[var(--status-pass)]"
+                        className="font-mono-num font-semibold text-[var(--status-pass)]"
                       >
                         {winCounts[idx]}✓
                       </span>
                       {isPassed(c) ? (
-                        <span className="rounded bg-[var(--status-pass-soft)] px-1 py-0 text-[9px] font-semibold text-[var(--status-pass)]">
+                        <span className="rounded bg-[var(--status-pass-soft)] px-1.5 py-0.5 text-[10px] leading-none font-semibold text-[var(--status-pass)]">
                           PASS
                         </span>
                       ) : isValidated(c) ? (
-                        <span className="rounded bg-[var(--status-fail-soft)] px-1 py-0 text-[9px] font-semibold text-[var(--status-fail)]">
+                        <span className="rounded bg-[var(--status-fail-soft)] px-1.5 py-0.5 text-[10px] leading-none font-semibold text-[var(--status-fail)]">
                           FAIL
                         </span>
                       ) : null}
@@ -734,7 +743,7 @@ function ComparativeMetricsMatrix({
                 <tr className="border-b border-[var(--border)] bg-[var(--bg-canvas)]/70">
                   <td
                     colSpan={candidates.length + 1}
-                    className="px-2.5 py-1 text-[10px] font-semibold text-[var(--text-muted)]"
+                    className="px-3 py-1.5 text-[11px] font-semibold text-[var(--text-secondary)]"
                   >
                     {grp.title}
                   </td>
@@ -759,13 +768,13 @@ function ComparativeMetricsMatrix({
                       style={{ height: "var(--row-height)" }}
                     >
                       <td
-                        className="truncate px-2.5 text-[11.5px] text-[var(--text-secondary)]"
+                        className="truncate px-3 text-[12px] text-[var(--text-primary)]/90"
                         title={`${def.label}${def.unit ? ` (${def.unit})` : ""}`}
                       >
                         <span>{def.shortLabel ?? def.label}</span>
                         {def.unit && (
-                          <span className="ml-1 text-[10px] text-[var(--text-muted)]">
-                            {def.unit}
+                          <span className="font-mono-num ml-1.5 text-[11px] text-[var(--text-secondary)]/85">
+                            ({def.unit})
                           </span>
                         )}
                       </td>
@@ -791,14 +800,14 @@ function ComparativeMetricsMatrix({
                           <td
                             key={c.variant_name}
                             className={cn(
-                              "px-2 text-right",
-                              isBest && "bg-[var(--status-pass-soft)]/55",
+                              "px-2.5 text-right",
+                              isBest && "bg-[var(--status-pass-soft)]/50",
                             )}
                           >
-                            <div className="font-mono-num flex items-baseline justify-end gap-1">
+                            <div className="font-mono-num flex items-baseline justify-end gap-1.5">
                               <span
                                 className={cn(
-                                  "text-[12px]",
+                                  "text-[12.5px]",
                                   display === "—"
                                     ? "text-[var(--text-muted)]"
                                     : isBest
@@ -811,7 +820,7 @@ function ComparativeMetricsMatrix({
                               {delta !== null && delta !== "0" && (
                                 <span
                                   className={cn(
-                                    "text-[9.5px]",
+                                    "text-[10.5px]",
                                     deltaGood
                                       ? "text-[var(--status-pass)]"
                                       : deltaBad
@@ -862,6 +871,8 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
   const [pickerSearch, setPickerSearch] = React.useState("");
   const [rightTab, setRightTab] = React.useState<RightTab>("matrix");
   const [exporting, setExporting] = React.useState<string | null>(null);
+  const autoPopulatedRunRef = React.useRef<string | null>(null);
+  const userClearedRunRef = React.useRef<string | null>(null);
 
   const runsQuery = useQuery({
     queryKey: ["runs", mockMode],
@@ -900,6 +911,31 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
         .filter((r): r is VariantRow => r !== undefined),
     [compareSelection, rowMap],
   );
+
+  // Auto-populate Top-3 validated candidates on landing so Comparateur is immediately useful (no blank screen!)
+  React.useEffect(() => {
+    if (!currentRunId || allRows.length < 2) return;
+    if (candidates.length >= 2) {
+      autoPopulatedRunRef.current = currentRunId;
+      return;
+    }
+    if (userClearedRunRef.current === currentRunId) return;
+    if (autoPopulatedRunRef.current === currentRunId) return;
+
+    const validated = allRows.filter((r) => isValidated(r));
+    const pool = [...(validated.length >= 2 ? validated : allRows)].sort((a, b) => {
+      const pa = Number(isPassed(a));
+      const pb = Number(isPassed(b));
+      if (pa !== pb) return pb - pa;
+      return (parseNum(b.composite_score) ?? -1) - (parseNum(a.composite_score) ?? -1);
+    });
+    const pick = pool.slice(0, 3).map((r) => r.variant_name);
+    if (pick.length >= 2) {
+      autoPopulatedRunRef.current = currentRunId;
+      setCompareSelection(pick);
+      setHiddenMap({});
+    }
+  }, [currentRunId, allRows, candidates.length, setCompareSelection]);
 
   const refCandidateName = candidates[0]?.variant_name ?? null;
 
@@ -957,7 +993,7 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
       const compact = compactVariantLabel(c.variant_name, currentRunId);
       list.push({
         id: `${c.variant_name}:${stateKind}:${idx === 0 ? "ref" : refCandidateName ?? ""}`,
-        label: idx > 0 && rmsd != null ? `#${idx + 1} ${compact} (${rmsd.toFixed(1)}Å)` : `#${idx + 1} ${compact}`,
+        label: idx > 0 && rmsd != null ? `#${idx + 1} ${compact} (${rmsd.toFixed(1)} Å)` : `#${idx + 1} ${compact}`,
         pdbText,
         format: q.data.format,
         color: COMPARE_TINTS[idx % COMPARE_TINTS.length].hexNum,
@@ -1069,292 +1105,327 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[var(--bg-canvas)]">
-      <PanelHeader
-        title="Comparateur"
-        subtitle="Superposition Kabsch Cα, profil radar & alignement (2–4 candidats)"
-        actions={
-          <div className="flex items-center gap-2">
-            <select
-              value={currentRunId ?? ""}
-              onChange={(e) => setCurrentRunId(e.target.value || null)}
-              aria-label="Run pour comparaison"
-              className="ui-select font-mono-num h-[var(--control-height)] max-w-[195px] truncate whitespace-nowrap pl-3 text-[12px]"
-            >
-              {runs.length === 0 && <option value="">Aucun run</option>}
-              {runs.map((r) => (
-                <option key={r.run_id} value={r.run_id}>
-                  {r.run_id}
-                </option>
-              ))}
-            </select>
+      {/* Editorial Command Header matching all 5 other tabs */}
+      <header className="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--border)] bg-[var(--bg-surface)] px-7 py-3.5">
+        <div className="min-w-0 space-y-0.5">
+          <h1 className="font-[var(--font-display)] text-[20px] font-bold leading-tight tracking-[-0.025em] text-[var(--text-primary)]">
+            Comparateur
+          </h1>
+          <p className="truncate text-[12.5px] leading-snug text-[var(--text-secondary)]">
+            Superposition 3D alignée, radar et mutations (2–4 candidats)
+          </p>
+        </div>
 
+        <div className="flex shrink-0 items-center gap-2">
+          <select
+            value={currentRunId ?? ""}
+            onChange={(e) => {
+              userClearedRunRef.current = null;
+              autoPopulatedRunRef.current = null;
+              setCurrentRunId(e.target.value || null);
+            }}
+            aria-label="Run pour comparaison"
+            className="ui-select font-mono-num h-9 max-w-[210px] truncate pl-3 text-[12.5px]"
+          >
+            {runs.length === 0 && <option value="">Aucun run</option>}
+            {runs.map((r) => (
+              <option key={r.run_id} value={r.run_id}>
+                {r.run_id}
+              </option>
+            ))}
+          </select>
+
+          <Popover.Root>
+            <Popover.Trigger asChild>
+              <Button size="sm" variant="primary" className="h-9 px-3.5 text-[12.5px]" disabled={allRows.length === 0}>
+                <Plus className="h-3.5 w-3.5" />
+                <span>Candidats ({compareSelection.length}/4)</span>
+              </Button>
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content
+                align="end"
+                sideOffset={6}
+                className="z-50 flex max-h-[420px] w-[310px] flex-col rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-elevated)]"
+                style={{ boxShadow: "var(--shadow-popover)" }}
+              >
+                <div className="space-y-2 border-b border-[var(--border)] p-2.5">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                    <input
+                      type="text"
+                      value={pickerSearch}
+                      onChange={(e) => setPickerSearch(e.target.value)}
+                      placeholder="Filtrer un variant…"
+                      className="h-8 w-full rounded-[8px] border border-[var(--border)] bg-[var(--bg-track)] pr-2 pl-8 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        userClearedRunRef.current = null;
+                        pickTopByMetric("score");
+                      }}
+                      className="cursor-pointer rounded-[6px] border border-[var(--border)] bg-[var(--bg-control)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                    >
+                      Top-3 Score
+                    </button>
+                    {hasSwitchData && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          userClearedRunRef.current = null;
+                          pickTopByMetric("switch");
+                        }}
+                        className="cursor-pointer rounded-[6px] border border-[var(--border)] bg-[var(--bg-control)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                      >
+                        Top-3 Switch
+                      </button>
+                    )}
+                    {hasBoltz2Data && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          userClearedRunRef.current = null;
+                          pickTopByMetric("boltz2");
+                        }}
+                        className="cursor-pointer rounded-[6px] border border-[var(--border)] bg-[var(--bg-control)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                      >
+                        Top-3 Boltz-2
+                      </button>
+                    )}
+                    {hasMdData && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          userClearedRunRef.current = null;
+                          pickTopByMetric("md");
+                        }}
+                        className="cursor-pointer rounded-[6px] border border-[var(--border)] bg-[var(--bg-control)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                      >
+                        Top-3 MD
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+                  {pickerList.map((r) => {
+                    const selected = compareSelection.includes(r.variant_name);
+                    const disabled = !selected && compareSelection.length >= 4;
+                    const score = parseNum(r.composite_score);
+                    return (
+                      <button
+                        key={r.variant_name}
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => {
+                          userClearedRunRef.current = null;
+                          toggleCompareVariant(r.variant_name);
+                        }}
+                        className={cn(
+                          "flex w-full cursor-pointer items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[12px] transition-colors disabled:cursor-not-allowed disabled:opacity-45",
+                          selected
+                            ? "bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]",
+                        )}
+                      >
+                        <span
+                          className="font-mono-num truncate font-medium"
+                          title={r.variant_name}
+                        >
+                          {shortVariantLabel(r.variant_name, currentRunId)}
+                        </span>
+                        <span className="flex shrink-0 items-center gap-1.5">
+                          {score !== null && (
+                            <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
+                              {score.toFixed(1)}
+                            </span>
+                          )}
+                          {isPassed(r) && (
+                            <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-pass)]" />
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
+
+          {candidates.length >= 2 && (
             <Popover.Root>
               <Popover.Trigger asChild>
-                <Button size="sm" variant="primary" disabled={allRows.length === 0}>
-                  <Plus className="h-3.5 w-3.5" />
-                  Candidats ({compareSelection.length}/4)
+                <Button size="sm" variant="secondary" className="h-9 px-3 text-[12.5px]" disabled={exporting !== null}>
+                  {exporting ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
+                  <span>Exporter</span>
+                  <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                 </Button>
               </Popover.Trigger>
               <Popover.Portal>
                 <Popover.Content
                   align="end"
                   sideOffset={6}
-                  className="z-50 flex max-h-[420px] w-[310px] flex-col rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)]"
+                  className="z-50 w-[215px] rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5 text-[12px] text-[var(--text-primary)]"
                   style={{ boxShadow: "var(--shadow-popover)" }}
                 >
-                  <div className="space-y-2 border-b border-[var(--border)] p-2">
-                    <div className="relative">
-                      <Search className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-                      <input
-                        type="text"
-                        value={pickerSearch}
-                        onChange={(e) => setPickerSearch(e.target.value)}
-                        placeholder="Filtrer un variant..."
-                        className="h-7 w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] pr-2 pl-7 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
-                      />
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      <button
-                        type="button"
-                        onClick={() => pickTopByMetric("score")}
-                        className="cursor-pointer rounded border border-[var(--border)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
-                      >
-                        Top-3 Score
-                      </button>
-                      {hasSwitchData && (
-                        <button
-                          type="button"
-                          onClick={() => pickTopByMetric("switch")}
-                          className="cursor-pointer rounded border border-[var(--border)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
-                        >
-                          Top-3 Switch
-                        </button>
-                      )}
-                      {hasBoltz2Data && (
-                        <button
-                          type="button"
-                          onClick={() => pickTopByMetric("boltz2")}
-                          className="cursor-pointer rounded border border-[var(--border)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
-                        >
-                          Top-3 Boltz-2
-                        </button>
-                      )}
-                      {hasMdData && (
-                        <button
-                          type="button"
-                          onClick={() => pickTopByMetric("md")}
-                          className="cursor-pointer rounded border border-[var(--border)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
-                        >
-                          Top-3 MD
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
-                    {pickerList.map((r) => {
-                      const selected = compareSelection.includes(r.variant_name);
-                      const disabled = !selected && compareSelection.length >= 4;
-                      const score = parseNum(r.composite_score);
-                      return (
-                        <button
-                          key={r.variant_name}
-                          type="button"
-                          disabled={disabled}
-                          onClick={() => toggleCompareVariant(r.variant_name)}
-                          className={cn(
-                            "flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-[12px] transition-colors disabled:cursor-not-allowed disabled:opacity-45",
-                            selected
-                              ? "bg-[var(--accent-soft)] text-[var(--text-primary)]"
-                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]",
-                          )}
-                        >
-                          <span
-                            className="font-mono-num truncate font-medium"
-                            title={r.variant_name}
-                          >
-                            {shortVariantLabel(r.variant_name, currentRunId)}
-                          </span>
-                          <span className="flex shrink-0 items-center gap-1.5">
-                            {score !== null && (
-                              <span className="font-mono-num text-[10.5px] text-[var(--text-muted)]">
-                                {score.toFixed(1)}
-                              </span>
-                            )}
-                            {isPassed(r) && (
-                              <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-pass)]" />
-                            )}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleExportCompare("markdown")}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                  >
+                    <FileText className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    <span>Rapport Markdown (.md)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExportCompare("csv")}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    <span>Tableau CSV comparatif</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExportCompare("fasta")}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                  >
+                    <Dna className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    <span>Séquences FASTA</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExportCompare("pdb_zip")}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    <span>Structures PDB (.zip)</span>
+                  </button>
                 </Popover.Content>
               </Popover.Portal>
             </Popover.Root>
+          )}
 
-            {candidates.length >= 2 && (
-              <Popover.Root>
-                <Popover.Trigger asChild>
-                  <Button size="sm" variant="secondary" disabled={exporting !== null}>
-                    {exporting ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Download className="h-3.5 w-3.5" />
-                    )}
-                    <span>Exporter</span>
-                    <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
-                  </Button>
-                </Popover.Trigger>
-                <Popover.Portal>
-                  <Popover.Content
-                    align="end"
-                    sideOffset={6}
-                    className="z-50 w-[210px] rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 text-[12px] text-[var(--text-primary)]"
-                    style={{ boxShadow: "var(--shadow-popover)" }}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => handleExportCompare("markdown")}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
-                    >
-                      <FileText className="h-3.5 w-3.5 text-[var(--accent)]" />
-                      <span>Rapport Markdown (.md)</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleExportCompare("csv")}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
-                    >
-                      <Download className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                      <span>Tableau CSV comparatif</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleExportCompare("fasta")}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
-                    >
-                      <Dna className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                      <span>Séquences FASTA</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleExportCompare("pdb_zip")}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
-                    >
-                      <Download className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                      <span>Structures PDB (.zip)</span>
-                    </button>
-                  </Popover.Content>
-                </Popover.Portal>
-              </Popover.Root>
-            )}
-
-            {compareSelection.length > 0 && (
-              <Button
-                size="sm"
-                variant="subtle"
-                onClick={() => {
-                  clearCompareSelection();
-                  setHiddenMap({});
-                }}
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                Vider
-              </Button>
-            )}
-          </div>
-        }
-      />
-
-      {/* Compact Single-Row Candidate Chips Bar (État 3D now lives inside the 3D card header!) */}
-      {candidates.length > 0 && (
-        <div className="bento-card mx-6 mb-3 flex shrink-0 items-center justify-between gap-2 overflow-x-auto px-3 py-1.5">
-          <div className="flex shrink-0 items-center gap-1.5">
-            {candidates.map((c, idx) => {
-              const tint = COMPARE_TINTS[idx % COMPARE_TINTS.length].css;
-              const visible = !hiddenMap[c.variant_name];
-              const rmsd = rmsdByVariant[c.variant_name];
-              return (
-                <div
-                  key={c.variant_name}
-                  className={cn(
-                    "flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] py-1 pr-1.5 pl-2.5 text-[11.5px] transition-opacity",
-                    !visible && "opacity-50",
-                  )}
-                >
-                  <span
-                    className="h-2 w-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: tint }}
-                  />
-                  <span className="font-mono-num text-[10px] text-[var(--text-muted)]">
-                    #{idx + 1}
-                  </span>
-                  <span
-                    className="font-mono-num font-medium text-[var(--text-primary)]"
-                    title={c.variant_name}
-                  >
-                    {compactVariantLabel(c.variant_name, currentRunId)}
-                  </span>
-                  {idx === 0 ? (
-                    <span className="rounded bg-[var(--accent-soft)] px-1 text-[9.5px] font-medium text-[var(--accent)]">
-                      Réf.
-                    </span>
-                  ) : rmsd != null ? (
-                    <span
-                      title="Cα RMSD Kabsch par rapport au candidat #1"
-                      className="font-mono-num rounded bg-[var(--bg-surface)] px-1 text-[9.5px] text-[var(--text-secondary)]"
-                    >
-                      {rmsd.toFixed(2)}Å
-                    </span>
-                  ) : null}
-
-                  {idx > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => handlePromoteRef(c.variant_name)}
-                      className="cursor-pointer rounded-full p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
-                      title="Définir comme référence #1"
-                      aria-label={`Définir ${c.variant_name} comme référence`}
-                    >
-                      <Crown className="h-3 w-3" />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => toggleVisibility(c.variant_name)}
-                    className="cursor-pointer rounded-full p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    title={visible ? "Masquer en 3D" : "Afficher en 3D"}
-                    aria-label={visible ? `Masquer ${c.variant_name}` : `Afficher ${c.variant_name}`}
-                  >
-                    {visible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => toggleCompareVariant(c.variant_name)}
-                    className="cursor-pointer rounded-full p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-fail)]"
-                    title="Retirer"
-                    aria-label={`Retirer ${c.variant_name}`}
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              );
-            })}
-            {loadingStructures && (
-              <span className="flex items-center gap-1.5 pl-1 text-[11px] text-[var(--text-muted)]">
-                <Loader2 className="h-3 w-3 animate-spin text-[var(--accent)]" />
-                Kabsch…
-              </span>
-            )}
-          </div>
-          <Badge mono tone="neutral" className="shrink-0">
-            Kabsch Cα
-          </Badge>
+          {compareSelection.length > 0 && (
+            <Button
+              size="sm"
+              variant="secondary"
+              className="h-9 px-3 text-[12.5px]"
+              onClick={() => {
+                userClearedRunRef.current = currentRunId;
+                clearCompareSelection();
+                setHiddenMap({});
+              }}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Vider</span>
+            </Button>
+          )}
         </div>
-      )}
+      </header>
 
-      {/* Body */}
-      <div className="min-h-0 flex-1 overflow-hidden px-6 pb-5">
+      {/* Main Content */}
+      <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-hidden px-7 py-4">
+        {/* Clean Single-Row Candidate Chips Strip (No Kabsch truncation or triple repetition) */}
+        {candidates.length > 0 && (
+          <div className="bento-card flex shrink-0 items-center justify-between gap-3 overflow-x-auto px-3.5 py-2">
+            <div className="flex shrink-0 items-center gap-2">
+              {candidates.map((c, idx) => {
+                const tint = COMPARE_TINTS[idx % COMPARE_TINTS.length].css;
+                const visible = !hiddenMap[c.variant_name];
+                const rmsd = rmsdByVariant[c.variant_name];
+                return (
+                  <div
+                    key={c.variant_name}
+                    className={cn(
+                      "flex items-center gap-1.5 rounded-[8px] border border-[var(--border)] bg-[var(--bg-track)]/75 py-1 pr-1.5 pl-2.5 text-[12px] transition-opacity",
+                      !visible && "opacity-45",
+                    )}
+                  >
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: tint }}
+                    />
+                    <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
+                      #{idx + 1}
+                    </span>
+                    <span
+                      className="font-mono-num font-medium text-[var(--text-primary)]"
+                      title={c.variant_name}
+                    >
+                      {compactVariantLabel(c.variant_name, currentRunId)}
+                    </span>
+                    {idx === 0 ? (
+                      <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] leading-none font-semibold text-[var(--accent)]">
+                        Réf.
+                      </span>
+                    ) : rmsd != null ? (
+                      <span
+                        title="Cα RMSD par rapport au candidat #1"
+                        className="font-mono-num whitespace-nowrap text-[11px] text-[var(--text-secondary)]"
+                      >
+                        {rmsd.toFixed(2)} Å
+                      </span>
+                    ) : null}
+
+                    {idx > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handlePromoteRef(c.variant_name)}
+                        className="cursor-pointer rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+                        title="Définir comme référence #1"
+                        aria-label={`Définir ${c.variant_name} comme référence`}
+                      >
+                        <Crown className="h-3 w-3" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => toggleVisibility(c.variant_name)}
+                      className="cursor-pointer rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      title={visible ? "Masquer en 3D" : "Afficher en 3D"}
+                      aria-label={visible ? `Masquer ${c.variant_name}` : `Afficher ${c.variant_name}`}
+                    >
+                      {visible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (compareSelection.length <= 1) {
+                          userClearedRunRef.current = currentRunId;
+                        }
+                        toggleCompareVariant(c.variant_name);
+                      }}
+                      className="cursor-pointer rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-fail)]"
+                      title="Retirer"
+                      aria-label={`Retirer ${c.variant_name}`}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                );
+              })}
+              {loadingStructures && (
+                <span className="flex shrink-0 items-center gap-1.5 pl-1 whitespace-nowrap text-[11.5px] text-[var(--text-muted)]">
+                  <Loader2 className="h-3 w-3 animate-spin text-[var(--accent)]" />
+                  Alignement…
+                </span>
+              )}
+            </div>
+
+            <span className="font-mono-num shrink-0 whitespace-nowrap text-[11.5px] text-[var(--text-muted)]">
+              Alignement Kabsch Cα
+            </span>
+          </div>
+        )}
+
+        {/* Body */}
+        <div className="min-h-0 flex-1 overflow-hidden">
         {detailQuery.isLoading ? (
           <div className="grid h-full grid-cols-1 gap-4 lg:grid-cols-2">
             <Skeleton className="h-full w-full rounded-[14px]" />
@@ -1493,6 +1564,7 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
                     candidates={candidates}
                     runId={currentRunId}
                     rmsdByVariant={rmsdByVariant}
+                    loadingStructures={loadingStructures}
                     onPromoteRef={handlePromoteRef}
                   />
                 ) : rightTab === "radar" ? (
@@ -1504,6 +1576,7 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
             </Panel>
           </PanelGroup>
         )}
+        </div>
       </div>
     </div>
   );

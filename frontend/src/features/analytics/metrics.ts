@@ -120,7 +120,14 @@ export const METRIC_CATALOG: MetricDef[] = [
   { key: "md_holo_lig_rmsd_a", label: "MD Lig RMSD (Holo)", shortLabel: "MD Lig", group: "MD OpenMM", kind: "number", unit: "Å", decimals: 2, direction: "lower", isAxisCandidate: true, threshold: 3.5 },
   { key: "md_holo_prot_rmsd_a", label: "MD Prot RMSD (Holo)", shortLabel: "MD Prot", group: "MD OpenMM", kind: "number", unit: "Å", decimals: 2, direction: "lower", isAxisCandidate: true },
   { key: "md_holo_photo_mean", label: "MD Photo moy.", shortLabel: "MD Photo", group: "MD OpenMM", kind: "number", decimals: 1, direction: "higher", isAxisCandidate: true },
+  { key: "md_holo_twist_mean_deg", label: "MD Twist méthine (Holo)", shortLabel: "MD Twist", group: "MD OpenMM", kind: "number", unit: "°", decimals: 1, direction: "lower", isAxisCandidate: true, threshold: 15 },
+  { key: "md_holo_planar_pct", label: "MD Planarité ≤15° (Holo)", shortLabel: "MD Plan.", group: "MD OpenMM", kind: "number", unit: "%", decimals: 1, direction: "higher", isAxisCandidate: true },
   { key: "md_apo_lig_rmsd_a", label: "MD Lig RMSD (Apo)", shortLabel: "MD Apo", group: "MD OpenMM", kind: "number", unit: "Å", decimals: 2, direction: "higher", isAxisCandidate: true },
+  { key: "md_apo_twist_mean_deg", label: "MD Twist méthine (Apo)", shortLabel: "Apo Twist", group: "MD OpenMM", kind: "number", unit: "°", decimals: 1, direction: "higher", isAxisCandidate: true },
+  { key: "md_apo_planar_pct", label: "MD Planarité ≤15° (Apo)", shortLabel: "Apo Plan.", group: "MD OpenMM", kind: "number", unit: "%", decimals: 1, direction: "lower", isAxisCandidate: true },
+  { key: "md_delta_twist_deg", label: "MD ΔTwist (Apo − Holo)", shortLabel: "MD ΔTw.", group: "MD OpenMM", kind: "number", unit: "°", decimals: 1, direction: "higher", isAxisCandidate: true },
+  { key: "md_delta_planar_pct", label: "MD ΔPlanarité (Holo − Apo)", shortLabel: "MD ΔPl.", group: "MD OpenMM", kind: "number", unit: "%", decimals: 1, direction: "higher", isAxisCandidate: true },
+  { key: "md_solvent_model", label: "Solvant MD", shortLabel: "Solvant", group: "MD OpenMM", kind: "string" },
 
   // Interface
   { key: "sasa", label: "SASA", group: "Interface", kind: "number", unit: "Å²", decimals: 0, isAxisCandidate: true },
