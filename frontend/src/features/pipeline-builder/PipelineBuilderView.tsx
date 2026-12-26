@@ -39,6 +39,7 @@ import {
   Button,
   Dialog,
   DialogContent,
+  StudioSelect,
   cn,
 } from "@/ui/design-system";
 import { ConfigDiffModal } from "./ConfigDiffModal";
@@ -486,42 +487,41 @@ export function PipelineBuilderView() {
         className="hidden"
       />
 
-      {/* Top Editorial Command Header — Clear Primary Launch Action */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-4 border-b border-[var(--border)] bg-[var(--bg-surface)] px-7 py-4">
-        <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="font-[var(--font-display)] text-[20px] font-bold leading-tight tracking-[-0.025em] text-[var(--text-primary)]">
-              Pipeline Studio
-            </h1>
-            {toastMsg && (
-              <Badge tone={toastMsg.tone}>
-                {toastMsg.tone === "pass" ? (
-                  <CheckCircle2 className="h-3 w-3" />
-                ) : (
-                  <AlertCircle className="h-3 w-3" />
-                )}
-                {toastMsg.text}
-              </Badge>
-            )}
-            {totalErrors > 0 && (
-              <Badge tone="fail" mono>
-                <AlertCircle className="h-3 w-3" />
-                {totalErrors} erreur{totalErrors > 1 ? "s" : ""}
-              </Badge>
-            )}
-          </div>
-          <p className="text-[12.5px] leading-snug text-[var(--text-secondary)]">
-            Choisissez votre cible, ajustez les étapes actives et lancez la campagne GPU.
+      {/* Linear-style 52px Single-Line Command Header */}
+      <header className="ide-header">
+        <div className="flex min-w-0 items-center gap-3">
+          <h1 className="font-[var(--font-display)] shrink-0 text-[15.5px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+            Pipeline Studio
+          </h1>
+          <span aria-hidden="true" className="hidden h-3.5 w-px bg-[var(--border-strong)] xl:block" />
+          <p className="hidden truncate text-[12px] text-[var(--text-muted)] xl:block">
+            Configuration &amp; lancement GPU
           </p>
+          {toastMsg && (
+            <Badge tone={toastMsg.tone}>
+              {toastMsg.tone === "pass" ? (
+                <CheckCircle2 className="h-3 w-3" />
+              ) : (
+                <AlertCircle className="h-3 w-3" />
+              )}
+              {toastMsg.text}
+            </Badge>
+          )}
+          {totalErrors > 0 && (
+            <Badge tone="fail" mono>
+              <AlertCircle className="h-3 w-3" />
+              {totalErrors} erreur{totalErrors > 1 ? "s" : ""}
+            </Badge>
+          )}
         </div>
 
-        {/* Clean Launch Controls directly in Header (Zero Console Drawer!) */}
-        <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+        {/* Clean Launch Controls directly in Header */}
+        <div className="flex shrink-0 items-center gap-2">
           {isRunning && (
             <button
               type="button"
               onClick={() => setActiveView("live-run")}
-              className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-[9px] bg-[var(--accent-soft)] px-3 text-[12.5px] font-medium text-[var(--accent)] transition-opacity hover:opacity-90"
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[6px] bg-[var(--accent-soft)] px-2.5 text-[12px] font-medium text-[var(--accent)] transition-opacity hover:opacity-90"
             >
               <Activity className="h-3.5 w-3.5 animate-pulse" />
               <span>Run en cours →</span>
@@ -559,7 +559,7 @@ export function PipelineBuilderView() {
           {/* Tidy Config & Presets Menu */}
           <Popover.Root>
             <Popover.Trigger asChild>
-              <Button variant="secondary" size="sm" className="h-9 px-3 text-[12.5px]">
+              <Button variant="secondary" size="sm" className="h-8 px-2.5 text-[12px]">
                 <MoreHorizontal className="h-3.5 w-3.5" />
                 <span>Config</span>
                 <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
@@ -661,7 +661,7 @@ export function PipelineBuilderView() {
           <Button
             variant="primary"
             size="sm"
-            className="h-9 px-4 text-[13px] font-semibold"
+            className="h-8 px-3.5 text-[12px] font-semibold"
             onClick={handleLaunch}
             disabled={launching || totalErrors > 0}
           >
@@ -675,11 +675,11 @@ export function PipelineBuilderView() {
         </div>
       </header>
 
-      {/* Main Content */}
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden px-7 py-4">
+      {/* Main Content — Edge-to-Edge Scientific IDE */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {/* Launch Error Banner (only visible on launch failure, with quick Colab action if relevant) */}
         {launchError && (
-          <div className="flex shrink-0 items-center justify-between gap-3 rounded-[10px] border border-[var(--status-fail)]/30 bg-[var(--status-fail-soft)] px-4 py-2.5 text-[12.5px] text-[var(--status-fail)]">
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--status-fail)]/30 bg-[var(--status-fail-soft)] px-6 py-2 text-[12.5px] text-[var(--status-fail)]">
             <div className="flex min-w-0 items-center gap-2">
               <AlertCircle className="h-4 w-4 shrink-0" />
               <span className="truncate">{launchError}</span>
@@ -707,8 +707,8 @@ export function PipelineBuilderView() {
           </div>
         )}
 
-        {/* Unified Single-Surface Campaign Setup Ribbon */}
-        <section className="bento-card shrink-0 overflow-hidden">
+        {/* Unified Single-Surface Campaign Setup Ribbon (flush hairline strip) */}
+        <section className="shrink-0 overflow-hidden border-b border-[var(--border)] bg-[var(--bg-surface)]">
           <div className="grid grid-cols-1 divide-y divide-[var(--border)]/70 lg:grid-cols-12 lg:divide-x lg:divide-y-0">
             {/* Segment 1 (6 cols): Target PDB & Fluorophore SDF */}
             <div className="flex flex-col justify-between gap-3 px-5 py-4 lg:col-span-6">
@@ -725,32 +725,29 @@ export function PipelineBuilderView() {
                   name="inputs.target"
                   render={({ field }) => {
                     const curVal = String(field.value ?? "");
-                    const hasCur = targets.some((t) => t.path === curVal);
+                    const targetOpts = targets.map((t) => ({ value: t.path, label: t.name }));
+                    if (curVal && !targetOpts.some((o) => o.value === curVal)) {
+                      targetOpts.unshift({ value: curVal, label: curVal.split(/[\\/]/).pop() || curVal });
+                    }
                     return (
-                      <label className="min-w-0">
+                      <div className="min-w-0">
                         <span className="mb-1 flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-muted)]">
                           <Target className="h-3 w-3 text-[var(--accent)]" />
                           Cible PDB
                         </span>
-                        <select
-                          value={hasCur ? curVal : ""}
-                          onChange={(e) => {
-                            if (e.target.value) field.onChange(e.target.value);
+                        <StudioSelect
+                          value={curVal}
+                          onValueChange={(v) => {
+                            if (v) field.onChange(v);
                           }}
-                          className="ui-select font-mono-num h-9 w-full truncate px-2.5 text-[12.5px]"
-                        >
-                          {!hasCur && (
-                            <option value="">
-                              {curVal ? curVal.split(/[\\/]/).pop() : "— Choisir PDB —"}
-                            </option>
-                          )}
-                          {targets.map((t) => (
-                            <option key={t.path} value={t.path}>
-                              {t.name}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
+                          placeholder="— Choisir PDB —"
+                          searchPlaceholder="Filtrer les PDB…"
+                          ariaLabel="Cible PDB"
+                          className="font-mono-num h-9 w-full text-[12.5px]"
+                          popoverClassName="w-[260px]"
+                          options={targetOpts}
+                        />
+                      </div>
                     );
                   }}
                 />
@@ -760,29 +757,30 @@ export function PipelineBuilderView() {
                   name="inputs.ligand"
                   render={({ field }) => {
                     const curVal = String(field.value ?? "");
-                    const hasCur = ligands.some((l) => l.path === curVal);
+                    const ligOpts = [
+                      { value: "", label: "Auto (embarqué PDB)" },
+                      ...ligands.map((l) => ({ value: l.path, label: l.name })),
+                    ];
+                    if (curVal && !ligOpts.some((o) => o.value === curVal)) {
+                      ligOpts.splice(1, 0, { value: curVal, label: curVal.split(/[\\/]/).pop() || curVal });
+                    }
                     return (
-                      <label className="min-w-0">
+                      <div className="min-w-0">
                         <span className="mb-1 flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-muted)]">
                           <FlaskConical className="h-3 w-3 text-[var(--status-pass)]" />
                           Fluorophore SDF
                         </span>
-                        <select
-                          value={hasCur ? curVal : ""}
-                          onChange={(e) => field.onChange(e.target.value)}
-                          className="ui-select font-mono-num h-9 w-full truncate px-2.5 text-[12.5px]"
-                        >
-                          <option value="">Auto (embarqué PDB)</option>
-                          {curVal && !hasCur && (
-                            <option value={curVal}>{curVal.split(/[\\/]/).pop()}</option>
-                          )}
-                          {ligands.map((l) => (
-                            <option key={l.path} value={l.path}>
-                              {l.name}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
+                        <StudioSelect
+                          value={curVal}
+                          onValueChange={(v) => field.onChange(v)}
+                          placeholder="Auto (embarqué PDB)"
+                          searchPlaceholder="Filtrer les ligands…"
+                          ariaLabel="Fluorophore SDF"
+                          className="font-mono-num h-9 w-full text-[12.5px]"
+                          popoverClassName="w-[250px]"
+                          options={ligOpts}
+                        />
+                      </div>
                     );
                   }}
                 />
@@ -801,33 +799,30 @@ export function PipelineBuilderView() {
                 </span>
               </div>
 
-              <label className="min-w-0">
+              <div className="min-w-0">
                 <span className="mb-1 block text-[11.5px] font-medium text-[var(--text-muted)]">
                   Profil ou preset
                 </span>
-                <select
+                <StudioSelect
                   value={unifiedProfileValue}
-                  onChange={(e) => handleUnifiedProfileChange(e.target.value)}
-                  aria-label="Choisir un profil de campagne ou un preset"
-                  className="ui-select h-9 w-full truncate px-2.5 text-[12.5px] font-medium"
-                >
-                  <option value="">Personnalisé</option>
-                  <optgroup label="Profils rapides">
-                    <option value="profile:express">Express — 3 squelettes</option>
-                    <option value="profile:standard">Standard — 6 squelettes</option>
-                    <option value="profile:a100_prod">Production — 12 squelettes</option>
-                  </optgroup>
-                  {presets.length > 0 && (
-                    <optgroup label="Presets enregistrés">
-                      {presets.map((p) => (
-                        <option key={p.id} value={`preset:${p.id}`}>
-                          {p.name}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                </select>
-              </label>
+                  onValueChange={handleUnifiedProfileChange}
+                  ariaLabel="Choisir un profil de campagne ou un preset"
+                  placeholder="Personnalisé"
+                  className="h-9 w-full text-[12.5px] font-medium"
+                  popoverClassName="w-[290px]"
+                  options={[
+                    { value: "", label: "Personnalisé" },
+                    { value: "profile:express", label: "Express", meta: "3 sq.", group: "Profils rapides" },
+                    { value: "profile:standard", label: "Standard", meta: "6 sq.", group: "Profils rapides" },
+                    { value: "profile:a100_prod", label: "Production", meta: "12 sq.", group: "Profils rapides" },
+                    ...presets.map((p) => ({
+                      value: `preset:${p.id}`,
+                      label: p.name,
+                      group: "Presets enregistrés",
+                    })),
+                  ]}
+                />
+              </div>
             </div>
 
             {/* Segment 3 (2 cols): Minimal Calibrated Duration & Auto-VRAM Readout */}
@@ -861,8 +856,8 @@ export function PipelineBuilderView() {
           </div>
         </section>
 
-        {/* Main 2-Column Full-Height Configuration Workspace (Zero Console Clutter!) */}
-        <div className="flex min-h-0 flex-1 gap-4 overflow-hidden">
+        {/* Main 2-Column Full-Height Configuration Workspace (Edge-to-Edge IDE) */}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
           <div className="hidden h-full w-[248px] shrink-0 md:block xl:w-[272px]">
             <PipelineDag
               selectedStage={selectedStage}
@@ -873,7 +868,7 @@ export function PipelineBuilderView() {
             />
           </div>
 
-          <div className="bento-card flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)]">
             <ParameterPanel
               form={form}
               selectedStage={selectedStage}

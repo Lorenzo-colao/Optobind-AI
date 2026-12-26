@@ -3,6 +3,7 @@ import * as echarts from "echarts";
 import { Award } from "lucide-react";
 import type { VariantRow } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
+import { editorialTooltipBase, EDITORIAL_CHART_FONT } from "@/ui/charts/chartTheme";
 import { cn } from "@/ui/design-system";
 import { COMPARE_TINTS, parseNum, readThemeColors } from "../analytics/metrics";
 
@@ -231,24 +232,14 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
     if (!chart) return;
     const c = readThemeColors();
 
-    const chartFont = '"Inter Variable", "Inter", system-ui, -apple-system, sans-serif';
+    const chartFont = EDITORIAL_CHART_FONT;
     const option: echarts.EChartsOption = {
       animation: true,
       animationDuration: 220,
       backgroundColor: "transparent",
       tooltip: {
+        ...editorialTooltipBase(theme, c.textPrimary),
         trigger: "item",
-        confine: true,
-        backgroundColor: c.bgSurface,
-        borderColor: c.border,
-        borderWidth: 1,
-        padding: [10, 12],
-        extraCssText: "border-radius: 12px; box-shadow: 0 12px 32px rgba(15,23,42,0.16);",
-        textStyle: {
-          color: c.textPrimary,
-          fontSize: 12,
-          fontFamily: chartFont,
-        },
         formatter: (params: unknown) => {
           const p = params as { dataIndex?: number };
           const item = typeof p.dataIndex === "number" ? seriesPayload[p.dataIndex] : null;

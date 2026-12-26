@@ -59,24 +59,28 @@ export function CommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/55 pt-[12vh] backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/65 pt-[12vh] backdrop-blur-[6px]"
       onMouseDown={() => setOpen(false)}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Palette de commandes"
-        className="w-[min(92vw,540px)] overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)]"
+        className="w-[min(92vw,560px)] overflow-hidden rounded-[11px] border border-[var(--border-strong)] bg-[var(--bg-elevated)]/90 shadow-[var(--shadow-popover)] backdrop-blur-2xl"
+        style={{ animation: "popover-glide-in 150ms cubic-bezier(0.22, 1, 0.36, 1) forwards" }}
         onMouseDown={(e) => e.stopPropagation()}
       >
         <Command label="Palette de commandes OptoBind Studio">
-          <div className="flex items-center gap-2 border-b border-[var(--border)] px-3">
-            <Search className="h-4 w-4 text-[var(--text-muted)]" />
+          <div className="flex items-center gap-2.5 border-b border-[var(--border)] px-3.5">
+            <Search className="h-4 w-4 text-[var(--accent)]" />
             <Command.Input
               autoFocus
               placeholder="Aller vers une vue, un run, un preset ou une action..."
-              className="h-11 w-full bg-transparent text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+              className="h-12 w-full bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
             />
+            <kbd className="font-mono-num shrink-0 rounded-[5px] border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] shadow-[0_1px_0_rgba(0,0,0,0.35)]">
+              ESC
+            </kbd>
           </div>
           <Command.List className="max-h-[340px] overflow-y-auto p-2">
             <Command.Empty className="py-6 text-center text-[12px] text-[var(--text-muted)]">

@@ -1,49 +1,51 @@
-/* OptoBind Studio v3 — Modern Analytics Design Tokens (Setproduct-inspired) */
+/* OptoBind Studio v4 — Obsidian Precision Design Tokens (Linear × Vercel × Chai Discovery) */
 
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* Deep midnight obsidian ground with elevated navy-slate Bento cards */
-  --bg-canvas: #090c11;
-  --bg-rail: #0e111a;
-  --bg-surface: #111520;
-  --bg-subtle: #161c2a;
-  --bg-hover: #1d2538;
-  --bg-elevated: #151b29;
+  /* True neutral obsidian & graphite ground (zero muddy blue tint — lets 3D proteins explode) */
+  --bg-canvas: #09090b;
+  --bg-rail: #0c0d10;
+  --bg-surface: #111216;
+  --bg-subtle: #15171c;
+  --bg-hover: #1c1f26;
+  --bg-elevated: #17191f;
 
-  /* Tactile control hierarchy (recessed tracks < cards < raised buttons/active pills) */
-  --bg-track: #0b0f18;
-  --bg-pill-active: #1f283c;
-  --bg-control: #171f30;
-  --bg-control-hover: #202a40;
+  /* Tactile control hierarchy (recessed tracks < surfaces < raised pills/controls) */
+  --bg-track: #0b0c0f;
+  --bg-pill-active: #20232b;
+  --bg-control: #17191f;
+  --bg-control-hover: #21242d;
 
-  --border: rgba(135, 165, 220, 0.13);
-  --border-strong: rgba(135, 165, 220, 0.25);
+  /* Razor-sharp neutral 1px white hairlines */
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
 
-  --text-primary: #f1f5ff;
-  --text-secondary: #cbd5e8;
-  --text-muted: #8292b0;
+  /* Crisp neutral ink hierarchy */
+  --text-primary: #f4f4f7;
+  --text-secondary: #b4bac7;
+  --text-muted: #767d8d;
 
-  /* Luminous Cobalt / Sapphire Blue accent (matched to dark screenshot) */
-  --accent: #6da3ff;
-  --accent-solid: #3b6ef5;
-  --accent-hover: #4e7ef7;
-  --accent-soft: rgba(59, 110, 245, 0.18);
+  /* Surgical Sapphire primary accent + Optical Emerald fluorescence status */
+  --accent: #60a5fa;
+  --accent-solid: #2563eb;
+  --accent-hover: #3b82f6;
+  --accent-soft: rgba(59, 130, 246, 0.15);
   --accent-ink: #ffffff;
 
-  /* Tactile shadows & subtle top specular highlights */
-  --shadow-btn-primary: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 2px rgba(0, 0, 0, 0.45), 0 6px 16px -6px rgba(59, 110, 245, 0.55);
-  --shadow-btn-secondary: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.35);
-  --shadow-pill-active: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 1px 3px rgba(0, 0, 0, 0.48);
+  /* Specular micro-highlights — flat precision, no muddy glow */
+  --shadow-btn-primary: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 2px rgba(0, 0, 0, 0.55);
+  --shadow-btn-secondary: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-pill-active: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 1px 2px rgba(0, 0, 0, 0.45);
 
-  /* Crisp semantic statuses (Mint-Aqua PASS, Warm Gold WARN, Coral-Rose FAIL) */
-  --status-pass: #38d9c0;
-  --status-pass-soft: rgba(56, 217, 192, 0.14);
+  /* Crisp optical semantic statuses (Fluorescence Emerald PASS, Warm Amber WARN, Coral FAIL) */
+  --status-pass: #34d399;
+  --status-pass-soft: rgba(52, 211, 153, 0.13);
   --status-warn: #f5b742;
-  --status-warn-soft: rgba(245, 183, 66, 0.15);
-  --status-fail: #f66282;
-  --status-fail-soft: rgba(246, 98, 130, 0.16);
+  --status-warn-soft: rgba(245, 183, 66, 0.14);
+  --status-fail: #fb7185;
+  --status-fail-soft: rgba(251, 113, 133, 0.14);
 
   /* Scientific data encoding (AlphaFold pLDDT standard) */
   --plddt-very-high: #3b82f6;
@@ -51,73 +53,81 @@
   --plddt-low: #facc15;
   --plddt-very-low: #fb923c;
 
-  /* Crisp dark card border + deep shadow elevation */
-  --card-border: rgba(125, 155, 210, 0.13);
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.45), 0 10px 28px -14px rgba(0, 0, 0, 0.65);
-  --shadow-popover: 0 20px 46px -12px rgba(0, 0, 0, 0.78);
-  --molstar-bg: #121622;
+  /* Flat hairline-declared elevation with subtle Linear/Raycast 1px specular top catch-light */
+  --card-border: rgba(255, 255, 255, 0.08);
+  --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --header-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.025) 0%, transparent 100%);
+  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --shadow-popover: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 18px 44px -10px rgba(0, 0, 0, 0.84), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --molstar-bg: #0a0b0e;
+  --cinema-glass-bg: rgba(13, 14, 18, 0.78);
+  --cinema-glass-border: rgba(255, 255, 255, 0.11);
 }
 
 [data-theme="light"] {
   color-scheme: light;
 
-  /* Airy cool-alabaster ground with pure white floating Bento cards */
-  --bg-canvas: #f3f5f9;
+  /* Swiss porcelain alabaster ground with pure crisp white surfaces */
+  --bg-canvas: #f7f8fa;
   --bg-rail: #ffffff;
   --bg-surface: #ffffff;
-  --bg-subtle: #f5f7fb;
-  --bg-hover: #eef2f8;
+  --bg-subtle: #f4f5f7;
+  --bg-hover: #eceef2;
   --bg-elevated: #ffffff;
 
   /* Tactile control hierarchy in light mode */
-  --bg-track: #edf0f7;
+  --bg-track: #eef0f4;
   --bg-pill-active: #ffffff;
   --bg-control: #ffffff;
-  --bg-control-hover: #f8fafd;
+  --bg-control-hover: #f8f9fb;
 
-  --border: #e5e9f2;
-  --border-strong: #cfd7e6;
+  --border: rgba(15, 23, 42, 0.10);
+  --border-strong: rgba(15, 23, 42, 0.19);
 
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
+  --text-primary: #09090b;
+  --text-secondary: #373d49;
+  --text-muted: #646c7d;
 
-  /* Crisp Cobalt-Indigo primary accent */
-  --accent: #3b6ef5;
-  --accent-solid: #3b6ef5;
-  --accent-hover: #2d5ce0;
-  --accent-soft: rgba(59, 110, 245, 0.10);
+  /* Crisp surgical Cobalt primary accent */
+  --accent: #2563eb;
+  --accent-solid: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.10);
   --accent-ink: #ffffff;
 
-  --shadow-btn-primary: inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 1px 2px rgba(15, 23, 42, 0.14), 0 6px 14px -6px rgba(59, 110, 245, 0.45);
-  --shadow-btn-secondary: 0 1px 2px rgba(15, 23, 42, 0.05);
-  --shadow-pill-active: 0 1px 3px rgba(15, 23, 42, 0.10), 0 1px 1px rgba(15, 23, 42, 0.04);
+  --shadow-btn-primary: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 1px 2px rgba(15, 23, 42, 0.15);
+  --shadow-btn-secondary: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-pill-active: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 1px 2px rgba(15, 23, 42, 0.09);
 
   --status-pass: #059669;
-  --status-pass-soft: rgba(5, 150, 105, 0.10);
+  --status-pass-soft: rgba(5, 150, 105, 0.11);
   --status-warn: #d97706;
   --status-warn-soft: rgba(217, 119, 6, 0.11);
   --status-fail: #e11d48;
-  --status-fail-soft: rgba(225, 29, 72, 0.10);
+  --status-fail-soft: rgba(225, 29, 72, 0.11);
 
-  --card-border: rgba(15, 23, 42, 0.04);
-  --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.04), 0 6px 20px -8px rgba(15, 23, 42, 0.08);
-  --shadow-popover: 0 16px 38px -10px rgba(15, 23, 42, 0.16);
-  --molstar-bg: #f8fafc;
+  --card-border: rgba(15, 23, 42, 0.10);
+  --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --header-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.95) 0%, rgba(247, 248, 250, 0.35) 100%);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-popover: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 14px 36px -8px rgba(15, 23, 42, 0.15), 0 0 0 1px rgba(15, 23, 42, 0.05);
+  --molstar-bg: #f6f7f9;
+  --cinema-glass-bg: rgba(255, 255, 255, 0.88);
+  --cinema-glass-border: rgba(15, 23, 42, 0.12);
 }
 
 /* Generous breathing density tokens */
 [data-density="comfort"] {
-  --row-height: 40px;
-  --panel-pad: 20px;
-  --panel-gap: 18px;
-  --control-height: 34px;
+  --row-height: 38px;
+  --panel-pad: 18px;
+  --panel-gap: 14px;
+  --control-height: 32px;
 }
 
 [data-density="compact"] {
-  --row-height: 30px;
+  --row-height: 29px;
   --panel-pad: 12px;
-  --panel-gap: 12px;
+  --panel-gap: 10px;
   --control-height: 28px;
 }
 
@@ -125,7 +135,7 @@
   --font-display: "Plus Jakarta Sans Variable", "Inter Variable", system-ui, -apple-system, sans-serif;
   --font-sans: "Inter Variable", "Inter", system-ui, -apple-system, sans-serif;
   --font-mono: "Geist Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
-  --radius-sm: 9px;
-  --radius-md: 14px;
-  --radius-lg: 18px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
 }

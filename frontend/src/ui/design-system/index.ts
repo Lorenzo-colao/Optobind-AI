@@ -8,3 +8,5 @@ export { Dialog, DialogTrigger, DialogClose, DialogContent } from "./Dialog";
 export { ErrorBoundary } from "./ErrorBoundary";
 export { Skeleton } from "./Skeleton";
 export { PanelHeader } from "./PanelHeader";
+export { StudioSelect, type StudioSelectOption, type StudioSelectProps } from "./StudioSelect";
+export { SpotlightSurface } from "./SpotlightSurface";

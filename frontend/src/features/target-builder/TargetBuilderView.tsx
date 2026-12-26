@@ -59,6 +59,7 @@ export interface TargetViewerSlotProps {
   filename: string;
   highlightedResidue: number | null;
   focusTarget?: MolstarFocusTarget | null;
+  topOverlay?: React.ReactNode;
 }
 
 export interface TargetBuilderViewProps {
@@ -681,21 +682,22 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
         className="hidden"
       />
 
-      {/* Editorial Command Header matching Pipeline Studio & Live Run */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-4 border-b border-[var(--border)] bg-[var(--bg-surface)] px-7 py-4">
-        <div className="min-w-0 space-y-1">
-          <h1 className="font-[var(--font-display)] text-[20px] font-bold leading-tight tracking-[-0.025em] text-[var(--text-primary)]">
+      {/* Linear-style 52px Single-Line Command Header */}
+      <header className="ide-header">
+        <div className="flex min-w-0 items-center gap-3">
+          <h1 className="font-[var(--font-display)] shrink-0 text-[15.5px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
             Cible &amp; Contigs
           </h1>
-          <p className="text-[12.5px] leading-snug text-[var(--text-secondary)]">
-            Préparez votre structure cible et son fluorophore avant de lancer la campagne.
+          <span aria-hidden="true" className="hidden h-3.5 w-px bg-[var(--border-strong)] sm:block" />
+          <p className="hidden truncate text-[12px] text-[var(--text-muted)] sm:block">
+            Préparation PDB, site métallique &amp; fluorophore
           </p>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2.5">
+        <div className="flex shrink-0 items-center gap-2">
           <Popover.Root>
             <Popover.Trigger asChild>
-              <Button variant="secondary" size="sm" className="h-9 px-3 text-[12.5px]">
+              <Button variant="secondary" size="sm" className="h-8 px-2.5 text-[12px]">
                 <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
                 <span>Templates</span>
                 <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
@@ -705,7 +707,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
               <Popover.Content
                 align="end"
                 sideOffset={6}
-                className="z-50 w-[300px] space-y-1 rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-2 text-[12.5px]"
+                className="z-50 w-[300px] space-y-1 rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-2 text-[12.5px]"
                 style={{ boxShadow: "var(--shadow-popover)" }}
               >
                 <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]">
@@ -716,7 +718,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                     key={tpl.id}
                     type="button"
                     onClick={() => applyTemplate(tpl)}
-                    className="flex w-full cursor-pointer flex-col gap-0.5 rounded-[8px] px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                    className="flex w-full cursor-pointer flex-col gap-0.5 rounded-[7px] px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
                   >
                     <span className="font-semibold text-[var(--text-primary)]">{tpl.name}</span>
                     <span className="text-[11.5px] text-[var(--text-muted)]">{tpl.subtitle}</span>
@@ -729,7 +731,7 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
           <Button
             variant="primary"
             size="sm"
-            className="h-9 px-4 text-[13px] font-semibold"
+            className="h-8 px-3.5 text-[12px] font-semibold"
             onClick={handleApplyToPipeline}
             disabled={!source.trim()}
           >
@@ -739,13 +741,13 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
         </div>
       </header>
 
-      {/* Main 2-Column Workspace */}
-      <div className="flex min-h-0 flex-1 gap-4 overflow-hidden px-7 py-4">
+      {/* Main 2-Column Edge-to-Edge Workspace */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* LEFT COLUMN: Clean 3-Step Guided Builder */}
         {!focus3D && (
-          <section className="bento-card flex h-full min-h-0 w-[440px] shrink-0 flex-col overflow-hidden">
-            {/* Numbered Stepper Header */}
-            <div className="shrink-0 border-b border-[var(--border)] px-4 py-3">
+          <section className="flex h-full min-h-0 w-[430px] shrink-0 flex-col overflow-hidden border-r border-[var(--border)] bg-[var(--bg-surface)]">
+            {/* Numbered Stepper Header with animated 2px progress hairline */}
+            <div className="relative shrink-0 border-b border-[var(--border)] px-4 py-3">
               <div className="seg-track grid w-full grid-cols-3">
                 {WIZARD_STEPS.map((s) => {
                   const active = step === s.id;
@@ -788,6 +790,17 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                     </button>
                   );
                 })}
+              </div>
+              <div className="absolute right-0 bottom-0 left-0 h-[2px] bg-transparent">
+                <div
+                  className={cn(
+                    "h-full transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                    buildResult
+                      ? "bg-gradient-to-r from-[#2563eb] to-[#34d399]"
+                      : "bg-[var(--accent)]",
+                  )}
+                  style={{ width: `${(step / 3) * 100}%` }}
+                />
               </div>
             </div>
 
@@ -1514,80 +1527,10 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
           </section>
         )}
 
-        {/* RIGHT COLUMN: Live 3D Viewport + Geometry Audit */}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3.5 overflow-hidden">
-          {/* Live 3D Preview Card — Single-Line Header */}
-          <section className="bento-card flex min-h-0 flex-1 flex-col overflow-hidden">
-            <div className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--border)] px-4">
-              <div className="flex min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap">
-                <span
-                  className="font-mono-num max-w-[200px] truncate text-[13px] font-semibold text-[var(--text-primary)]"
-                  title={previewFilename}
-                >
-                  {previewFilename}
-                </span>
-                {geomReport.nResidues > 0 && (
-                  <span className="font-mono-num text-[12px] text-[var(--text-muted)]">
-                    · {geomReport.nResidues} AA
-                  </span>
-                )}
-                {geomReport.metals.length > 0 && (
-                  <span className="font-mono-num text-[12px] font-medium text-[var(--accent)]">
-                    · {metalPretty} (CN {geomReport.metals[0].bonds.length})
-                  </span>
-                )}
-                {geomReport.ligands.length > 0 && (
-                  <span className="font-mono-num text-[12px] text-[var(--text-secondary)]">
-                    · {geomReport.ligands[0].resname}
-                  </span>
-                )}
-                {geomReport.metalToLigandCenterA !== null && (
-                  <span
-                    className={cn(
-                      "font-mono-num text-[12px] font-semibold",
-                      geomReport.couplingStatus === "optimal"
-                        ? "text-[var(--status-pass)]"
-                        : geomReport.couplingStatus === "close"
-                          ? "text-[var(--status-fail)]"
-                          : "text-[var(--status-warn)]",
-                    )}
-                    title="Distance centre métal ↔ fluorophore (optimal : 5.0–10.5 Å)"
-                  >
-                    · d(M↔L) {geomReport.metalToLigandCenterA.toFixed(1)} Å
-                  </span>
-                )}
-              </div>
-
-              <div className="flex shrink-0 items-center gap-1">
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  className="h-7 w-7"
-                  disabled={!previewText}
-                  onClick={handleDownloadPreview}
-                  title="Télécharger ce PDB"
-                  aria-label="Télécharger PDB"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                </Button>
-                <Button
-                  size="icon"
-                  variant={focus3D ? "primary" : "ghost"}
-                  className="h-7 w-7"
-                  onClick={() => setFocus3D((v) => !v)}
-                  title={focus3D ? "Afficher l'assistant à gauche" : "Plein écran 3D"}
-                  aria-label={focus3D ? "Afficher l'assistant" : "Plein écran 3D"}
-                >
-                  {focus3D ? (
-                    <Minimize2 className="h-3.5 w-3.5" />
-                  ) : (
-                    <Maximize2 className="h-3.5 w-3.5" />
-                  )}
-                </Button>
-              </div>
-            </div>
-
-            <div className="relative min-h-[240px] flex-1 overflow-hidden p-2">
+        {/* RIGHT COLUMN: Full-Bleed Immersive Cinema 3D Viewport (+44px) + Hairline Geometry Audit */}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)]">
+          <section className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <div className="relative min-h-[260px] flex-1 overflow-hidden">
               {viewerSlot ? (
                 viewerSlot({
                   pdbText: previewText,
@@ -1595,6 +1538,73 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                   filename: previewFilename,
                   highlightedResidue,
                   focusTarget,
+                  topOverlay: (
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <div className="cinema-glass flex h-[30px] min-w-0 max-w-[240px] items-center gap-1.5 overflow-hidden rounded-[8px] px-2 text-[11px] whitespace-nowrap 2xl:max-w-[340px]">
+                        <span
+                          className="font-mono-num max-w-[90px] truncate font-semibold text-[var(--text-primary)] 2xl:max-w-[140px]"
+                          title={previewFilename}
+                        >
+                          {previewFilename}
+                        </span>
+                        {geomReport.nResidues > 0 && (
+                          <span className="font-mono-num hidden shrink-0 text-[var(--text-muted)] 2xl:inline">
+                            · {geomReport.nResidues} AA
+                          </span>
+                        )}
+                        {geomReport.metals.length > 0 && (
+                          <span className="font-mono-num shrink-0 font-medium text-[var(--accent)]">
+                            · {metalPretty} (CN {geomReport.metals[0].bonds.length})
+                          </span>
+                        )}
+                        {geomReport.metalToLigandCenterA !== null && (
+                          <span
+                            className={cn(
+                              "font-mono-num shrink-0 font-semibold",
+                              geomReport.couplingStatus === "optimal"
+                                ? "text-[var(--status-pass)]"
+                                : geomReport.couplingStatus === "close"
+                                  ? "text-[var(--status-fail)]"
+                                  : "text-[var(--status-warn)]",
+                            )}
+                            title="Distance centre métal ↔ fluorophore (optimal : 5.0–10.5 Å)"
+                          >
+                            · {geomReport.metalToLigandCenterA.toFixed(1)} Å
+                          </span>
+                        )}
+                      </div>
+                      <div className="cinema-glass flex h-[30px] shrink-0 items-center gap-0.5 rounded-[8px] px-1">
+                        <button
+                          type="button"
+                          disabled={!previewText}
+                          onClick={handleDownloadPreview}
+                          title="Télécharger ce PDB"
+                          aria-label="Télécharger PDB"
+                          className="inline-flex h-[24px] w-[24px] cursor-pointer items-center justify-center rounded-[6px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-40"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFocus3D((v) => !v)}
+                          title={focus3D ? "Afficher l'assistant à gauche" : "Plein écran 3D"}
+                          aria-label={focus3D ? "Afficher l'assistant" : "Plein écran 3D"}
+                          className={cn(
+                            "inline-flex h-[24px] w-[24px] cursor-pointer items-center justify-center rounded-[6px] transition-colors",
+                            focus3D
+                              ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+                          )}
+                        >
+                          {focus3D ? (
+                            <Minimize2 className="h-3.5 w-3.5" />
+                          ) : (
+                            <Maximize2 className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  ),
                 })
               ) : (
                 <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
@@ -1607,10 +1617,10 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
             </div>
           </section>
 
-          {/* Collapsible 3-Tab Geometry Audit Card */}
+          {/* Collapsible 3-Tab Geometry Audit Drawer (flush hairline top border) */}
           <section
             className={cn(
-              "bento-card flex shrink-0 flex-col overflow-hidden transition-all",
+              "flex shrink-0 flex-col overflow-hidden border-t border-[var(--border)] bg-[var(--bg-surface)] transition-all",
               auditOpen ? "h-[212px]" : "h-auto",
             )}
           >
@@ -1698,16 +1708,38 @@ export function TargetBuilderView({ viewerSlot }: TargetBuilderViewProps) {
                               {b.atomName}
                             </td>
                             <td className="font-mono-num py-1.5 pr-3 text-right">
-                              <span
-                                className={cn(
-                                  "font-semibold",
-                                  b.status === "ideal"
-                                    ? "text-[var(--status-pass)]"
-                                    : "text-[var(--status-warn)]",
-                                )}
-                              >
-                                {b.distanceA.toFixed(2)} Å
-                              </span>
+                              <div className="ml-auto inline-flex items-center gap-2">
+                                <span
+                                  className="relative hidden h-[4px] w-14 overflow-hidden rounded-full bg-[var(--border-strong)]/50 sm:inline-block"
+                                  title="Zone de coordination idéale : 2.0–2.6 Å"
+                                >
+                                  <span
+                                    className="absolute inset-y-0 bg-[var(--status-pass)]/30"
+                                    style={{ left: "16%", width: "50%" }}
+                                  />
+                                  <span
+                                    className={cn(
+                                      "absolute top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full",
+                                      b.status === "ideal"
+                                        ? "bg-[var(--status-pass)]"
+                                        : "bg-[var(--status-warn)]",
+                                    )}
+                                    style={{
+                                      left: `${Math.max(4, Math.min(96, ((b.distanceA - 1.8) / 1.2) * 100))}%`,
+                                    }}
+                                  />
+                                </span>
+                                <span
+                                  className={cn(
+                                    "font-semibold",
+                                    b.status === "ideal"
+                                      ? "text-[var(--status-pass)]"
+                                      : "text-[var(--status-warn)]",
+                                  )}
+                                >
+                                  {b.distanceA.toFixed(2)} Å
+                                </span>
+                              </div>
                             </td>
                             <td className="py-1.5 text-right">
                               <Crosshair className="ml-auto h-3.5 w-3.5 text-[var(--accent)]" />

@@ -759,7 +759,7 @@ export function ParameterPanel({
                     {stage.id === "boltzgen" &&
                       !onlyModified &&
                       (!needle || "longueur min_length max_length aa".includes(needle)) && (
-                        <div className="rounded-[12px] border border-[var(--border)]/80 bg-[var(--bg-subtle)]/35 px-5 py-4">
+                        <div className="rounded-[8px] border border-[var(--border)] bg-[var(--bg-subtle)]/40 px-4 py-3.5">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center gap-1.5">
                               <span className="text-[13px] font-medium text-[var(--text-primary)]">
@@ -823,7 +823,7 @@ export function ParameterPanel({
                           key={groupName}
                           className={cn("space-y-3.5", gIdx > 0 && "border-t border-[var(--border)]/60 pt-5")}
                         >
-                          <div className="text-[12px] font-semibold tracking-[-0.005em] text-[var(--text-secondary)]">
+                          <div className="text-[11px] font-semibold tracking-[0.04em] text-[var(--text-muted)] uppercase">
                             {groupName}
                           </div>
                           {inputFields.length > 0 && (

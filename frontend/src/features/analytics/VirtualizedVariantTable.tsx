@@ -23,7 +23,7 @@ import {
 import type { VariantRow } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
 import { plddtColor } from "@/features/viewer-3d/molstarLoader";
-import { Badge, cn } from "@/ui/design-system";
+import { cn } from "@/ui/design-system";
 import {
   COMPARE_TINTS,
   METRIC_CATALOG,
@@ -203,6 +203,23 @@ export function VirtualizedVariantTable({
   const [colSearch, setColSearch] = React.useState("");
 
   const scrollParentRef = React.useRef<HTMLDivElement | null>(null);
+  const [hasRightOverflow, setHasRightOverflow] = React.useState(false);
+
+  React.useEffect(() => {
+    const el = scrollParentRef.current;
+    if (!el) return;
+    const sync = () => {
+      setHasRightOverflow(el.scrollWidth - el.clientWidth - el.scrollLeft > 4);
+    };
+    sync();
+    el.addEventListener("scroll", sync, { passive: true });
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(sync) : null;
+    ro?.observe(el);
+    return () => {
+      el.removeEventListener("scroll", sync);
+      ro?.disconnect();
+    };
+  }, [columnVisibility, rows.length]);
 
   const rowHeight = density === "compact" ? 26 : 34;
 
@@ -334,7 +351,7 @@ export function VirtualizedVariantTable({
                 </div>
                 {hasMd && (
                   <span
-                    className="font-mono-num shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[9.5px] leading-none font-semibold text-[var(--accent)]"
+                    className="font-mono-num shrink-0 rounded-[4px] border border-[var(--accent)]/35 px-1 py-0.5 text-[9px] leading-none font-semibold tracking-[0.03em] text-[var(--accent)]"
                     title="Trajectoire MD OpenMM 310 K disponible"
                   >
                     MD
@@ -347,31 +364,56 @@ export function VirtualizedVariantTable({
           if (def.key === "passed") {
             const passed = isPassed(r);
             const validated = isValidated(r);
-            if (passed) return <Badge tone="pass">PASS</Badge>;
-            if (validated) return <Badge tone="fail">FAIL</Badge>;
-            return <Badge tone="neutral">Pend.</Badge>;
+            if (passed) {
+              return (
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.02em] text-[var(--status-pass)]">
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-pass)] shadow-[0_0_6px_var(--status-pass)]" />
+                  <span>PASS</span>
+                </span>
+              );
+            }
+            if (validated) {
+              return (
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium tracking-[0.02em] text-[var(--status-fail)]/85">
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-fail)]/85" />
+                  <span>FAIL</span>
+                </span>
+              );
+            }
+            return (
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full border border-[var(--text-muted)]/60" />
+                <span>Pend.</span>
+              </span>
+            );
           }
 
           if (def.key === "composite_score") {
             const n = parseNum(val);
             const txt = formatMetricValue(def, val);
             const pct = n !== null ? Math.max(0, Math.min(100, n)) : 0;
+            const passed = isPassed(r);
             return (
-              <div className="relative flex w-full items-center justify-end overflow-hidden rounded-[3px] px-1.5 py-0.5">
-                {n !== null && n > 0 && (
-                  <div
-                    className="pointer-events-none absolute inset-y-0 left-0 rounded-[3px] bg-[var(--accent)]/15"
-                    style={{ width: `${pct}%` }}
-                  />
-                )}
+              <div className="flex w-full flex-col items-end justify-center gap-1">
                 <span
                   className={cn(
-                    "font-mono-num relative z-10 text-[12px] font-semibold",
+                    "font-mono-num text-[12px] leading-none font-semibold",
                     txt === "—" ? "text-[var(--text-muted)]" : "text-[var(--text-primary)]",
                   )}
                 >
                   {txt}
                 </span>
+                {n !== null && n > 0 && (
+                  <span className="block h-[2px] w-full overflow-hidden rounded-full bg-[var(--border-strong)]/55">
+                    <span
+                      className={cn(
+                        "block h-full rounded-full transition-[width] duration-200",
+                        passed ? "bg-[var(--status-pass)]" : "bg-[var(--accent)]",
+                      )}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </span>
+                )}
               </div>
             );
           }
@@ -511,29 +553,29 @@ export function VirtualizedVariantTable({
 
   return (
     <div className={cn("flex h-full min-h-0 flex-col bg-[var(--bg-surface)]", className)}>
-      {/* ONE unified, self-explanatory table header: Search/Filters on left + "Colonnes : Essentiel ▾" on right */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+      {/* ONE unified 40px single-row table header: Search/Filters on left + compact Columns picker on right */}
+      <div className="flex h-[40px] shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border)] bg-[var(--bg-surface)] px-3">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {toolbarLeft}
 
           {compareSelection.length > 0 && (
-            <div className="flex shrink-0 items-center gap-1 rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] py-0.5 pr-1 pl-2 text-[11px] text-[var(--accent)]">
+            <div className="flex shrink-0 items-center gap-1 rounded-[5px] border border-[var(--accent)]/35 bg-[var(--accent-soft)] py-0.5 pr-1 pl-1.5 text-[10.5px] text-[var(--accent)]">
               <GitCompareArrows className="h-3 w-3" />
               <span className="font-mono-num font-medium">{compareSelection.length}/4</span>
               {compareSelection.length >= 2 && (
                 <button
                   type="button"
                   onClick={() => setActiveView("compare")}
-                  className="ml-0.5 inline-flex cursor-pointer items-center gap-0.5 rounded-full bg-[var(--accent)] px-1.5 py-0 text-[10px] font-medium text-white hover:bg-[var(--accent-hover)]"
+                  className="ml-0.5 inline-flex cursor-pointer items-center gap-0.5 rounded-[4px] bg-[var(--accent-solid)] px-1.5 py-0.5 text-[10px] leading-none font-medium text-white hover:bg-[var(--accent-hover)]"
                 >
-                  Comparer
+                  <span className="hidden 2xl:inline">Comparer</span>
                   <ArrowRight className="h-2.5 w-2.5" />
                 </button>
               )}
               <button
                 type="button"
                 onClick={clearCompareSelection}
-                className="cursor-pointer rounded-full p-0.5 hover:bg-[var(--accent)]/20"
+                className="cursor-pointer rounded p-0.5 hover:bg-[var(--accent)]/20"
                 title="Effacer la sélection"
                 aria-label="Effacer la sélection"
               >
@@ -544,19 +586,19 @@ export function VirtualizedVariantTable({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          {/* Unified Columns & Presets Menu — crystal clear label "Colonnes : Essentiel ▾" */}
+          {/* Compact Columns & Presets Menu */}
           <Popover.Root>
             <Popover.Trigger asChild>
               <button
                 type="button"
-                className="pill-toggle h-8 px-2.5 text-[11.5px]"
+                className="pill-toggle h-7 px-2 text-[11px]"
                 title="Choisir les colonnes affichées dans le tableau"
               >
-                <Columns3 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                <span className="text-[var(--text-muted)]">Colonnes :</span>
+                <Columns3 className="h-3 w-3 text-[var(--text-muted)]" />
+                <span className="hidden text-[var(--text-muted)] 2xl:inline">Colonnes :</span>
                 <span className="font-medium text-[var(--text-primary)]">
                   {activePreset === "custom"
-                    ? `${visibleCount} choisies`
+                    ? `${visibleCount} col.`
                     : COLUMN_PRESETS.find((p) => p.id === activePreset)?.label ?? "Essentiel"}
                 </span>
                 <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
@@ -686,8 +728,15 @@ export function VirtualizedVariantTable({
         </div>
       </div>
 
-      {/* Virtualized scroll container with clear horizontal slider */}
-      <div ref={scrollParentRef} className="table-scroll-x min-h-0 flex-1 overflow-auto">
+      {/* Virtualized scroll container with right-edge scroll fade so edge columns never hard-chop */}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        {hasRightOverflow && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 right-0 bottom-[10px] z-20 w-7 bg-gradient-to-l from-[var(--bg-surface)] via-[var(--bg-surface)]/65 to-transparent"
+          />
+        )}
+        <div ref={scrollParentRef} className="table-scroll-x min-h-0 flex-1 overflow-auto">
         <div style={{ width: totalWidth, minWidth: "100%" }}>
           {/* Sticky Header */}
           <div
@@ -753,7 +802,9 @@ export function VirtualizedVariantTable({
                     onDoubleClick={() => onRowDoubleClick?.(row.original)}
                     className={cn(
                       "absolute top-0 left-0 flex w-full cursor-pointer items-center border-b border-[var(--border)]/65 transition-colors duration-100",
-                      isSelected ? "bg-[var(--accent-soft)]" : "hover:bg-[var(--bg-hover)]",
+                      isSelected
+                        ? "bg-[var(--accent-soft)]/75 before:absolute before:inset-y-0 before:left-0 before:w-[2px] before:bg-[var(--accent)]"
+                        : "hover:bg-[var(--bg-hover)]/75",
                     )}
                     style={{
                       height: "var(--row-height)",
@@ -774,6 +825,7 @@ export function VirtualizedVariantTable({
               })}
             </div>
           )}
+        </div>
         </div>
       </div>
     </div>

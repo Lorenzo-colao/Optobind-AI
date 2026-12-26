@@ -11,6 +11,7 @@ import {
   readRenderedValueBounds,
   type ValueBounds2D,
 } from "@/ui/charts/ctrlWheelZoom";
+import { editorialSplitLine, editorialTooltipBase, EDITORIAL_CHART_FONT } from "@/ui/charts/chartTheme";
 import { cn } from "@/ui/design-system";
 import {
   AXIS_CANDIDATES,
@@ -462,7 +463,7 @@ export function ScatterParetoChart({
       };
     });
 
-    const chartFont = '"Inter Variable", "Inter", system-ui, -apple-system, sans-serif';
+    const chartFont = EDITORIAL_CHART_FONT;
     const markLineData: Array<Record<string, unknown>> = [];
     if (xThreshold !== null && mainPoints.length > 0) {
       markLineData.push({
@@ -510,18 +511,8 @@ export function ScatterParetoChart({
         left: 58,
       },
       tooltip: {
+        ...editorialTooltipBase(theme, c.textPrimary),
         trigger: "item",
-        confine: true,
-        backgroundColor: c.bgSurface,
-        borderColor: c.border,
-        borderWidth: 1,
-        padding: [10, 12],
-        extraCssText: "border-radius: 12px; box-shadow: 0 12px 32px rgba(15,23,42,0.16);",
-        textStyle: {
-          color: c.textPrimary,
-          fontSize: 12,
-          fontFamily: chartFont,
-        },
         formatter: (params: unknown) => {
           const p = params as {
             data?: { variantName?: string; value?: number[]; passed?: boolean; colorRaw?: unknown };
@@ -581,7 +572,7 @@ export function ScatterParetoChart({
         splitNumber: 5,
         axisLine: { lineStyle: { color: c.border, width: 1 } },
         axisTick: { show: false },
-        splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.55 } },
+        splitLine: editorialSplitLine(theme),
         axisLabel: { ...axisLabelStyle, margin: 10, formatter: formatAxisTick },
       },
       yAxis: {
@@ -596,7 +587,7 @@ export function ScatterParetoChart({
         splitNumber: 5,
         axisLine: { show: false },
         axisTick: { show: false },
-        splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.55 } },
+        splitLine: editorialSplitLine(theme),
         axisLabel: { ...axisLabelStyle, margin: 10, formatter: formatAxisTick },
       },
       visualMap: isBooleanColor

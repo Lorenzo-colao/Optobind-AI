@@ -4,6 +4,7 @@ import { RotateCcw } from "lucide-react";
 import type { VariantRow } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
 import { attachCtrlWheelZoom, isRangeZoomed } from "@/ui/charts/ctrlWheelZoom";
+import { editorialSplitLine, editorialTooltipBase, EDITORIAL_CHART_FONT } from "@/ui/charts/chartTheme";
 import { cn } from "@/ui/design-system";
 import { parseNum, readThemeColors } from "./metrics";
 
@@ -175,7 +176,11 @@ function MiniHistogram({
     if (!chart) return;
     const c = readThemeColors();
 
-    const chartFont = '"Inter Variable", "Inter", system-ui, -apple-system, sans-serif';
+    const chartFont = EDITORIAL_CHART_FONT;
+    const barGradient = new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+      { offset: 0, color: c.accent },
+      { offset: 1, color: theme === "dark" ? "rgba(96, 165, 250, 0.35)" : "rgba(37, 99, 235, 0.45)" },
+    ]);
     const option: echarts.EChartsOption = {
       animation: false,
       backgroundColor: "transparent",
@@ -196,15 +201,10 @@ function MiniHistogram({
         },
       ],
       tooltip: {
+        ...editorialTooltipBase(theme, c.textPrimary),
         trigger: "axis",
         axisPointer: { type: "shadow" },
-        confine: true,
-        backgroundColor: c.bgSurface,
-        borderColor: c.border,
-        borderWidth: 1,
         padding: [6, 10],
-        extraCssText: "border-radius: 10px; box-shadow: 0 8px 24px rgba(15,23,42,0.14);",
-        textStyle: { color: c.textPrimary, fontSize: 11, fontFamily: chartFont },
       },
       xAxis: {
         type: "category",
@@ -225,7 +225,7 @@ function MiniHistogram({
         splitNumber: 3,
         axisLine: { show: false },
         axisTick: { show: false },
-        splitLine: { lineStyle: { color: c.border, opacity: 0.55, type: "dashed" } },
+        splitLine: editorialSplitLine(theme),
         axisLabel: {
           color: c.textMuted,
           fontSize: 10.5,
@@ -240,7 +240,7 @@ function MiniHistogram({
           barGap: "-100%",
           barCategoryGap: "18%",
           data: hist.allCounts,
-          itemStyle: { color: c.borderStrong, opacity: 0.35, borderRadius: [3, 3, 0, 0] },
+          itemStyle: { color: c.borderStrong, opacity: 0.3, borderRadius: [3, 3, 0, 0] },
           z: 1,
         },
         {
@@ -248,7 +248,7 @@ function MiniHistogram({
           type: "bar",
           barCategoryGap: "18%",
           data: hist.filteredCounts,
-          itemStyle: { color: c.accent, opacity: 0.92, borderRadius: [3, 3, 0, 0] },
+          itemStyle: { color: barGradient, borderRadius: [3, 3, 0, 0] },
           z: 2,
           markLine:
             hist.thresholdIndex >= 0
@@ -287,7 +287,7 @@ function MiniHistogram({
   };
 
   return (
-    <div className="flex min-h-[140px] min-w-0 flex-1 flex-col rounded-[10px] border border-[var(--border)]/70 bg-[var(--bg-subtle)]/35 p-2.5">
+    <div className="flex min-h-[140px] min-w-0 flex-1 flex-col rounded-[7px] border border-[var(--border)] bg-[var(--bg-subtle)]/40 p-2.5">
       <div className="mb-1 flex items-center justify-between gap-1.5">
         <div className="flex min-w-0 items-center gap-1.5">
           <span className="truncate text-[11.5px] font-semibold text-[var(--text-primary)]">

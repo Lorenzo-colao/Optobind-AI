@@ -3,6 +3,7 @@ import * as echarts from "echarts";
 import { Activity } from "lucide-react";
 import type { VariantDiagnostics } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
+import { editorialSplitLine, editorialTooltipBase, EDITORIAL_CHART_FONT } from "@/ui/charts/chartTheme";
 import { cn } from "@/ui/design-system";
 import { readThemeColors } from "../analytics/metrics";
 
@@ -13,7 +14,7 @@ export interface MdTrajectoryChartProps {
   className?: string;
 }
 
-const CHART_FONT = '"Inter Variable", "Inter", system-ui, -apple-system, sans-serif';
+const CHART_FONT = EDITORIAL_CHART_FONT;
 
 export function MdTrajectoryChart({ trajectory, className }: MdTrajectoryChartProps) {
   const theme = useStudioStore((s) => s.theme);
@@ -76,8 +77,14 @@ export function MdTrajectoryChart({ trajectory, className }: MdTrajectoryChartPr
         symbol: "circle",
         symbolSize: 5,
         data: holoData,
-        lineStyle: { color: c.pass, width: 2.2 },
+        lineStyle: { color: c.pass, width: 2 },
         itemStyle: { color: c.pass },
+        areaStyle: {
+          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: theme === "dark" ? "rgba(52, 211, 153, 0.16)" : "rgba(5, 150, 105, 0.14)" },
+            { offset: 1, color: "rgba(52, 211, 153, 0.0)" },
+          ]),
+        },
         markArea: isTwist
           ? {
               silent: true,
@@ -143,12 +150,8 @@ export function MdTrajectoryChart({ trajectory, className }: MdTrajectoryChartPr
       backgroundColor: "transparent",
       grid: { top: 26, right: 16, bottom: 26, left: 42 },
       tooltip: {
+        ...editorialTooltipBase(theme, c.textPrimary),
         trigger: "axis",
-        confine: true,
-        backgroundColor: c.bgSurface,
-        borderColor: c.borderStrong,
-        borderWidth: 1,
-        textStyle: { color: c.textPrimary, fontSize: 11.5, fontFamily: CHART_FONT },
       },
       legend: {
         top: 0,
@@ -169,7 +172,7 @@ export function MdTrajectoryChart({ trajectory, className }: MdTrajectoryChartPr
         min: 0,
         name: isTwist ? "Twist (°)" : "RMSD (Å)",
         nameTextStyle: { color: c.textMuted, fontSize: 10, fontFamily: CHART_FONT },
-        splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.5 } },
+        splitLine: editorialSplitLine(theme),
         axisLabel: { color: c.textMuted, fontSize: 10, fontFamily: CHART_FONT },
       },
       series,

@@ -28,7 +28,7 @@ import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import { api } from "@/api/client";
 import type { ExportFormat, StructureKind, VariantRow } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
-import { Button, Skeleton, cn } from "@/ui/design-system";
+import { Button, Skeleton, StudioSelect, cn } from "@/ui/design-system";
 import {
   COMPARE_TINTS,
   formatMetricValue,
@@ -50,18 +50,21 @@ export interface SuperpositionStructure {
 }
 
 export interface CompareViewProps {
-  superpositionSlot: (props: { structures: SuperpositionStructure[] }) => React.ReactNode;
+  superpositionSlot: (props: {
+    structures: SuperpositionStructure[];
+    topOverlay?: React.ReactNode;
+  }) => React.ReactNode;
 }
 
 type RightTab = "matrix" | "radar" | "alignment";
 
-const STATE_OPTIONS: Array<{ kind: StructureKind; label: string; title: string }> = [
-  { kind: "predicted", label: "Holo", title: "Chai-1 Holo" },
-  { kind: "apo", label: "Apo", title: "Chai-1 Apo (sans cible)" },
-  { kind: "boltz2", label: "B2", title: "Boltz-2" },
-  { kind: "md_holo", label: "MD H", title: "OpenMM MD Holo 310 K" },
-  { kind: "md_apo", label: "MD A", title: "OpenMM MD Apo 310 K" },
-  { kind: "scaffold", label: "Scaf", title: "Backbone BoltzGen initial" },
+const STATE_OPTIONS: Array<{ kind: StructureKind; label: string; title: string; meta: string }> = [
+  { kind: "predicted", label: "Chai-1 Holo", title: "Chai-1 Holo (état lié)", meta: "ON" },
+  { kind: "apo", label: "Chai-1 Apo", title: "Chai-1 Apo (sans cible)", meta: "OFF" },
+  { kind: "boltz2", label: "Boltz-2", title: "Boltz-2 Cross-validation", meta: "Cross" },
+  { kind: "md_holo", label: "MD Holo", title: "OpenMM MD Holo 310 K", meta: "310 K" },
+  { kind: "md_apo", label: "MD Apo", title: "OpenMM MD Apo 310 K", meta: "310 K" },
+  { kind: "scaffold", label: "Scaffold", title: "Backbone BoltzGen initial", meta: "Init." },
 ];
 
 const COMPARE_METRIC_GROUPS: Array<{ title: string; keys: string[] }> = [
@@ -127,27 +130,27 @@ const COMPARE_METRIC_GROUPS: Array<{ title: string; keys: string[] }> = [
   },
 ];
 
-const AA_CLASS: Record<string, { label: string; tone: string }> = {
-  A: { label: "Hydroph.", tone: "text-[var(--text-secondary)]" },
-  V: { label: "Hydroph.", tone: "text-[var(--text-secondary)]" },
-  I: { label: "Hydroph.", tone: "text-[var(--text-secondary)]" },
-  L: { label: "Hydroph.", tone: "text-[var(--text-secondary)]" },
-  M: { label: "Hydroph.", tone: "text-[var(--text-secondary)]" },
-  F: { label: "Arom.", tone: "text-[var(--accent)]" },
-  W: { label: "Arom.", tone: "text-[var(--accent)]" },
-  Y: { label: "Arom.", tone: "text-[var(--accent)]" },
-  S: { label: "Polaire", tone: "text-[var(--status-pass)]" },
-  T: { label: "Polaire", tone: "text-[var(--status-pass)]" },
-  N: { label: "Polaire", tone: "text-[var(--status-pass)]" },
-  Q: { label: "Polaire", tone: "text-[var(--status-pass)]" },
-  C: { label: "Thiol", tone: "text-[var(--status-warn)]" },
-  D: { label: "Acide −", tone: "text-[var(--status-fail)]" },
-  E: { label: "Acide −", tone: "text-[var(--status-fail)]" },
-  K: { label: "Basique +", tone: "text-[#4b8bf5]" },
-  R: { label: "Basique +", tone: "text-[#4b8bf5]" },
-  H: { label: "Basique +", tone: "text-[#4b8bf5]" },
-  G: { label: "Flexible", tone: "text-[var(--text-muted)]" },
-  P: { label: "Rigide", tone: "text-[var(--text-muted)]" },
+const AA_CLASS: Record<string, { label: string; tone: string; msaBg: string }> = {
+  A: { label: "Hydroph.", tone: "text-[var(--text-secondary)]", msaBg: "text-[var(--text-secondary)]" },
+  V: { label: "Hydroph.", tone: "text-[var(--text-secondary)]", msaBg: "text-[var(--text-secondary)]" },
+  I: { label: "Hydroph.", tone: "text-[var(--text-secondary)]", msaBg: "text-[var(--text-secondary)]" },
+  L: { label: "Hydroph.", tone: "text-[var(--text-secondary)]", msaBg: "text-[var(--text-secondary)]" },
+  M: { label: "Hydroph.", tone: "text-[var(--text-secondary)]", msaBg: "text-[var(--text-secondary)]" },
+  F: { label: "Arom.", tone: "text-[var(--status-warn)]", msaBg: "bg-[#f5b742]/12 text-[#f5b742]" },
+  W: { label: "Arom.", tone: "text-[var(--status-warn)]", msaBg: "bg-[#f5b742]/12 text-[#f5b742]" },
+  Y: { label: "Arom.", tone: "text-[var(--status-warn)]", msaBg: "bg-[#f5b742]/12 text-[#f5b742]" },
+  S: { label: "Polaire", tone: "text-[var(--status-pass)]", msaBg: "bg-[#34d399]/12 text-[#34d399]" },
+  T: { label: "Polaire", tone: "text-[var(--status-pass)]", msaBg: "bg-[#34d399]/12 text-[#34d399]" },
+  N: { label: "Polaire", tone: "text-[var(--status-pass)]", msaBg: "bg-[#34d399]/12 text-[#34d399]" },
+  Q: { label: "Polaire", tone: "text-[var(--status-pass)]", msaBg: "bg-[#34d399]/12 text-[#34d399]" },
+  C: { label: "Thiol", tone: "text-[var(--status-warn)]", msaBg: "bg-[#eab308]/16 text-[#eab308]" },
+  D: { label: "Acide −", tone: "text-[var(--status-fail)]", msaBg: "bg-[#fb7185]/12 text-[#fb7185]" },
+  E: { label: "Acide −", tone: "text-[var(--status-fail)]", msaBg: "bg-[#fb7185]/12 text-[#fb7185]" },
+  K: { label: "Basique +", tone: "text-[var(--accent)]", msaBg: "bg-[#60a5fa]/12 text-[#60a5fa]" },
+  R: { label: "Basique +", tone: "text-[var(--accent)]", msaBg: "bg-[#60a5fa]/12 text-[#60a5fa]" },
+  H: { label: "Basique +", tone: "text-[var(--accent)]", msaBg: "bg-[#60a5fa]/12 text-[#60a5fa]" },
+  G: { label: "Flexible", tone: "text-[var(--text-muted)]", msaBg: "text-[var(--text-muted)]" },
+  P: { label: "Rigide", tone: "text-[var(--text-muted)]", msaBg: "text-[var(--text-muted)]" },
 };
 
 function shortVariantLabel(name: string, runId?: string | null): string {
@@ -488,12 +491,21 @@ function SequenceAlignmentDiff({
         </div>
       ) : (
         <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3">
+          {/* Compact biochemical color legend */}
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-0.5 text-[10.5px] text-[var(--text-muted)]">
+            <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-[2px] bg-[#f5b742]" />Arom. (FWY)</span>
+            <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-[2px] bg-[#34d399]" />Polaire (STNQ)</span>
+            <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-[2px] bg-[#fb7185]" />Acide (DE)</span>
+            <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-[2px] bg-[#60a5fa]" />Basique (KRH)</span>
+            <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-[2px] ring-1 ring-[var(--status-warn)] bg-[var(--status-warn-soft)]" />Mutation vs #1</span>
+          </div>
+
           {blocks.map(({ start, end }) => {
             const cols = Array.from({ length: end - start }, (_, k) => start + k);
             return (
               <div
                 key={start}
-                className="rounded-[10px] border border-[var(--border)] bg-[var(--bg-subtle)]/65 p-2.5"
+                className="rounded-[7px] border border-[var(--border)] bg-[var(--bg-subtle)]/55 p-2.5"
               >
                 {/* Block Header Range */}
                 <div className="mb-1.5 flex items-center justify-between text-[10px] font-medium text-[var(--text-muted)]">
@@ -529,28 +541,27 @@ function SequenceAlignmentDiff({
                             #{idx + 1} {compactVariantLabel(cand.variant_name, runId)}
                           </span>
                         </div>
-                        <div className="font-code flex items-center gap-[1px] text-[11px] leading-[18px]">
+                        <div className="font-code flex items-center gap-[1.5px] text-[11px] leading-[18px]">
                           {cols.map((i) => {
                             const aa = seq[i] ?? "-";
                             const refAa = refSeq[i] ?? "-";
                             const mutated = !isRef && aa !== refAa;
+                            const cls = AA_CLASS[aa];
                             const spaceAfter = (i - start + 1) % 10 === 0 && i + 1 < end;
                             return (
                               <span
                                 key={i}
                                 title={
                                   mutated
-                                    ? `Pos ${i + 1}: ${refAa}${i + 1}${aa}`
-                                    : `Pos ${i + 1}: ${aa}`
+                                    ? `Pos ${i + 1}: ${refAa}${i + 1}${aa}${cls ? ` (${cls.label})` : ""}`
+                                    : `Pos ${i + 1}: ${aa}${cls ? ` (${cls.label})` : ""}`
                                 }
                                 className={cn(
-                                  "inline-flex w-[11px] shrink-0 items-center justify-center rounded-[2px]",
+                                  "inline-flex w-[12px] shrink-0 items-center justify-center rounded-[2px]",
                                   spaceAfter && "mr-1.5",
                                   mutated
-                                    ? "bg-[var(--status-warn-soft)] font-semibold text-[var(--status-warn)]"
-                                    : isRef
-                                      ? "text-[var(--text-primary)]/90"
-                                      : "text-[var(--text-secondary)]/70",
+                                    ? "bg-[var(--status-warn-soft)] font-bold text-[var(--status-warn)] ring-1 ring-[var(--status-warn)]/45"
+                                    : cls?.msaBg ?? (isRef ? "text-[var(--text-primary)]/90" : "text-[var(--text-secondary)]/70"),
                                 )}
                               >
                                 {aa}
@@ -725,11 +736,13 @@ function ComparativeMetricsMatrix({
                         {winCounts[idx]}/{comparableTotal}✓
                       </span>
                       {isPassed(c) ? (
-                        <span className="rounded bg-[var(--status-pass-soft)] px-1.5 py-0.5 text-[10px] leading-none font-semibold text-[var(--status-pass)]">
+                        <span className="inline-flex items-center gap-1 rounded-[5px] border border-[var(--status-pass)]/30 bg-[var(--status-pass-soft)]/50 px-1.5 py-0.5 text-[10px] leading-none font-semibold text-[var(--status-pass)]">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-pass)]" />
                           PASS
                         </span>
                       ) : isValidated(c) ? (
-                        <span className="rounded bg-[var(--status-fail-soft)] px-1.5 py-0.5 text-[10px] leading-none font-semibold text-[var(--status-fail)]">
+                        <span className="inline-flex items-center gap-1 rounded-[5px] border border-[var(--status-fail)]/30 bg-[var(--status-fail-soft)]/45 px-1.5 py-0.5 text-[10px] leading-none font-semibold text-[var(--status-fail)]">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-fail)]" />
                           FAIL
                         </span>
                       ) : null}
@@ -1107,39 +1120,43 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[var(--bg-canvas)]">
-      {/* Editorial Command Header matching all 5 other tabs */}
-      <header className="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--border)] bg-[var(--bg-surface)] px-7 py-3.5">
-        <div className="min-w-0 space-y-0.5">
-          <h1 className="font-[var(--font-display)] text-[20px] font-bold leading-tight tracking-[-0.025em] text-[var(--text-primary)]">
+      {/* Linear-style 52px Single-Line Command Header */}
+      <header className="ide-header">
+        <div className="flex min-w-0 items-center gap-3">
+          <h1 className="font-[var(--font-display)] shrink-0 text-[15.5px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
             Comparateur
           </h1>
-          <p className="truncate text-[12.5px] leading-snug text-[var(--text-secondary)]">
-            Superposition 3D alignée, radar et mutations (2–4 candidats)
+          <span aria-hidden="true" className="hidden h-3.5 w-px bg-[var(--border-strong)] lg:block" />
+          <p className="hidden truncate text-[12px] text-[var(--text-muted)] lg:block">
+            Superposition 3D alignée, radar &amp; mutations (2–4 candidats)
           </p>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <select
+          <StudioSelect
             value={currentRunId ?? ""}
-            onChange={(e) => {
+            onValueChange={(val) => {
               userClearedRunRef.current = null;
               autoPopulatedRunRef.current = null;
-              setCurrentRunId(e.target.value || null);
+              setCurrentRunId(val || null);
             }}
-            aria-label="Run pour comparaison"
-            className="ui-select font-mono-num h-9 max-w-[210px] truncate pl-3 text-[12.5px]"
-          >
-            {runs.length === 0 && <option value="">Aucun run</option>}
-            {runs.map((r) => (
-              <option key={r.run_id} value={r.run_id}>
-                {r.run_id}
-              </option>
-            ))}
-          </select>
+            ariaLabel="Run pour comparaison"
+            placeholder="Aucun run"
+            searchPlaceholder="Rechercher un run…"
+            align="end"
+            className="font-mono-num w-[195px]"
+            popoverClassName="w-[280px]"
+            options={runs.map((r) => ({
+              value: r.run_id,
+              label: r.run_id,
+              meta: `${r.n_validated} val. · ${r.n_passed} PASS`,
+              dotColor: r.n_passed > 0 ? "var(--status-pass)" : undefined,
+            }))}
+          />
 
           <Popover.Root>
             <Popover.Trigger asChild>
-              <Button size="sm" variant="primary" className="h-9 px-3.5 text-[12.5px]" disabled={allRows.length === 0}>
+              <Button size="sm" variant="primary" className="h-8 px-3 text-[12px]" disabled={allRows.length === 0}>
                 <Plus className="h-3.5 w-3.5" />
                 <span>Candidats ({compareSelection.length}/4)</span>
               </Button>
@@ -1259,7 +1276,7 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
           {candidates.length >= 2 && (
             <Popover.Root>
               <Popover.Trigger asChild>
-                <Button size="sm" variant="secondary" className="h-9 px-3 text-[12.5px]" disabled={exporting !== null}>
+                <Button size="sm" variant="secondary" className="h-8 px-2.5 text-[12px]" disabled={exporting !== null}>
                   {exporting ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
@@ -1317,7 +1334,7 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
             <Button
               size="sm"
               variant="secondary"
-              className="h-9 px-3 text-[12.5px]"
+              className="h-8 px-2.5 text-[12px]"
               onClick={() => {
                 userClearedRunRef.current = currentRunId;
                 clearCompareSelection();
@@ -1331,11 +1348,11 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
         </div>
       </header>
 
-      {/* Main Content */}
-      <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-hidden px-7 py-4">
-        {/* Clean Single-Row Candidate Chips Strip (No Kabsch truncation or triple repetition) */}
+      {/* Main Content — Edge-to-Edge Scientific IDE */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {/* Clean Single-Row Candidate Chips Strip */}
         {candidates.length > 0 && (
-          <div className="bento-card flex shrink-0 items-center justify-between gap-3 overflow-x-auto px-3.5 py-2">
+          <div className="flex shrink-0 items-center justify-between gap-3 overflow-x-auto border-b border-[var(--border)] bg-[var(--bg-subtle)]/55 px-6 py-2">
             <div className="flex shrink-0 items-center gap-2">
               {candidates.map((c, idx) => {
                 const tint = COMPARE_TINTS[idx % COMPARE_TINTS.length].css;
@@ -1429,12 +1446,16 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
         {/* Body */}
         <div className="min-h-0 flex-1 overflow-hidden">
         {detailQuery.isLoading ? (
-          <div className="grid h-full grid-cols-1 gap-4 lg:grid-cols-2">
-            <Skeleton className="h-full w-full rounded-[14px]" />
-            <Skeleton className="h-full w-full rounded-[14px]" />
+          <div className="grid h-full grid-cols-1 divide-y divide-[var(--border)] lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+            <div className="p-4">
+              <Skeleton className="h-full w-full rounded-[8px]" />
+            </div>
+            <div className="p-4">
+              <Skeleton className="h-full w-full rounded-[8px]" />
+            </div>
           </div>
         ) : candidates.length < 2 ? (
-          <div className="bento-card flex h-full flex-col items-center justify-center gap-4 p-8 text-center">
+          <div className="flex h-full flex-col items-center justify-center gap-4 bg-[var(--bg-surface)] p-8 text-center">
             <div className="flex h-12 w-12 items-center justify-center rounded-[14px] bg-[var(--accent-soft)] text-[var(--accent)]">
               <GitCompareArrows className="h-6 w-6" />
             </div>
@@ -1475,38 +1496,38 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
           </div>
         ) : (
           <PanelGroup direction="horizontal" autoSaveId="optobind-compare-h-v4">
-            {/* Left: Single-Instance Mol* Kabsch-Aligned Superposition + Built-In 3D State Switcher */}
+            {/* Left: Full-Bleed Immersive Cinema Superposition 3D + Floating State Switcher HUD (+44px!) */}
             <Panel defaultSize={42} minSize={28}>
-              <div className="bento-card relative flex h-full min-h-0 flex-col overflow-hidden">
-                <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-2">
-                  <span className="text-[11.5px] font-semibold text-[var(--text-secondary)]">
-                    Superposition 3D
-                  </span>
-                  <div className="seg-track">
-                    {STATE_OPTIONS.map((opt) => {
-                      const active = stateKind === opt.kind;
-                      return (
-                        <button
-                          key={opt.kind}
-                          type="button"
-                          title={opt.title}
-                          data-active={active}
-                          onClick={() => setStateKind(opt.kind)}
-                          className="seg-item h-[24px] px-2 text-[11px]"
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+              <div className="relative flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)]">
                 {missingStateCount > 0 && !loadingStructures && (
-                  <div className="mx-2.5 mt-2 shrink-0 rounded-[8px] border border-[var(--status-warn)]/35 bg-[var(--status-warn-soft)] px-2.5 py-1.5 text-[11px] text-[var(--status-warn)]">
+                  <div className="shrink-0 border-b border-[var(--status-warn)]/30 bg-[var(--status-warn-soft)] px-4 py-1.5 text-[11px] text-[var(--status-warn)]">
                     {missingStateCount} candidat(s) sans fichier «{" "}
                     {STATE_OPTIONS.find((o) => o.kind === stateKind)?.title ?? stateKind} ».
                   </div>
                 )}
-                <div className="min-h-0 flex-1 p-2.5">{superpositionSlot({ structures })}</div>
+                <div className="min-h-0 flex-1">
+                  {superpositionSlot({
+                    structures,
+                    topOverlay: (
+                      <StudioSelect
+                        variant="glass"
+                        size="xs"
+                        align="end"
+                        searchable={false}
+                        value={stateKind}
+                        onValueChange={(v) => setStateKind(v as StructureKind)}
+                        options={STATE_OPTIONS.map((opt) => ({
+                          value: opt.kind,
+                          label: opt.label,
+                          meta: opt.meta,
+                        }))}
+                        popoverClassName="w-[215px]"
+                        className="max-w-[144px]"
+                        ariaLabel="État 3D superposé"
+                      />
+                    ),
+                  })}
+                </div>
               </div>
             </Panel>
 
@@ -1514,7 +1535,7 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
 
             {/* Right: Matrix, Multi-Objective Radar & Wrapped MSA Alignment */}
             <Panel defaultSize={58} minSize={36}>
-              <div className="bento-card flex h-full min-h-0 flex-col overflow-hidden">
+              <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)]">
                 <div className="flex shrink-0 items-center justify-between border-b border-[var(--border)] px-3 py-2">
                   <div className="seg-track">
                     {(

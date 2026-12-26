@@ -627,44 +627,63 @@ export function LiveRunView() {
     : historicalRuns;
 
   const statusMeta = !liveJobStatus
-    ? { label: "Chargement…", pillCls: "bg-[var(--bg-subtle)] text-[var(--text-muted)]", dotCls: "bg-[var(--text-muted)] animate-pulse" }
+    ? {
+        label: "Chargement…",
+        pillCls: "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-muted)]",
+        dotCls: "bg-[var(--text-muted)] animate-pulse",
+      }
     : isCompleted
-      ? { label: "Terminé", pillCls: "bg-[var(--status-pass-soft)] text-[var(--status-pass)]", dotCls: "bg-[var(--status-pass)]" }
+      ? {
+          label: "Terminé",
+          pillCls: "border-[var(--status-pass)]/30 bg-[var(--status-pass-soft)]/45 text-[var(--status-pass)]",
+          dotCls: "bg-[var(--status-pass)]",
+        }
       : isFailed
-        ? { label: "Erreur", pillCls: "bg-[var(--status-fail-soft)] text-[var(--status-fail)]", dotCls: "bg-[var(--status-fail)]" }
+        ? {
+            label: "Erreur",
+            pillCls: "border-[var(--status-fail)]/30 bg-[var(--status-fail-soft)]/45 text-[var(--status-fail)]",
+            dotCls: "bg-[var(--status-fail)]",
+          }
         : isCancelled
-          ? { label: "Annulé", pillCls: "bg-[var(--status-warn-soft)] text-[var(--status-warn)]", dotCls: "bg-[var(--status-warn)]" }
-          : { label: "En cours", pillCls: "bg-[var(--accent-soft)] text-[var(--accent)]", dotCls: "bg-[var(--accent)] animate-pulse" };
+          ? {
+              label: "Annulé",
+              pillCls: "border-[var(--status-warn)]/30 bg-[var(--status-warn-soft)]/45 text-[var(--status-warn)]",
+              dotCls: "bg-[var(--status-warn)]",
+            }
+          : {
+              label: "En cours",
+              pillCls: "border-[var(--accent)]/35 bg-[var(--accent-soft)]/60 text-[var(--accent)]",
+              dotCls: "bg-[var(--accent)] animate-pulse",
+            };
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-canvas)]">
-      {/* Top Editorial Command Header */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-4 border-b border-[var(--border)] bg-[var(--bg-surface)] px-7 py-4">
-        <div className="min-w-0 space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2.5">
-            {/* Editorial Run Switcher Title (Live + Historical Runs) */}
-            <div ref={runPickerRef} className="relative">
-              <button
-                type="button"
-                onClick={() => setRunPickerOpen((v) => !v)}
+      {/* Linear-style 52px Single-Line Command Header */}
+      <header className="ide-header">
+        <div className="flex min-w-0 items-center gap-2.5">
+          {/* Editorial Run Switcher Title (Live + Historical Runs) */}
+          <div ref={runPickerRef} className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setRunPickerOpen((v) => !v)}
+              className={cn(
+                "group -ml-2 inline-flex cursor-pointer items-center gap-1.5 rounded-[7px] px-2 py-1 text-left transition-colors",
+                runPickerOpen
+                  ? "bg-[var(--accent-soft)]/70"
+                  : "hover:bg-[var(--bg-hover)]/80",
+              )}
+              title="Changer de run (en cours ou historique)"
+            >
+              <span className="font-[var(--font-display)] max-w-[240px] truncate text-[15.5px] font-semibold leading-tight tracking-[-0.02em] text-[var(--text-primary)]">
+                {activeJobId}
+              </span>
+              <ChevronDown
                 className={cn(
-                  "group -ml-2 inline-flex cursor-pointer items-center gap-2 rounded-[10px] px-2.5 py-1 text-left transition-colors",
-                  runPickerOpen
-                    ? "bg-[var(--accent-soft)]/70"
-                    : "hover:bg-[var(--bg-hover)]/80",
+                  "h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 group-hover:text-[var(--text-primary)]",
+                  runPickerOpen && "rotate-180 text-[var(--accent)]",
                 )}
-                title="Changer de run (en cours ou historique)"
-              >
-                <span className="font-[var(--font-display)] max-w-[300px] truncate text-[20px] font-bold leading-tight tracking-[-0.025em] text-[var(--text-primary)]">
-                  {activeJobId}
-                </span>
-                <ChevronDown
-                  className={cn(
-                    "h-4 w-4 shrink-0 text-[var(--text-muted)] transition-transform duration-150 group-hover:text-[var(--text-primary)]",
-                    runPickerOpen && "rotate-180 text-[var(--accent)]",
-                  )}
-                />
-              </button>
+              />
+            </button>
 
               {runPickerOpen && (
                 <div className="absolute left-0 top-full z-50 mt-2 w-[376px] overflow-hidden rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-[var(--shadow-popover)]">
@@ -768,10 +787,10 @@ export function LiveRunView() {
                               </div>
                               <span
                                 className={cn(
-                                  "font-mono-num shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium",
+                                  "font-mono-num inline-flex shrink-0 items-center gap-1 rounded-[5px] border px-1.5 py-0.5 text-[10.5px] font-medium",
                                   run.n_passed > 0
-                                    ? "bg-[var(--status-pass-soft)] text-[var(--status-pass)]"
-                                    : "text-[var(--text-muted)]",
+                                    ? "border-[var(--status-pass)]/30 bg-[var(--status-pass-soft)]/45 text-[var(--status-pass)]"
+                                    : "border-transparent text-[var(--text-muted)]",
                                 )}
                               >
                                 {run.n_passed} PASS
@@ -788,7 +807,7 @@ export function LiveRunView() {
 
             <span
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium",
+                "inline-flex items-center gap-1.5 rounded-[5px] border px-2 py-0.5 text-[11px] font-medium",
                 statusMeta.pillCls,
               )}
             >
@@ -798,58 +817,61 @@ export function LiveRunView() {
             {telemetry.runKind === "lead_opt" && (
               <span
                 title="Mode Lead Optimization : reprise directe d'un candidat existant sans régénérer de squelettes"
-                className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--accent)]"
+                className="inline-flex items-center gap-1 rounded-[5px] border border-[var(--accent)]/30 bg-[var(--accent-soft)]/55 px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]"
               >
                 <Sparkles className="h-3 w-3" />
                 Optimisation
               </span>
             )}
             {telemetry.runKind === "skip_validation" && (
-              <span className="rounded-full bg-[var(--bg-subtle)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
+              <span className="rounded-[5px] border border-[var(--border)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
                 Squelettes & Séquences
               </span>
             )}
             {liveJobStatus?.is_reconstructed && (
               <span
                 title="Reconstruit depuis report.csv, md_validation.csv et les structures PDB du run"
-                className="rounded-full bg-[var(--bg-subtle)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--text-muted)]"
+                className="inline-flex items-center gap-1.5 rounded-[5px] border border-[var(--border)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-muted)]"
               >
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-muted)]/75" />
                 Archive
               </span>
             )}
             {mockMode && (
-              <span className="rounded-full bg-[var(--status-warn-soft)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--status-warn)]">
+              <span className="inline-flex items-center gap-1.5 rounded-[5px] border border-[var(--status-warn)]/30 bg-[var(--status-warn-soft)]/45 px-2 py-0.5 text-[11px] font-medium text-[var(--status-warn)]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-warn)]" />
                 Mode Démo
               </span>
             )}
-          </div>
 
-          {/* Clean editorial metadata line (no boxed pill soup) */}
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] leading-snug text-[var(--text-secondary)]">
-            <span className="inline-flex items-center gap-1.5">
-              <Target className="h-3.5 w-3.5 text-[var(--accent)]/85" />
-              <span className="font-mono-num max-w-[240px] truncate">{targetName}</span>
+          <span aria-hidden="true" className="hidden h-3.5 w-px bg-[var(--border-strong)] lg:block" />
+
+          {/* Clean inline single-row metadata */}
+          <div className="hidden min-w-0 items-center gap-2 overflow-hidden text-[12px] text-[var(--text-muted)] lg:flex">
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <Target className="h-3 w-3 shrink-0 text-[var(--accent)]/85" />
+              <span className="font-mono-num max-w-[140px] truncate text-[var(--text-secondary)]">{targetName}</span>
             </span>
-            <span aria-hidden="true" className="text-[var(--border-strong)]">·</span>
-            <span className="inline-flex items-center gap-1.5">
-              <FlaskConical className="h-3.5 w-3.5 text-[var(--status-pass)]/85" />
-              <span className="font-mono-num max-w-[180px] truncate">{ligandName}</span>
+            <span aria-hidden="true" className="opacity-45">·</span>
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <FlaskConical className="h-3 w-3 shrink-0 text-[var(--status-pass)]/85" />
+              <span className="font-mono-num max-w-[110px] truncate text-[var(--text-secondary)]">{ligandName}</span>
             </span>
-            <span aria-hidden="true" className="text-[var(--border-strong)]">·</span>
-            <span className="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
-              <Cpu className="h-3.5 w-3.5" />
-              <span>{runtimeLabel}</span>
+            <span aria-hidden="true" className="hidden opacity-45 xl:inline">·</span>
+            <span className="hidden items-center gap-1.5 xl:inline-flex">
+              <Cpu className="h-3 w-3 shrink-0" />
+              <span className="truncate">{runtimeLabel}</span>
             </span>
             {telemetry.runKind === "lead_opt" && telemetry.leadOptParent && (
               <>
-                <span aria-hidden="true" className="text-[var(--border-strong)]">·</span>
+                <span aria-hidden="true" className="hidden opacity-45 2xl:inline">·</span>
                 <span
                   title={`Candidat parent optimisé : ${telemetry.leadOptParent}`}
-                  className="inline-flex items-center gap-1.5 text-[var(--accent)]"
+                  className="hidden min-w-0 items-center gap-1 text-[var(--accent)] 2xl:inline-flex"
                 >
-                  <Sparkles className="h-3.5 w-3.5 shrink-0" />
-                  <span className="font-mono-num max-w-[440px] truncate">
-                    Parent : {telemetry.leadOptParent}
+                  <Sparkles className="h-3 w-3 shrink-0" />
+                  <span className="font-mono-num max-w-[200px] truncate">
+                    {telemetry.leadOptParent}
                   </span>
                 </span>
               </>
@@ -857,15 +879,15 @@ export function LiveRunView() {
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2.5">
+        <div className="flex shrink-0 items-center gap-2">
           {isRunning && (
-            <div className="font-mono-num hidden items-center gap-1.5 rounded-[9px] bg-[var(--bg-subtle)] px-3 py-1.5 text-[12.5px] text-[var(--text-secondary)] md:inline-flex">
+            <div className="font-mono-num hidden items-center gap-1.5 rounded-[6px] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[12px] text-[var(--text-secondary)] md:inline-flex">
               <Clock className="h-3.5 w-3.5 text-[var(--text-muted)]" />
               <span className="font-semibold text-[var(--text-primary)]">
                 {formatDuration(liveJobStatus?.elapsed_sec)}
               </span>
               {etaSec ? (
-                <span className="text-[11.5px] text-[var(--text-muted)]">
+                <span className="text-[11px] text-[var(--text-muted)]">
                   · ~{formatDuration(etaSec)}
                 </span>
               ) : null}
@@ -877,19 +899,19 @@ export function LiveRunView() {
               type="button"
               onClick={handleCancel}
               disabled={busyAction}
-              className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-[9px] border border-[var(--border)] bg-[var(--bg-control)] px-3.5 text-[12.5px] font-medium text-[var(--text-secondary)] shadow-[var(--shadow-btn-secondary)] transition-all hover:border-[var(--status-fail)]/40 hover:bg-[var(--status-fail-soft)] hover:text-[var(--status-fail)] active:scale-[0.98] disabled:opacity-45"
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[6px] border border-[var(--border)] bg-[var(--bg-control)] px-3 text-[12px] font-medium text-[var(--text-secondary)] shadow-[var(--shadow-btn-secondary)] transition-all hover:border-[var(--status-fail)]/40 hover:bg-[var(--status-fail-soft)] hover:text-[var(--status-fail)] active:scale-[0.98] disabled:opacity-45"
             >
               <Square className="h-3 w-3 fill-current text-[var(--status-fail)]" />
               <span>Arrêter</span>
             </button>
           ) : (
             <>
-              <Button variant="secondary" size="sm" className="h-9 px-3.5 text-[12.5px]" onClick={handleRerun} disabled={busyAction}>
+              <Button variant="secondary" size="sm" className="h-8 px-3 text-[12px]" onClick={handleRerun} disabled={busyAction}>
                 <RotateCw className="h-3.5 w-3.5" />
                 Relancer
               </Button>
               {isCompleted && (
-                <Button variant="primary" size="sm" className="h-9 px-4 text-[12.5px]" onClick={handleOpenInExplorer}>
+                <Button variant="primary" size="sm" className="h-8 px-3.5 text-[12px]" onClick={handleOpenInExplorer}>
                   <span>Ouvrir dans l’Explorateur</span>
                   <ArrowRight className="h-3.5 w-3.5" />
                 </Button>
@@ -899,17 +921,17 @@ export function LiveRunView() {
         </div>
       </header>
 
-      {/* Main Content */}
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden px-7 py-4">
+      {/* Main Content — Edge-to-Edge Scientific IDE */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {liveJobError && (
-          <div className="flex shrink-0 items-center gap-2 rounded-[10px] border border-[var(--status-fail)]/30 bg-[var(--status-fail-soft)] px-4 py-2.5 text-[12.5px] text-[var(--status-fail)]">
+          <div className="flex shrink-0 items-center gap-2 border-b border-[var(--status-fail)]/30 bg-[var(--status-fail-soft)] px-6 py-2 text-[12.5px] text-[var(--status-fail)]">
             <AlertCircle className="h-4 w-4 shrink-0" />
             <span>{liveJobError}</span>
           </div>
         )}
 
-        {/* Unified Live Telemetry Ribbon (harmonized typographic hierarchy & generous breathing room) */}
-        <section className="bento-card relative shrink-0 overflow-hidden">
+        {/* Unified Live Telemetry Ribbon (flush hairline edge-to-edge) */}
+        <section className="relative shrink-0 overflow-hidden border-b border-[var(--border)] bg-[var(--bg-surface)]">
           <div className="grid grid-cols-1 divide-y divide-[var(--border)]/70 lg:grid-cols-12 lg:divide-x lg:divide-y-0">
             {/* Segment 1: Progress & Active Stage */}
             <div className="flex flex-col justify-between px-6 py-4 lg:col-span-3">
@@ -983,44 +1005,69 @@ export function LiveRunView() {
                       : "grid-cols-4",
                 )}
               >
-                {funnelSteps.map((fs) => (
-                  <button
-                    key={fs.label}
-                    type="button"
-                    disabled={!fs.stageId}
-                    onClick={() => {
-                      if (fs.stageId) {
-                        setPinnedStage(fs.stageId === telemetry.activeStageId ? null : fs.stageId);
-                        setShowAllCandidates(false);
-                      }
-                    }}
-                    className={cn(
-                      "min-w-0 rounded-[7px] text-left transition-colors",
-                      fs.stageId ? "cursor-pointer hover:opacity-85" : "cursor-default",
-                    )}
-                  >
-                    <div
-                      className={cn(
-                        "font-display-num text-[24px] font-bold leading-none tracking-[-0.03em]",
-                        fs.value === null
-                          ? "text-[var(--text-muted)]/45"
-                          : fs.highlight && fs.value > 0
-                            ? "text-[var(--status-pass)]"
-                            : "text-[var(--text-primary)]",
-                      )}
-                    >
-                      {fs.value !== null ? fs.value : "—"}
-                    </div>
-                    <div
-                      className={cn(
-                        "mt-1.5 truncate text-[12px]",
-                        fs.active ? "font-medium text-[var(--accent)]" : "text-[var(--text-muted)]",
-                      )}
-                    >
-                      {fs.label}
-                    </div>
-                  </button>
-                ))}
+                {(() => {
+                  const maxFunnel = Math.max(
+                    1,
+                    ...funnelSteps.map((s) => (typeof s.value === "number" ? s.value : 0)),
+                  );
+                  return funnelSteps.map((fs) => {
+                    const barPct =
+                      fs.value !== null && fs.value > 0
+                        ? Math.max(8, Math.min(100, (fs.value / maxFunnel) * 100))
+                        : 0;
+                    return (
+                      <button
+                        key={fs.label}
+                        type="button"
+                        disabled={!fs.stageId}
+                        onClick={() => {
+                          if (fs.stageId) {
+                            setPinnedStage(fs.stageId === telemetry.activeStageId ? null : fs.stageId);
+                            setShowAllCandidates(false);
+                          }
+                        }}
+                        className={cn(
+                          "min-w-0 rounded-[7px] text-left transition-colors",
+                          fs.stageId ? "cursor-pointer hover:opacity-85" : "cursor-default",
+                        )}
+                      >
+                        <div
+                          className={cn(
+                            "font-display-num text-[24px] font-bold leading-none tracking-[-0.03em]",
+                            fs.value === null
+                              ? "text-[var(--text-muted)]/45"
+                              : fs.highlight && fs.value > 0
+                                ? "text-[var(--status-pass)]"
+                                : "text-[var(--text-primary)]",
+                          )}
+                        >
+                          {fs.value !== null ? fs.value : "—"}
+                        </div>
+                        <div className="mt-1.5 h-[2.5px] w-full overflow-hidden rounded-full bg-[var(--border-strong)]/45">
+                          <div
+                            className={cn(
+                              "h-full rounded-full transition-[width] duration-300",
+                              fs.highlight && (fs.value ?? 0) > 0
+                                ? "bg-[var(--status-pass)]"
+                                : fs.active
+                                  ? "bg-[var(--accent)]"
+                                  : "bg-[var(--text-secondary)]/55",
+                            )}
+                            style={{ width: `${barPct}%` }}
+                          />
+                        </div>
+                        <div
+                          className={cn(
+                            "mt-1 truncate text-[11.5px]",
+                            fs.active ? "font-medium text-[var(--accent)]" : "text-[var(--text-muted)]",
+                          )}
+                        >
+                          {fs.label}
+                        </div>
+                      </button>
+                    );
+                  });
+                })()}
               </div>
             </div>
 
@@ -1151,9 +1198,9 @@ export function LiveRunView() {
         </section>
 
         {/* Main Split: Connected Vertical Pipeline Timeline (Left) + Adaptive Live Workspace (Right) */}
-        <div className="flex min-h-0 flex-1 gap-4 overflow-hidden">
+        <div className="flex min-h-0 flex-1 overflow-hidden">
           {/* Left: Clean Connected Timeline */}
-          <aside className="bento-card flex w-[240px] shrink-0 flex-col overflow-hidden xl:w-[272px]">
+          <aside className="flex w-[240px] shrink-0 flex-col overflow-hidden border-r border-[var(--border)] bg-[var(--bg-subtle)]/40 xl:w-[272px]">
             <div className="flex shrink-0 items-center justify-between border-b border-[var(--border)] px-5 py-3.5">
               <div className="flex items-center gap-2">
                 <Layers className="h-4 w-4 text-[var(--accent)]" />
@@ -1293,7 +1340,7 @@ export function LiveRunView() {
           </aside>
 
           {/* Right: Unified Adaptive Live Workspace */}
-          <section className="bento-card flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)]">
             {/* Clean Single-Purpose Top Bar */}
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] px-6 py-3">
               <div className="seg-track" role="tablist" aria-label="Vue du run en direct">
@@ -1516,32 +1563,68 @@ export function LiveRunView() {
 
                 <div
                   ref={logScrollRef}
-                  className="font-code min-h-0 flex-1 overflow-y-auto bg-[var(--bg-canvas)] px-6 py-4 text-[12px] leading-[1.68]"
+                  className="font-code min-h-0 flex-1 overflow-y-auto bg-[var(--bg-canvas)] py-2 text-[11.5px] leading-[1.62]"
                 >
                   {parsedLogs.length === 0 ? (
                     <div className="flex h-full items-center justify-center text-[13px] text-[var(--text-muted)]">
                       Aucune ligne de log pour ce filtre.
                     </div>
                   ) : (
-                    parsedLogs.map((entry) => (
-                      <div
-                        key={entry.index}
-                        className={cn(
-                          "whitespace-pre-wrap break-words py-[2px]",
-                          entry.level === "ERROR"
-                            ? "text-[var(--status-fail)]"
-                            : entry.level === "WARN"
-                              ? "text-[var(--status-warn)]"
-                              : entry.isPass
-                                ? "font-medium text-[var(--status-pass)]"
-                                : entry.isModule
-                                  ? "mt-3 font-semibold text-[var(--accent)]"
-                                  : "text-[var(--text-secondary)]",
-                        )}
-                      >
-                        {entry.text}
-                      </div>
-                    ))
+                    parsedLogs.map((entry) => {
+                      const tagMatch = /^(\s*\[[^\]]+\])(.*)$/.exec(entry.text);
+                      return (
+                        <div
+                          key={entry.index}
+                          className={cn(
+                            "flex items-baseline gap-3 px-4 py-[1.5px] transition-colors hover:bg-[var(--bg-hover)]/45",
+                            entry.level === "ERROR" && "bg-[var(--status-fail-soft)]/35",
+                            entry.level === "WARN" && "bg-[var(--status-warn-soft)]/20",
+                            entry.isPass && "bg-[var(--status-pass-soft)]/20",
+                            entry.isModule && "mt-2 border-t border-[var(--border)]/70 pt-2",
+                          )}
+                        >
+                          <span className="font-mono-num w-9 shrink-0 select-none text-right text-[10.5px] text-[var(--text-muted)]/55">
+                            {entry.index + 1}
+                          </span>
+                          <span
+                            className={cn(
+                              "min-w-0 flex-1 whitespace-pre-wrap break-words",
+                              entry.level === "ERROR"
+                                ? "text-[var(--status-fail)]"
+                                : entry.level === "WARN"
+                                  ? "text-[var(--status-warn)]"
+                                  : entry.isPass
+                                    ? "font-medium text-[var(--status-pass)]"
+                                    : entry.isModule
+                                      ? "font-semibold text-[var(--accent)]"
+                                      : "text-[var(--text-secondary)]",
+                            )}
+                          >
+                            {tagMatch ? (
+                              <>
+                                <span
+                                  className={cn(
+                                    "mr-1.5 rounded-[3px] px-1 py-0.5 text-[10.5px] font-semibold",
+                                    entry.level === "ERROR"
+                                      ? "bg-[var(--status-fail-soft)] text-[var(--status-fail)]"
+                                      : entry.level === "WARN"
+                                        ? "bg-[var(--status-warn-soft)] text-[var(--status-warn)]"
+                                        : entry.isPass
+                                          ? "bg-[var(--status-pass-soft)] text-[var(--status-pass)]"
+                                          : "bg-[var(--accent-soft)] text-[var(--accent)]",
+                                  )}
+                                >
+                                  {tagMatch[1].trim()}
+                                </span>
+                                {tagMatch[2]}
+                              </>
+                            ) : (
+                              entry.text
+                            )}
+                          </span>
+                        </div>
+                      );
+                    })
                   )}
                 </div>
               </div>

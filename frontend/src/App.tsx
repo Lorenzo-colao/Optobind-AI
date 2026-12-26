@@ -14,7 +14,7 @@ export default function App() {
         overview: <OverviewView />,
         builder: (
           <TargetBuilderView
-            viewerSlot={({ pdbText, format, filename, highlightedResidue, focusTarget }) => (
+            viewerSlot={({ pdbText, format, filename, highlightedResidue, focusTarget, topOverlay }) => (
               <MolstarViewport
                 pdbText={pdbText}
                 format={format}
@@ -24,6 +24,9 @@ export default function App() {
                 colorMode="chain"
                 reprMode="cartoon"
                 showBonds
+                compactToolbar
+                flush
+                topOverlay={topOverlay}
                 emptyMessage="Inspectez un code PDB/UniProt ou importez un fichier pour prévisualiser la cible en 3D."
                 className="h-full w-full"
               />
@@ -59,12 +62,15 @@ export default function App() {
         ),
         compare: (
           <CompareView
-            superpositionSlot={({ structures }) => (
+            superpositionSlot={({ structures, topOverlay }) => (
               <MolstarViewport
                 structures={structures}
                 colorMode="chain"
                 reprMode="cartoon"
                 showBonds={false}
+                compactToolbar
+                flush
+                topOverlay={topOverlay}
                 emptyMessage="Sélectionnez au moins 2 candidats pour superposer leurs structures 3D."
                 className="h-full w-full"
               />

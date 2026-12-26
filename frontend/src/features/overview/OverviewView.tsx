@@ -24,8 +24,102 @@ import { mergePipelineConfig } from "@/schemas/pipelineConfig";
 import { useStudioStore } from "@/store/useStudioStore";
 import { plddtColor } from "@/features/viewer-3d/molstarLoader";
 import { isPassed, isValidated, parseNum } from "@/features/analytics/metrics";
-import { Badge, Button, Skeleton, cn } from "@/ui/design-system";
+import { Badge, Button, Skeleton, SpotlightSurface, cn } from "@/ui/design-system";
 import { CampaignTrendChart } from "./CampaignTrendChart";
+
+/** Crisp inline SVG micro-sparkline for Overview KPI cells. */
+function MicroSparkline({
+  values,
+  color,
+  id,
+}: {
+  values: number[];
+  color: string;
+  id: string;
+}) {
+  if (values.length < 2) return null;
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = max - min || 1;
+  const w = 68;
+  const h = 22;
+  const pts = values.map((v, i) => {
+    const x = (i / (values.length - 1)) * w;
+    const y = h - 3 - ((v - min) / span) * (h - 6);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const linePath = `M${pts.join(" L")}`;
+  const areaPath = `${linePath} L${w},${h} L0,${h} Z`;
+  return (
+    <svg
+      width={w}
+      height={h}
+      viewBox={`0 0 ${w} ${h}`}
+      className="shrink-0 overflow-visible"
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={color} stopOpacity="0.28" />
+          <stop offset="100%" stopColor={color} stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path d={areaPath} fill={`url(#${id})`} />
+      <path d={linePath} fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/** Precision radial SVG ring (Apple Health × Linear Insights) for champion score & pLDDT. */
+function MiniRadialRing({
+  value,
+  max = 100,
+  color,
+  label,
+}: {
+  value: number;
+  max?: number;
+  color: string;
+  label: string;
+}) {
+  const pct = Math.max(0, Math.min(1, value / max));
+  const r = 13;
+  const c = 2 * Math.PI * r;
+  const offset = c * (1 - pct);
+  return (
+    <div
+      className="relative flex h-9 w-9 shrink-0 items-center justify-center"
+      title={`${label} : ${value.toFixed(1)}`}
+    >
+      <svg width="36" height="36" viewBox="0 0 36 36" className="-rotate-90" aria-hidden="true">
+        <circle
+          cx="18"
+          cy="18"
+          r={r}
+          fill="none"
+          stroke="var(--border-strong)"
+          strokeOpacity="0.45"
+          strokeWidth="2.6"
+        />
+        <circle
+          cx="18"
+          cy="18"
+          r={r}
+          fill="none"
+          stroke={color}
+          strokeWidth="2.6"
+          strokeLinecap="round"
+          strokeDasharray={c}
+          strokeDashoffset={offset}
+          style={{ transition: "stroke-dashoffset 450ms cubic-bezier(0.22, 1, 0.36, 1)" }}
+        />
+      </svg>
+      <span className="font-mono-num absolute text-[9.5px] font-semibold text-[var(--text-primary)]">
+        {Math.round(value)}
+      </span>
+    </div>
+  );
+}
 
 type OriginFilter = "all" | "real" | "passed" | "colab" | "local";
 type SortCol =
@@ -105,7 +199,7 @@ function GuidedOnboarding({
           return (
             <div
               key={s.num}
-              className="flex flex-col justify-between gap-4 rounded-[12px] border border-[var(--border)]/70 bg-[var(--bg-track)]/45 p-4"
+              className="flex flex-col justify-between gap-4 rounded-[8px] border border-[var(--border)] bg-[var(--bg-subtle)]/55 p-4"
             >
               <div>
                 <div className="flex items-center gap-2.5">
@@ -194,6 +288,10 @@ export function OverviewView() {
       }
     }
     const bestPlddt = realRuns.reduce((m, r) => Math.max(m, r.best_plddt || 0), 0);
+    const chronoValid = [...realRuns]
+      .filter((r) => r.n_validated > 0)
+      .sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0))
+      .slice(-10);
 
     return {
       realCount: realRuns.length,
@@ -202,6 +300,9 @@ export function OverviewView() {
       passRate,
       bestPlddt,
       recordRun,
+      scoreSpark: chronoValid.map((r) => r.best_score || 0),
+      plddtSpark: chronoValid.map((r) => r.best_plddt || 0),
+      validatedSpark: chronoValid.map((r) => r.n_validated || 0),
     };
   }, [runs]);
 
@@ -310,35 +411,34 @@ export function OverviewView() {
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-canvas)]">
-      {/* Editorial Command Header matching Cible & Contigs, Pipeline Studio & Live Run */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-4 border-b border-[var(--border)] bg-[var(--bg-surface)] px-7 py-4">
-        <div className="min-w-0 space-y-1">
-          <div className="flex items-center gap-2.5">
-            <h1 className="font-[var(--font-display)] text-[20px] font-bold leading-tight tracking-[-0.025em] text-[var(--text-primary)]">
-              Vue d&apos;ensemble
-            </h1>
-            {toast && <Badge tone="warn">{toast}</Badge>}
-            {mockMode && (
-              <button
-                type="button"
-                onClick={() => setMockMode(false)}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--status-warn-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--status-warn)] hover:opacity-85"
-              >
-                <span>Mode Démo actif</span>
-                <X className="h-3 w-3" />
-              </button>
-            )}
-          </div>
-          <p className="text-[12.5px] leading-snug text-[var(--text-secondary)]">
-            Synthèse des campagnes, progression des modèles et accès direct aux runs.
+      {/* Linear-style 52px Single-Line Command Header */}
+      <header className="ide-header">
+        <div className="flex min-w-0 items-center gap-3">
+          <h1 className="font-[var(--font-display)] shrink-0 text-[15.5px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+            Vue d&apos;ensemble
+          </h1>
+          <span aria-hidden="true" className="hidden h-3.5 w-px bg-[var(--border-strong)] sm:block" />
+          <p className="font-mono-num hidden truncate text-[12px] text-[var(--text-muted)] sm:block">
+            {stats.realCount} campagnes · {stats.totalValidated} validés 3D · {stats.totalPassed} PASS
           </p>
+          {toast && <Badge tone="warn">{toast}</Badge>}
+          {mockMode && (
+            <button
+              type="button"
+              onClick={() => setMockMode(false)}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[5px] border border-[var(--status-warn)]/30 bg-[var(--status-warn-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--status-warn)] hover:opacity-85"
+            >
+              <span>Mode Démo</span>
+              <X className="h-3 w-3" />
+            </button>
+          )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2.5">
+        <div className="flex shrink-0 items-center gap-2">
           <Button
             variant="secondary"
             size="icon"
-            className="h-9 w-9"
+            className="h-8 w-8"
             onClick={() => {
               workspaceQuery.refetch();
               runsQuery.refetch();
@@ -357,7 +457,7 @@ export function OverviewView() {
           <Button
             variant="secondary"
             size="sm"
-            className="h-9 px-3 text-[12.5px]"
+            className="h-8 px-2.5 text-[12px]"
             onClick={() => setActiveView("builder")}
           >
             <Target className="h-3.5 w-3.5" />
@@ -366,7 +466,7 @@ export function OverviewView() {
           <Button
             variant="primary"
             size="sm"
-            className="h-9 px-4 text-[13px] font-semibold"
+            className="h-8 px-3.5 text-[12px] font-semibold"
             onClick={() => setActiveView("pipeline")}
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -375,10 +475,10 @@ export function OverviewView() {
         </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto px-7 py-4">
+      <div className="flex-1 overflow-y-auto px-6 py-4">
         <div className="mx-auto flex max-w-[1440px] flex-col gap-4">
-          {/* Unified Single-Surface Top KPI Ribbon (Replaces 4 bulky cards + duplicate Colab GPU widget) */}
-          <section className="bento-card shrink-0 overflow-hidden">
+          {/* Unified Single-Surface Top KPI Ribbon with Cursor-Tracking Spotlight & Micro-Sparklines */}
+          <SpotlightSurface className="bento-card shrink-0 overflow-hidden">
             <div className="grid grid-cols-1 divide-y divide-[var(--border)]/70 lg:grid-cols-12 lg:divide-x lg:divide-y-0">
               {/* Segment 1 (3 cols): Campaigns */}
               <div className="flex flex-col justify-between gap-2 px-5 py-3.5 lg:col-span-3">
@@ -388,11 +488,14 @@ export function OverviewView() {
                     {runs.length} total
                   </span>
                 </div>
-                <div className="flex items-baseline gap-2.5">
-                  <span className="font-display-num text-[24px] font-bold leading-none tracking-[-0.03em] text-[var(--text-primary)]">
-                    {runsQuery.isLoading ? <Skeleton className="h-6 w-12" /> : stats.realCount}
-                  </span>
-                  <span className="text-[12px] text-[var(--text-muted)]">production</span>
+                <div className="flex items-end justify-between gap-2">
+                  <div className="flex items-baseline gap-2.5">
+                    <span className="font-display-num text-[24px] font-bold leading-none tracking-[-0.03em] text-[var(--text-primary)]">
+                      {runsQuery.isLoading ? <Skeleton className="h-6 w-12" /> : stats.realCount}
+                    </span>
+                    <span className="text-[12px] text-[var(--text-muted)]">production</span>
+                  </div>
+                  <MicroSparkline values={stats.validatedSpark} color="var(--accent)" id="spark-val" />
                 </div>
                 <div className="font-mono-num text-[11.5px] text-[var(--text-muted)]">
                   {targetsCount} cibles · {ligandsCount} fluorophores
@@ -414,20 +517,23 @@ export function OverviewView() {
                     {stats.totalValidated > 0 ? `${stats.passRate.toFixed(1)}% PASS` : "0%"}
                   </span>
                 </div>
-                <div className="flex items-baseline gap-3">
-                  <span className="font-display-num text-[24px] font-bold leading-none tracking-[-0.03em] text-[var(--text-primary)]">
-                    {runsQuery.isLoading ? <Skeleton className="h-6 w-16" /> : stats.totalValidated}
-                  </span>
-                  <span
-                    className={cn(
-                      "font-mono-num text-[13px] font-semibold",
-                      stats.totalPassed > 0
-                        ? "text-[var(--status-pass)]"
-                        : "text-[var(--text-muted)]",
-                    )}
-                  >
-                    {stats.totalPassed} PASS
-                  </span>
+                <div className="flex items-end justify-between gap-2">
+                  <div className="flex items-baseline gap-3">
+                    <span className="font-display-num text-[24px] font-bold leading-none tracking-[-0.03em] text-[var(--text-primary)]">
+                      {runsQuery.isLoading ? <Skeleton className="h-6 w-16" /> : stats.totalValidated}
+                    </span>
+                    <span
+                      className={cn(
+                        "font-mono-num text-[13px] font-semibold",
+                        stats.totalPassed > 0
+                          ? "text-[var(--status-pass)]"
+                          : "text-[var(--text-muted)]",
+                      )}
+                    >
+                      {stats.totalPassed} PASS
+                    </span>
+                  </div>
+                  <MicroSparkline values={stats.scoreSpark} color="var(--status-pass)" id="spark-score" />
                 </div>
                 <div className="text-[11.5px] text-[var(--text-muted)]">
                   Chai-1, Boltz-2 &amp; OpenMM MD
@@ -439,22 +545,25 @@ export function OverviewView() {
                 <div className="flex items-center justify-between text-[12px] font-medium text-[var(--text-secondary)]">
                   <span>Meilleur pLDDT</span>
                 </div>
-                <div className="flex items-center gap-2">
-                  {stats.bestPlddt > 0 && (
-                    <span
-                      className="h-2.5 w-2.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: plddtColor(stats.bestPlddt) }}
-                    />
-                  )}
-                  <span className="font-display-num text-[24px] font-bold leading-none tracking-[-0.03em] text-[var(--text-primary)]">
-                    {runsQuery.isLoading ? (
-                      <Skeleton className="h-6 w-14" />
-                    ) : stats.bestPlddt > 0 ? (
-                      stats.bestPlddt.toFixed(1)
-                    ) : (
-                      "—"
+                <div className="flex items-end justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    {stats.bestPlddt > 0 && (
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: plddtColor(stats.bestPlddt) }}
+                      />
                     )}
-                  </span>
+                    <span className="font-display-num text-[24px] font-bold leading-none tracking-[-0.03em] text-[var(--text-primary)]">
+                      {runsQuery.isLoading ? (
+                        <Skeleton className="h-6 w-14" />
+                      ) : stats.bestPlddt > 0 ? (
+                        stats.bestPlddt.toFixed(1)
+                      ) : (
+                        "—"
+                      )}
+                    </span>
+                  </div>
+                  <MicroSparkline values={stats.plddtSpark} color="#38bdf8" id="spark-plddt" />
                 </div>
                 <div className="text-[11.5px] text-[var(--text-muted)]">
                   {stats.bestPlddt >= 90
@@ -481,21 +590,34 @@ export function OverviewView() {
 
                 {stats.recordRun ? (
                   <>
-                    <div className="flex items-baseline justify-between gap-3">
-                      <div className="flex min-w-0 items-baseline gap-2">
-                        <span className="font-display-num text-[24px] font-bold leading-none tracking-[-0.03em] text-[var(--accent)]">
-                          {stats.recordRun.best_score.toFixed(1)}
-                        </span>
-                        <span
-                          className="font-mono-num truncate text-[12.5px] font-medium text-[var(--text-primary)]"
-                          title={stats.recordRun.run_id}
-                        >
-                          {stats.recordRun.run_id}
-                        </span>
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex items-baseline gap-2">
+                          <span className="font-display-num text-[24px] font-bold leading-none tracking-[-0.03em] text-[var(--accent)]">
+                            {stats.recordRun.best_score.toFixed(1)}
+                          </span>
+                          <span
+                            className="font-mono-num truncate text-[12.5px] font-medium text-[var(--text-primary)]"
+                            title={stats.recordRun.run_id}
+                          >
+                            {stats.recordRun.run_id}
+                          </span>
+                        </div>
                       </div>
-                      <span className="font-mono-num shrink-0 text-[11.5px] text-[var(--text-muted)]">
-                        pLDDT {stats.recordRun.best_plddt.toFixed(1)}
-                      </span>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <MiniRadialRing
+                          value={stats.recordRun.best_score}
+                          color="var(--accent)"
+                          label="Meilleur Score"
+                        />
+                        {stats.recordRun.best_plddt > 0 && (
+                          <MiniRadialRing
+                            value={stats.recordRun.best_plddt}
+                            color={plddtColor(stats.recordRun.best_plddt)}
+                            label="Meilleur pLDDT"
+                          />
+                        )}
+                      </div>
                     </div>
 
                     <div className="flex items-center justify-between gap-2">
@@ -532,7 +654,7 @@ export function OverviewView() {
                 )}
               </div>
             </div>
-          </section>
+          </SpotlightSurface>
 
           {/* Compact Full-Width Trend Chart */}
           {!runsQuery.isLoading && runs.length > 0 && (
@@ -705,7 +827,7 @@ export function OverviewView() {
                           <tr
                             key={run.run_id}
                             onClick={() => handleOpenRun(run.run_id)}
-                            className="h-[48px] cursor-pointer transition-colors hover:bg-[var(--bg-hover)]/65"
+                            className="group h-[48px] cursor-pointer transition-colors hover:bg-[var(--bg-hover)]/65"
                           >
                             <td className="max-w-[235px] px-4 py-1.5">
                               <div className="flex items-center gap-1.5">
@@ -773,13 +895,18 @@ export function OverviewView() {
                             </td>
                             <td className="px-3 text-right">
                               {run.best_score > 0 ? (
-                                <div className="relative ml-auto inline-flex w-[68px] items-center justify-end overflow-hidden rounded-[6px] bg-[var(--bg-track)] px-2 py-0.5">
-                                  <div
-                                    className="pointer-events-none absolute inset-y-0 left-0 rounded-[6px] bg-[var(--accent-soft)]"
-                                    style={{ width: `${scorePct}%` }}
-                                  />
-                                  <span className="font-mono-num relative z-10 text-[12px] font-semibold text-[var(--text-primary)]">
+                                <div className="ml-auto flex w-[62px] flex-col items-end gap-1">
+                                  <span className="font-mono-num text-[12px] leading-none font-semibold text-[var(--text-primary)]">
                                     {run.best_score.toFixed(1)}
+                                  </span>
+                                  <span className="block h-[2px] w-full overflow-hidden rounded-full bg-[var(--border-strong)]/60">
+                                    <span
+                                      className={cn(
+                                        "block h-full rounded-full",
+                                        run.n_passed > 0 ? "bg-[var(--status-pass)]" : "bg-[var(--accent)]",
+                                      )}
+                                      style={{ width: `${scorePct}%` }}
+                                    />
                                   </span>
                                 </div>
                               ) : (
@@ -793,7 +920,7 @@ export function OverviewView() {
                               className="px-5 text-right whitespace-nowrap"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              <div className="inline-flex items-center gap-1">
+                              <div className="inline-flex items-center gap-1 opacity-45 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
                                 <button
                                   type="button"
                                   onClick={() => handleOpenLiveRun(run.run_id)}

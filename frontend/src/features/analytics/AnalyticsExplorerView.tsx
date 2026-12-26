@@ -27,7 +27,7 @@ import {
 import { api, isApiMockMode } from "@/api/client";
 import type { ExportFormat, VariantRow } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
-import { Badge, Button, Skeleton, cn } from "@/ui/design-system";
+import { Badge, Button, Skeleton, StudioSelect, cn } from "@/ui/design-system";
 import { DistributionHistograms } from "./DistributionHistograms";
 import { ScatterParetoChart } from "./ScatterParetoChart";
 import { VirtualizedVariantTable } from "./VirtualizedVariantTable";
@@ -456,34 +456,38 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[var(--bg-canvas)]">
-      {/* Editorial Command Header matching Vue d'ensemble, Cible & Contigs, Pipeline Studio & Live Run */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-4 border-b border-[var(--border)] bg-[var(--bg-surface)] px-7 py-4">
-        <div className="min-w-0 space-y-1">
-          <h1 className="font-[var(--font-display)] text-[20px] font-bold leading-tight tracking-[-0.025em] text-[var(--text-primary)]">
+      {/* Linear-style 52px Single-Line Command Header */}
+      <header className="ide-header">
+        <div className="flex min-w-0 items-center gap-3">
+          <h1 className="font-[var(--font-display)] shrink-0 text-[15.5px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
             Explorateur
           </h1>
-          <p className="font-mono-num text-[12.5px] leading-snug text-[var(--text-secondary)]">
+          <span aria-hidden="true" className="hidden h-3.5 w-px bg-[var(--border-strong)] lg:block" />
+          <p className="font-mono-num hidden truncate text-[12px] text-[var(--text-muted)] lg:block">
             {detailQuery.data?.summary
-              ? `${detailQuery.data.summary.n_validated} validés 3D · ${detailQuery.data.summary.n_passed} PASS · ${detailQuery.data.summary.n_total} designs au total`
-              : "Classement des candidats, analyse Pareto et inspection 3D"}
+              ? `${detailQuery.data.summary.n_validated} val. · ${detailQuery.data.summary.n_passed} PASS · ${detailQuery.data.summary.n_total} designs`
+              : "Classement, Pareto & 3D"}
           </p>
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
-          {/* Run selector */}
-          <select
+        <div className="flex shrink-0 items-center gap-2">
+          {/* Custom Frosted Run Selector */}
+          <StudioSelect
             value={currentRunId ?? ""}
-            onChange={(e) => setCurrentRunId(e.target.value || null)}
-            aria-label="Sélectionner un run"
-            className="ui-select font-mono-num h-9 max-w-[235px] truncate pl-3 text-[12.5px]"
-          >
-            {runs.length === 0 && <option value="">Aucun run disponible</option>}
-            {runs.map((r) => (
-              <option key={r.run_id} value={r.run_id}>
-                {r.run_id} ({r.n_validated} val. · {r.n_passed} PASS)
-              </option>
-            ))}
-          </select>
+            onValueChange={(val) => setCurrentRunId(val || null)}
+            ariaLabel="Sélectionner un run"
+            placeholder="Aucun run disponible"
+            searchPlaceholder="Rechercher un run…"
+            align="end"
+            className="font-mono-num w-[215px]"
+            popoverClassName="w-[295px]"
+            options={runs.map((r) => ({
+              value: r.run_id,
+              label: r.run_id,
+              meta: `${r.n_validated} val. · ${r.n_passed} PASS`,
+              dotColor: r.n_passed > 0 ? "var(--status-pass)" : undefined,
+            }))}
+          />
 
           {/* Workspace Layout Switcher */}
           <div
@@ -527,7 +531,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
               variant="secondary"
               onClick={handleOpenLiveRun}
               title="Ouvrir le suivi de cette campagne dans Run en direct"
-              className="h-9 px-3 text-[12.5px]"
+              className="h-8 px-2.5 text-[12px]"
             >
               <Radio className="h-3.5 w-3.5 text-[var(--accent)]" />
               <span className="hidden lg:inline">Suivi</span>
@@ -540,7 +544,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
             onClick={handleRefresh}
             title="Rafraîchir les données du run"
             aria-label="Rafraîchir"
-            className="h-9 w-9"
+            className="h-8 w-8"
           >
             <RefreshCw
               className={cn(
@@ -553,7 +557,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
           {/* Unified Single Export Popover */}
           <Popover.Root>
             <Popover.Trigger asChild>
-              <Button size="sm" variant="secondary" disabled={!currentRunId} className="h-9 px-3 text-[12.5px]">
+              <Button size="sm" variant="secondary" disabled={!currentRunId} className="h-8 px-2.5 text-[12px]">
                 {exportingSubset ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
@@ -628,11 +632,11 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
         </div>
       </header>
 
-      {/* Reusable crisp single-row Search + Unified Filter Popover (lives INSIDE the left pane — no extra stacked bar!) */}
+      {/* Single-row 40px Search + Unified Filter Popover (never wraps onto 2 rows at 1280px!) */}
       {(() => {
         const inlineFilterControls = (
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-            <div className="relative min-w-[115px] flex-1 max-w-[200px]">
+          <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5">
+            <div className="relative min-w-[85px] max-w-[168px] flex-1">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
               <input
                 ref={searchInputRef}
@@ -640,16 +644,16 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
                 value={activeFilters.search}
                 onChange={(e) => updateFilters({ search: e.target.value })}
                 placeholder="Chercher…"
-                className="h-8 w-full rounded-[8px] border border-[var(--border)] bg-[var(--bg-track)] pr-7 pl-8 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none transition-colors focus:border-[var(--accent)] focus:bg-[var(--bg-surface)]"
+                className="h-7 w-full rounded-[6px] border border-[var(--border)] bg-[var(--bg-track)] pr-6 pl-7 text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none transition-colors focus:border-[var(--accent)] focus:bg-[var(--bg-surface)]"
               />
               {activeFilters.search && (
                 <button
                   type="button"
                   onClick={() => updateFilters({ search: "" })}
-                  className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  className="absolute top-1/2 right-1.5 -translate-y-1/2 cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   aria-label="Effacer la recherche"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="h-3 w-3" />
                 </button>
               )}
             </div>
@@ -660,18 +664,18 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
                 <button
                   type="button"
                   data-active={isNonDefaultStage || activeThresholdCount > 0}
-                  className="pill-toggle h-8 shrink-0 px-2.5 text-[11.5px]"
+                  className="pill-toggle h-7 shrink-0 px-2 text-[11px]"
                   title="Filtrer les designs par étape du pipeline ou seuils numériques"
                 >
-                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <SlidersHorizontal className="h-3 w-3" />
                   <span className="font-medium text-[var(--text-primary)]">
                     {STAGE_LABELS[effectiveFunnelStage]}
                   </span>
-                  <span className="font-mono-num text-[11px] text-[var(--accent)]">
+                  <span className="font-mono-num text-[10.5px] text-[var(--accent)]">
                     ({filteredRows.length})
                   </span>
                   {activeThresholdCount > 0 && (
-                    <span className="font-mono-num rounded-full bg-[var(--accent-solid)] px-1.5 py-0.5 text-[10px] leading-none font-semibold text-white">
+                    <span className="font-mono-num rounded-full bg-[var(--accent-solid)] px-1.5 py-0.5 text-[9.5px] leading-none font-semibold text-white">
                       +{activeThresholdCount}
                     </span>
                   )}
@@ -866,7 +870,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
         const activeChipsRow =
           activeThresholdChips.length > 0 ||
           (activeFilters.brushedVariantNames && activeFilters.brushedVariantNames.length > 0) ? (
-            <div className="mx-6 mb-2.5 flex shrink-0 flex-wrap items-center gap-1.5">
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--border)] bg-[var(--bg-subtle)]/55 px-6 py-1.5">
               {activeThresholdChips.map((chip) => (
                 <Badge key={chip.label} tone="accent" mono>
                   {chip.label}
@@ -900,15 +904,19 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
           <>
             {activeChipsRow}
 
-            {/* Main Content — Calm 2-Zone Master-Detail Split */}
-            <div className="min-h-0 flex-1 overflow-hidden px-7 py-4">
+            {/* Main Content — Edge-to-Edge Scientific IDE Split */}
+            <div className="min-h-0 flex-1 overflow-hidden">
               {runsQuery.isLoading || (currentRunId && detailQuery.isLoading) ? (
-                <div className="grid h-full grid-cols-1 gap-4 lg:grid-cols-2">
-                  <Skeleton className="h-full w-full rounded-[14px]" />
-                  <Skeleton className="h-full w-full rounded-[14px]" />
+                <div className="grid h-full grid-cols-1 divide-y divide-[var(--border)] lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+                  <div className="p-4">
+                    <Skeleton className="h-full w-full rounded-[8px]" />
+                  </div>
+                  <div className="p-4">
+                    <Skeleton className="h-full w-full rounded-[8px]" />
+                  </div>
                 </div>
               ) : detailQuery.isError ? (
-                <div className="bento-card flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
+                <div className="flex h-full flex-col items-center justify-center gap-2 bg-[var(--bg-surface)] p-6 text-center">
                   <p className="text-[13.5px] font-medium text-[var(--status-fail)]">
                     Impossible de charger les données de la campagne.
                   </p>
@@ -923,7 +931,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
                   </Button>
                 </div>
               ) : !currentRunId || runs.length === 0 ? (
-                <div className="bento-card flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
+                <div className="flex h-full flex-col items-center justify-center gap-2 bg-[var(--bg-surface)] p-6 text-center">
                   <BarChart3 className="h-8 w-8 text-[var(--text-muted)]" />
                   <p className="text-[14.5px] font-semibold text-[var(--text-primary)]">
                     Aucune campagne disponible
@@ -934,7 +942,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
                   </p>
                 </div>
               ) : layoutMode === "table" ? (
-                <div className="bento-card h-full overflow-hidden">
+                <div className="h-full overflow-hidden bg-[var(--bg-surface)]">
                   <VirtualizedVariantTable
                     runId={currentRunId}
                     rows={filteredRows}
@@ -951,7 +959,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
                   {/* Left Pane: Full-height Liste OR Full-height Graphiques */}
                   <Panel defaultSize={47} minSize={30}>
                     {layoutMode === "ranking" ? (
-                      <div className="bento-card h-full min-h-0 overflow-hidden">
+                      <div className="h-full min-h-0 overflow-hidden bg-[var(--bg-surface)]">
                         <VirtualizedVariantTable
                           runId={currentRunId}
                           rows={filteredRows}
@@ -959,14 +967,14 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
                         />
                       </div>
                     ) : (
-                      <div className="flex h-full min-h-0 flex-col gap-3 overflow-hidden">
-                        <div className="bento-card flex shrink-0 items-center justify-between gap-2 px-3 py-2">
+                      <div className="flex h-full min-h-0 flex-col divide-y divide-[var(--border)] overflow-hidden bg-[var(--bg-surface)]">
+                        <div className="flex shrink-0 items-center justify-between gap-2 bg-[var(--bg-subtle)]/40 px-3 py-2">
                           {inlineFilterControls}
                         </div>
-                        <div className="bento-card min-h-0 flex-[1.35] overflow-hidden">
+                        <div className="min-h-0 flex-[1.35] overflow-hidden">
                           <ScatterParetoChart allRows={allRows} filteredRows={filteredRows} />
                         </div>
-                        <div className="bento-card min-h-[190px] flex-1 overflow-hidden">
+                        <div className="min-h-[190px] flex-1 overflow-hidden">
                           <DistributionHistograms allRows={allRows} filteredRows={filteredRows} />
                         </div>
                       </div>
@@ -975,9 +983,9 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
 
                   <PanelResizeHandle />
 
-                  {/* Right Pane: Serene Hero 3D Variant Inspector */}
+                  {/* Right Pane: Cinema 3D Variant Inspector */}
                   <Panel defaultSize={53} minSize={34}>
-                    <div className="bento-card h-full min-h-0 overflow-hidden">
+                    <div className="h-full min-h-0 overflow-hidden bg-[var(--bg-surface)]">
                       {inspectorSlot({
                         runId: currentRunId,
                         variant: selectedVariant,

@@ -1,8 +1,11 @@
 import * as React from "react";
+import * as Popover from "@radix-ui/react-popover";
 import {
   AlertTriangle,
   Atom,
   Box,
+  Camera,
+  Check,
   Crosshair,
   Link2,
   Loader2,
@@ -43,15 +46,22 @@ export interface MolstarFocusTarget {
   nonce?: number;
 }
 
+export type MolstarRenderStyle = "studio" | "illustration" | "publication";
+
 export interface MolstarViewportProps {
   pdbText?: string | null;
   format?: "pdb" | "cif";
   colorMode?: "plddt" | "chain" | "spectrum" | "illustrative";
   reprMode?: "cartoon" | "sticks";
+  renderStyle?: MolstarRenderStyle;
   surface?: boolean;
   showBonds?: boolean;
   spin?: boolean;
   compactToolbar?: boolean;
+  /** Edge-to-edge full-bleed stage (no outer border or radius inside IDE split panes). */
+  flush?: boolean;
+  /** Optional frosted-glass HUD controls injected into the top floating toolbar row. */
+  topOverlay?: React.ReactNode;
   highlightedResidue?: number | null;
   focusTarget?: MolstarFocusTarget | null;
   structures?: SuperposedStructure[];
@@ -294,10 +304,13 @@ export function MolstarViewport({
   format = "pdb",
   colorMode = "plddt",
   reprMode = "cartoon",
+  renderStyle = "studio",
   surface: surfaceProp = false,
   showBonds: showBondsProp = false,
   spin: spinProp = false,
   compactToolbar = false,
+  flush = false,
+  topOverlay,
   highlightedResidue = null,
   focusTarget = null,
   structures,
@@ -306,8 +319,11 @@ export function MolstarViewport({
   filename,
 }: MolstarViewportProps) {
   const theme = useStudioStore((s) => s.theme);
-  const bgHex = theme === "light" ? 0xf8fafc : 0x121622;
-  const bgCss = theme === "light" ? "#f8fafc" : "#121622";
+  const isPublicationBg = renderStyle === "publication";
+  const bgHex = isPublicationBg ? 0xffffff : theme === "light" ? 0xf6f7f9 : 0x0a0b0e;
+  const bgCss = isPublicationBg ? "#ffffff" : theme === "light" ? "#f6f7f9" : "#0a0b0e";
+  const [capturing, setCapturing] = React.useState(false);
+  const [capturedOk, setCapturedOk] = React.useState(false);
 
   const isSuperposeMode = Array.isArray(structures) && structures.length > 0;
 
@@ -325,6 +341,7 @@ export function MolstarViewport({
   const spinningRef = React.useRef(spinProp);
 
   const [loading, setLoading] = React.useState(false);
+  const [sceneReady, setSceneReady] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [contextLost, setContextLost] = React.useState(false);
   const [localBonds, setLocalBonds] = React.useState(showBondsProp);
@@ -335,6 +352,7 @@ export function MolstarViewport({
     metals: [],
     ligands: [],
     polymerCount: 0,
+    hasPlddt: false,
   });
   const entitiesRef = React.useRef<DetectedEntities>(entities);
   React.useEffect(() => {
@@ -406,9 +424,9 @@ export function MolstarViewport({
         collapseLeftPanel: true,
         collapseRightPanel: true,
         viewportShowReset: false,
-        viewportShowScreenshotControls: true,
+        viewportShowScreenshotControls: false,
         viewportShowControls: false,
-        viewportShowExpand: true,
+        viewportShowExpand: false,
         viewportShowToggleFullscreen: true,
         viewportShowSettings: false,
         viewportShowSelectionMode: false,
@@ -518,16 +536,48 @@ export function MolstarViewport({
     };
   }, [retryKey]);
 
-  // Live theme background sync
+  // Live theme background & render style (Studio / Nature Illustration / White Publication) sync
   React.useEffect(() => {
     const c3d = viewerRef.current?.plugin.canvas3d;
     if (!c3d) return;
     try {
-      c3d.setProps({ renderer: { backgroundColor: bgHex } });
+      const wantOutline = renderStyle === "illustration" || renderStyle === "publication";
+      const outlineColor = renderStyle === "publication" || theme === "light" ? 0x111216 : 0x050608;
+      c3d.setProps({
+        renderer: { backgroundColor: bgHex },
+        postprocessing: {
+          outline: wantOutline
+            ? {
+                name: "on",
+                params: {
+                  scale: 1,
+                  threshold: 0.33,
+                  color: outlineColor,
+                  includeTransparent: true,
+                },
+              }
+            : { name: "off", params: {} },
+          occlusion:
+            renderStyle === "illustration"
+              ? {
+                  name: "on",
+                  params: {
+                    samples: 32,
+                    multiScale: { name: "off", params: {} },
+                    radius: 5,
+                    bias: 0.8,
+                    blurKernelSize: 15,
+                    resolutionScale: 1,
+                    color: 0x000000,
+                  },
+                }
+              : { name: "off", params: {} },
+        },
+      });
     } catch {
       /* ignore */
     }
-  }, [bgHex]);
+  }, [bgHex, renderStyle, theme]);
 
   // Sync spin prop
   React.useEffect(() => {
@@ -598,12 +648,13 @@ export function MolstarViewport({
       : Boolean(pdbText);
 
     if (!hasData) {
-      setEntities({ metals: [], ligands: [], polymerCount: 0 });
+      setEntities({ metals: [], ligands: [], polymerCount: 0, hasPlddt: false });
       return;
     }
 
     const token = ++loadTokenRef.current;
     setLoading(true);
+    setSceneReady(false);
     setError(null);
     setContextLost(false);
     setActiveFocus("all");
@@ -626,7 +677,7 @@ export function MolstarViewport({
           setEntities(
             firstValid
               ? detectEntitiesFromText(firstValid.pdbText, firstValid.format)
-              : { metals: [], ligands: [], polymerCount: 0 },
+              : { metals: [], ligands: [], polymerCount: 0, hasPlddt: false },
           );
 
           for (let i = 0; i < structures.length; i++) {
@@ -715,7 +766,8 @@ export function MolstarViewport({
             }
           }
 
-          await applyThemeToComponents(plugin, comps, colorMode);
+          const initialTheme = colorMode === "plddt" && !detected.hasPlddt ? "chain" : colorMode;
+          await applyThemeToComponents(plugin, comps, initialTheme);
           if (localSurface) await syncSurface(true);
           if (localBonds) await syncBonds(true);
         }
@@ -726,6 +778,11 @@ export function MolstarViewport({
           /* ignore */
         }
         viewer.handleResize();
+        window.requestAnimationFrame(() => {
+          if (mountedRef.current && token === loadTokenRef.current) {
+            setSceneReady(true);
+          }
+        });
       } catch (err) {
         if (mountedRef.current && token === loadTokenRef.current) {
           setError(err instanceof Error ? err.message : "Erreur de rendu 3D Mol*.");
@@ -758,8 +815,9 @@ export function MolstarViewport({
     const st = plugin.managers.structure.hierarchy.current.structures[0] ?? null;
     const comps = getPolymerComponents(st);
     if (!comps.length) return;
-    void applyThemeToComponents(plugin, comps, colorMode);
-  }, [colorMode, isSuperposeMode]);
+    const resolvedMode = colorMode === "plddt" && !entities.hasPlddt ? "chain" : colorMode;
+    void applyThemeToComponents(plugin, comps, resolvedMode);
+  }, [colorMode, isSuperposeMode, entities.hasPlddt]);
 
   // Dynamic reprMode updates without reloading structure
   React.useEffect(() => {
@@ -890,6 +948,71 @@ export function MolstarViewport({
     setSpinInternal(!localSpin);
   };
 
+  const handleCaptureHd = React.useCallback(
+    async (mode: "studio" | "white") => {
+      const plugin = viewerRef.current?.plugin as unknown as {
+        canvas3d?: {
+          setProps?: (p: Record<string, unknown>) => void;
+          requestDraw?: (force?: boolean) => void;
+          commit?: (isSynchronous?: boolean) => void;
+        };
+        helpers?: {
+          viewportScreenshot?: {
+            getImageDataUri?: () => Promise<string>;
+          };
+        };
+      } | undefined;
+      if (!plugin) return;
+      setCapturing(true);
+      const waitFrame = () =>
+        new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+      try {
+        if (mode === "white") {
+          plugin.canvas3d?.setProps?.({ renderer: { backgroundColor: 0xffffff } });
+          plugin.canvas3d?.requestDraw?.(true);
+          await waitFrame();
+          await waitFrame();
+        }
+
+        let dataUrl: string | null = null;
+        if (plugin.helpers?.viewportScreenshot?.getImageDataUri) {
+          try {
+            dataUrl = await plugin.helpers.viewportScreenshot.getImageDataUri();
+          } catch {
+            dataUrl = null;
+          }
+        }
+        if (!dataUrl) {
+          const canvas = canvasHostRef.current?.querySelector("canvas") as HTMLCanvasElement | null;
+          if (canvas) {
+            plugin.canvas3d?.commit?.(true);
+            dataUrl = canvas.toDataURL("image/png");
+          }
+        }
+        if (dataUrl) {
+          const safeBase = (filename || "optobind_structure")
+            .replace(/\.[^.]+$/, "")
+            .replace(/[^a-zA-Z0-9_-]+/g, "_");
+          const a = document.createElement("a");
+          a.href = dataUrl;
+          a.download = `${safeBase}_${mode === "white" ? "publication_white" : "studio"}.png`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setCapturedOk(true);
+          window.setTimeout(() => setCapturedOk(false), 1800);
+        }
+      } finally {
+        if (mode === "white") {
+          plugin.canvas3d?.setProps?.({ renderer: { backgroundColor: bgHex } });
+          plugin.canvas3d?.requestDraw?.(true);
+        }
+        setCapturing(false);
+      }
+    },
+    [bgHex, filename],
+  );
+
   const hasData = isSuperposeMode
     ? Boolean(structures && structures.some((s) => s.pdbText))
     : Boolean(pdbText);
@@ -906,12 +1029,33 @@ export function MolstarViewport({
       ref={containerRef}
       style={{ backgroundColor: bgCss }}
       className={cn(
-        "relative w-full h-full min-h-[160px] overflow-hidden rounded-[12px] border border-[var(--border)] select-none",
+        "relative w-full h-full min-h-[160px] overflow-hidden select-none",
+        !flush && "rounded-[var(--radius-md)] border border-[var(--border)]",
         className,
       )}
     >
-      {/* Single WebGL2 Mol* mount host */}
-      <div ref={canvasHostRef} className="absolute inset-0 w-full h-full" />
+      {/* Single WebGL2 Mol* mount host — smooth fade-in on obsidian backdrop eliminates white init flash */}
+      <div
+        ref={canvasHostRef}
+        className={cn(
+          "absolute inset-0 h-full w-full transition-opacity duration-200 ease-out",
+          sceneReady && !loading ? "opacity-100" : "opacity-0",
+        )}
+      />
+
+      {/* Subtle Cinema optical spotlight vignette (disabled in live white Publication mode) */}
+      {hasData && !isPublicationBg && !contextLost && !error && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-10"
+          style={{
+            background:
+              theme === "dark"
+                ? "radial-gradient(ellipse 72% 68% at 50% 48%, rgba(255,255,255,0.035) 0%, rgba(10,11,14,0) 58%, rgba(0,0,0,0.42) 100%)"
+                : "radial-gradient(ellipse 74% 70% at 50% 48%, rgba(255,255,255,0.35) 0%, rgba(246,247,249,0) 65%, rgba(15,23,42,0.05) 100%)",
+          }}
+        />
+      )}
 
       {/* Empty state */}
       {!hasData && !loading && (
@@ -960,17 +1104,18 @@ export function MolstarViewport({
         </div>
       )}
 
-      {/* Floating minimal toolbar — unified recessed glass tracks */}
+      {/* Floating Cinema frosted-glass toolbar — full width top edge, zero collision with Mol* controls */}
       {hasData && !contextLost && !error && (
-        <div className="absolute top-2.5 right-12 left-2.5 z-20 flex flex-wrap items-center gap-1.5">
+        <div className="pointer-events-none absolute top-2.5 right-2.5 left-2.5 z-20 flex flex-wrap items-center justify-between gap-1.5">
+          <div className="pointer-events-auto flex min-w-0 shrink-0 items-center gap-1.5">
           {/* Focus group */}
-          <div className="seg-track bg-[var(--bg-track)]/90 shadow-md backdrop-blur-md">
+          <div className="seg-track cinema-glass">
             <button
               type="button"
               data-active={activeFocus === "all"}
               onClick={handleFocusAll}
               className="seg-item h-[24px] px-2 text-[11px]"
-              title="Recentrer sur toute la protéine"
+              title="Vue globale — recentrer la caméra sur toute la protéine"
             >
               Vue globale
             </button>
@@ -994,25 +1139,15 @@ export function MolstarViewport({
                 className="seg-item h-[24px] px-2 text-[11px]"
                 title="Centrer sur le ligand"
               >
-                <Sparkles className={cn("h-3 w-3", activeFocus === "ligand" && "text-[var(--accent)]")} />
+                <Sparkles className={cn("h-3 w-3", activeFocus === "ligand" && "text-[var(--status-pass)]")} />
                 Ligand
-              </button>
-            )}
-            {compactToolbar && (
-              <button
-                type="button"
-                onClick={handleFocusAll}
-                title="Recentrer la caméra"
-                className="seg-item h-[24px] px-2 text-[11px]"
-              >
-                <Crosshair className="h-3 w-3" />
               </button>
             )}
           </div>
 
           {/* Representation toggles (hidden in compactToolbar when parent provides Affichage popover) */}
           {!compactToolbar && (
-            <div className="seg-track bg-[var(--bg-track)]/90 shadow-md backdrop-blur-md">
+            <div className="seg-track cinema-glass">
               {!isSuperposeMode && (
                 <button
                   type="button"
@@ -1056,35 +1191,107 @@ export function MolstarViewport({
               </button>
             </div>
           )}
+
+          {/* 1-Click Publication HD PNG Snapshot Popover */}
+          <Popover.Root>
+            <Popover.Trigger asChild>
+              <button
+                type="button"
+                disabled={capturing}
+                title="Capture HD PNG (Studio ou Fond Blanc Publication)"
+                className={cn(
+                  "cinema-glass inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 text-[11px] font-medium transition-colors",
+                  capturedOk
+                    ? "text-[var(--status-pass)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                )}
+              >
+                {capturing ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : capturedOk ? (
+                  <Check className="h-3 w-3 text-[var(--status-pass)]" />
+                ) : (
+                  <Camera className="h-3 w-3" />
+                )}
+                <span>{capturedOk ? "PNG" : "HD"}</span>
+              </button>
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content
+                align="start"
+                sideOffset={6}
+                className="z-50 w-[205px] rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5 text-[12px] text-[var(--text-primary)]"
+                style={{ boxShadow: "var(--shadow-popover)" }}
+              >
+                <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
+                  Capture 3D Haute Résolution
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleCaptureHd("studio")}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[11.5px] hover:bg-[var(--bg-hover)]"
+                >
+                  <Camera className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  <span>PNG Fond Studio</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCaptureHd("white")}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[11.5px] hover:bg-[var(--bg-hover)]"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-[var(--status-pass)]" />
+                  <span>PNG Fond Blanc (Article)</span>
+                </button>
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
+          </div>
+
+          {topOverlay && (
+            <div className="pointer-events-auto flex min-w-0 shrink-0 items-center gap-1.5">
+              {topOverlay}
+            </div>
+          )}
         </div>
       )}
 
-      {/* AlphaFold pLDDT compact legend */}
-      {hasData && !isSuperposeMode && colorMode === "plddt" && !contextLost && !error && (
-        <div className="absolute bottom-2.5 left-2.5 z-20 inline-flex items-center gap-2.5 rounded-[10px] border border-[var(--border)] bg-[var(--bg-surface)]/92 px-3 py-1.5 text-[10.5px] font-medium text-[var(--text-secondary)] font-mono-num shadow-sm backdrop-blur-sm">
-          <span className="text-[var(--text-muted)] font-sans">pLDDT</span>
-          <span className="inline-flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-[#0053d6]" />
-            &gt;90
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-[#65cbf3]" />
-            70–90
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-[#ffdb13]" />
-            50–70
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-[#ff7d45]" />
-            &lt;50
-          </span>
-        </div>
+      {/* AlphaFold pLDDT frosted-glass legend (hidden while loading so no false fallback pill flickers) */}
+      {hasData && sceneReady && !loading && !isSuperposeMode && colorMode === "plddt" && !contextLost && !error && (
+        entities.hasPlddt ? (
+          <div className="cinema-glass absolute bottom-2.5 left-2.5 z-20 inline-flex items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-[10.5px] font-medium text-[var(--text-secondary)] font-mono-num">
+            <span className="text-[var(--text-muted)] font-sans">pLDDT</span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-[#0053d6]" />
+              &gt;90
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-[#65cbf3]" />
+              70–90
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-[#ffdb13]" />
+              50–70
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-[#ff7d45]" />
+              &lt;50
+            </span>
+          </div>
+        ) : (
+          <div
+            title="Cette structure (MD / squelette) ne stocke pas de score pLDDT par résidu — coloration par chaîne affichée."
+            className="cinema-glass absolute bottom-2.5 left-2.5 z-20 inline-flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-[10.5px] font-medium text-[var(--text-secondary)]"
+          >
+            <span className="h-2 w-2 rounded-full bg-[#1b9e77]" />
+            <span>Par chaîne</span>
+            <span className="text-[var(--text-muted)]">· sans pLDDT</span>
+          </div>
+        )
       )}
 
-      {/* Superposition color legend */}
+      {/* Superposition frosted-glass color legend */}
       {hasData && isSuperposeMode && structures && !contextLost && !error && (
-        <div className="absolute bottom-2.5 left-2.5 z-20 flex flex-wrap items-center gap-2.5 rounded-[10px] border border-[var(--border)] bg-[var(--bg-surface)]/92 px-3 py-1.5 text-[11px] text-[var(--text-secondary)] shadow-sm backdrop-blur-sm">
+        <div className="cinema-glass absolute bottom-2.5 left-2.5 z-20 flex flex-wrap items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)]">
           {structures.map((s, i) => {
             const hex = s.color ?? SUPERPOSE_PALETTE[i % SUPERPOSE_PALETTE.length];
             const visible = s.visible !== false;
@@ -1107,9 +1314,9 @@ export function MolstarViewport({
         </div>
       )}
 
-      {/* Sleek 1-line hover pill OR focused/highlighted residue indicator (replaces Mol*'s huge beige box) */}
+      {/* Sleek 1-line frosted-glass hover pill OR focused/highlighted residue indicator */}
       {hasData && (hoverText || focusTarget?.label || highlightedResidue !== null) && !contextLost && !error && (
-        <div className="pointer-events-none absolute right-2.5 bottom-2.5 z-20 inline-flex max-w-[75%] items-center gap-2 rounded-[9px] border border-[var(--border)] bg-[var(--bg-track)]/92 px-2.5 py-1 text-[11.5px] font-mono-num text-[var(--text-primary)] shadow-md backdrop-blur-md">
+        <div className="cinema-glass pointer-events-none absolute right-2.5 bottom-2.5 z-20 inline-flex max-w-[75%] items-center gap-2 rounded-[8px] px-2.5 py-1 text-[11.5px] font-mono-num text-[var(--text-primary)]">
           <span className="truncate">
             {hoverText ? (
               hoverText

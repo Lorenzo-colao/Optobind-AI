@@ -4,6 +4,7 @@ import { RotateCcw, TrendingUp } from "lucide-react";
 import type { RunSummary } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
 import { attachCtrlWheelZoom, isRangeZoomed } from "@/ui/charts/ctrlWheelZoom";
+import { editorialSplitLine, editorialTooltipBase, EDITORIAL_CHART_FONT } from "@/ui/charts/chartTheme";
 import { cn } from "@/ui/design-system";
 import { readThemeColors } from "../analytics/metrics";
 
@@ -15,7 +16,7 @@ export interface CampaignTrendChartProps {
 
 type TrendMetric = "best_score" | "best_plddt" | "n_passed";
 
-const CHART_FONT = '"Inter Variable", "Inter", system-ui, -apple-system, sans-serif';
+const CHART_FONT = EDITORIAL_CHART_FONT;
 
 function escapeHtml(text: string): string {
   return text
@@ -165,16 +166,16 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
     const areaGradient = new echarts.graphic.LinearGradient(0, 0, 0, 1, [
       {
         offset: 0,
-        color: isPassMetric ? "rgba(56, 217, 192, 0.22)" : "rgba(104, 160, 255, 0.22)",
+        color: isPassMetric ? "rgba(52, 211, 153, 0.22)" : "rgba(96, 165, 250, 0.22)",
       },
       {
         offset: 1,
-        color: isPassMetric ? "rgba(56, 217, 192, 0.0)" : "rgba(104, 160, 255, 0.0)",
+        color: isPassMetric ? "rgba(52, 211, 153, 0.0)" : "rgba(96, 165, 250, 0.0)",
       },
     ]);
 
     const barColor =
-      theme === "dark" ? "rgba(148, 163, 184, 0.28)" : "rgba(100, 116, 139, 0.22)";
+      theme === "dark" ? "rgba(255, 255, 255, 0.12)" : "rgba(15, 23, 42, 0.10)";
 
     const option: echarts.EChartsOption = {
       animation: true,
@@ -197,21 +198,11 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
         },
       ],
       tooltip: {
+        ...editorialTooltipBase(theme, c.textPrimary),
         trigger: "axis",
-        confine: true,
         axisPointer: {
           type: "line",
           lineStyle: { color: c.borderStrong, width: 1, type: "dashed" },
-        },
-        backgroundColor: c.bgSurface,
-        borderColor: c.borderStrong,
-        borderWidth: 1,
-        padding: [10, 14],
-        extraCssText: "border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,0.28);",
-        textStyle: {
-          color: c.textPrimary,
-          fontSize: 12,
-          fontFamily: CHART_FONT,
         },
         formatter: (params: unknown) => {
           const arr = Array.isArray(params) ? params : [params];
@@ -287,7 +278,7 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
           splitNumber: 4,
           axisLine: { show: false },
           axisTick: { show: false },
-          splitLine: { lineStyle: { color: c.border, type: "dashed", opacity: 0.55 } },
+          splitLine: editorialSplitLine(theme),
           axisLabel: {
             color: c.textMuted,
             fontSize: 11,

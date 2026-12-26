@@ -3,6 +3,7 @@ import * as echarts from "echarts";
 import { RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import { useStudioStore } from "@/store/useStudioStore";
 import { attachCtrlWheelZoom, isRangeZoomed, stepChartZoom } from "@/ui/charts/ctrlWheelZoom";
+import { editorialTooltipBase, EDITORIAL_CHART_FONT } from "@/ui/charts/chartTheme";
 import { cn } from "@/ui/design-system";
 
 export type PaePalette = "viridis" | "cividis";
@@ -135,11 +136,10 @@ export function PaeHeatmap({
     if (!chart || !hasMatrix) return;
 
     const isDark = theme === "dark";
-    const chartFont = '"Inter Variable", "Inter", system-ui, -apple-system, sans-serif';
-    const textPrimary = isDark ? "#f1f5ff" : "#0f172a";
-    const textMuted = isDark ? "#8292b0" : "#64748b";
-    const borderCol = isDark ? "rgba(125,155,210,0.16)" : "#e5e9f2";
-    const surfaceBg = isDark ? "#111520" : "#ffffff";
+    const chartFont = EDITORIAL_CHART_FONT;
+    const textPrimary = isDark ? "#f4f4f7" : "#09090b";
+    const textMuted = isDark ? "#767d8d" : "#687082";
+    const borderCol = isDark ? "rgba(255,255,255,0.08)" : "rgba(15,23,42,0.09)";
 
     const tickInterval = Math.max(0, Math.floor(flatInfo.size / 6) - 1);
 
@@ -176,13 +176,8 @@ export function PaeHeatmap({
         },
       ],
       tooltip: {
+        ...editorialTooltipBase(theme, textPrimary),
         position: "top",
-        backgroundColor: surfaceBg,
-        borderColor: borderCol,
-        borderWidth: 1,
-        padding: [8, 12],
-        extraCssText: "border-radius: 10px; box-shadow: 0 10px 28px rgba(15,23,42,0.16);",
-        textStyle: { color: textPrimary, fontSize: 12, fontFamily: chartFont },
         formatter: (params: unknown) => {
           const item = params as { value?: [number, number, number] };
           if (!item?.value) return "";

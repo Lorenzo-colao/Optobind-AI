@@ -9,11 +9,18 @@ export interface InfoTooltipProps {
   children: React.ReactNode;
   side?: "top" | "right" | "bottom" | "left";
   className?: string;
+  disabled?: boolean;
 }
 
-export function InfoTooltip({ content, children, side = "top", className }: InfoTooltipProps) {
+export function InfoTooltip({
+  content,
+  children,
+  side = "top",
+  className,
+  disabled = false,
+}: InfoTooltipProps) {
   return (
-    <TooltipPrimitive.Root delayDuration={200}>
+    <TooltipPrimitive.Root delayDuration={200} open={disabled ? false : undefined}>
       <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
       <TooltipPrimitive.Portal>
         <TooltipPrimitive.Content

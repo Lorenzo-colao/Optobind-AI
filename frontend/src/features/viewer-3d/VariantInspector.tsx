@@ -25,13 +25,12 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
-  Award,
 } from "lucide-react";
 import { api } from "@/api/client";
 import type { DnaOptimizeResult, ExecMode, StructureKind, VariantRow } from "@/api/types";
 import { useStudioStore } from "@/store/useStudioStore";
-import { Button, Switch, cn } from "@/ui/design-system";
-import { MolstarViewport, type SuperposedStructure } from "./MolstarViewport";
+import { Button, StudioSelect, Switch, cn } from "@/ui/design-system";
+import { MolstarViewport, type MolstarRenderStyle, type SuperposedStructure } from "./MolstarViewport";
 import { kabschAlignStructureText } from "./kabschAlign";
 import { SequenceRibbon } from "./SequenceRibbon";
 import { PlddtChart } from "./PlddtChart";
@@ -106,13 +105,13 @@ const SUPERPOSE_PAIRS: SuperposePairDef[] = [
   },
 ];
 
-const STRUCTURE_LABELS: Array<{ kind: StructureKind; label: string; title: string }> = [
-  { kind: "predicted", label: "Chai-1 Holo", title: "Structure prédite Chai-1 avec cible (Holo)" },
-  { kind: "boltz2", label: "Boltz-2", title: "Validation croisée Boltz-2" },
-  { kind: "apo", label: "Chai-1 Apo (sans cible)", title: "État sans cible (Apo)" },
-  { kind: "md_holo", label: "MD Holo (310 K)", title: "Simulation dynamique OpenMM Holo 310 K" },
-  { kind: "md_apo", label: "MD Apo (310 K)", title: "Simulation dynamique OpenMM Apo 310 K" },
-  { kind: "scaffold", label: "Backbone initial", title: "Squelette généré initialement" },
+const STRUCTURE_LABELS: Array<{ kind: StructureKind; label: string; meta?: string; title: string }> = [
+  { kind: "predicted", label: "Chai-1 Holo", meta: "ON", title: "Structure prédite Chai-1 avec cible (Holo)" },
+  { kind: "boltz2", label: "Boltz-2", meta: "Cross", title: "Validation croisée Boltz-2" },
+  { kind: "apo", label: "Chai-1 Apo", meta: "OFF", title: "État sans cible (Apo)" },
+  { kind: "md_holo", label: "MD Holo", meta: "310 K", title: "Simulation dynamique OpenMM Holo 310 K" },
+  { kind: "md_apo", label: "MD Apo", meta: "310 K", title: "Simulation dynamique OpenMM Apo 310 K" },
+  { kind: "scaffold", label: "Squelette", meta: "Init.", title: "Squelette BoltzGen généré initialement" },
 ];
 
 function shortVariantLabel(variantName: string, runId?: string): string {
@@ -169,7 +168,7 @@ function ThresholdGauge({
     value !== null ? (mode === "gte" ? value >= threshold : value <= threshold) : null;
 
   return (
-    <div className="space-y-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-2">
+    <div className="space-y-1.5 rounded-[6px] border border-[var(--border)] bg-[var(--bg-subtle)]/35 px-3 py-2">
       <div className="flex items-baseline justify-between gap-2">
         <span className="truncate text-[11.5px] font-medium text-[var(--text-secondary)]">
           {label}
@@ -188,10 +187,10 @@ function ThresholdGauge({
         </span>
       </div>
 
-      <div className="relative h-1.5 w-full overflow-visible rounded-full bg-[var(--bg-subtle)]">
+      <div className="relative h-[3px] w-full overflow-visible rounded-full bg-[var(--border-strong)]/60">
         {value !== null && (
           <div
-            className="h-full rounded-full transition-all duration-200"
+            className="h-full rounded-full transition-[width] duration-200"
             style={{
               width: `${pct}%`,
               backgroundColor: ok ? "var(--status-pass)" : "var(--status-fail)",
@@ -199,7 +198,7 @@ function ThresholdGauge({
           />
         )}
         <div
-          className="absolute -top-[2px] h-[10px] w-[1.5px] bg-[var(--text-primary)]/75"
+          className="absolute -top-[3px] h-[9px] w-[1.5px] rounded-full bg-[var(--text-primary)]/80"
           style={{ left: `${threshPct}%` }}
           title={`Seuil : ${mode === "gte" ? "≥" : "≤"} ${threshold}${unit}`}
         />
@@ -270,9 +269,9 @@ export function VariantInspector({
   const [optCheckB2Apo, setOptCheckB2Apo] = React.useState(true);
   const [optExecMode, setOptExecMode] = React.useState<ExecMode | null>(null);
   const [optError, setOptError] = React.useState<string | null>(null);
-  const [show6cziBench, setShow6cziBench] = React.useState(true);
   const [colorMode, setColorMode] = React.useState<"plddt" | "chain" | "spectrum" | "illustrative">("plddt");
   const [reprMode, setReprMode] = React.useState<"cartoon" | "sticks">("cartoon");
+  const [renderStyle, setRenderStyle] = React.useState<MolstarRenderStyle>("studio");
   const [showBonds, setShowBonds] = React.useState(false);
   const [showSurface, setShowSurface] = React.useState(false);
   const [spinScene, setSpinScene] = React.useState(false);
@@ -282,6 +281,11 @@ export function VariantInspector({
     mob: true,
   });
   const [ribbonOpen, setRibbonOpen] = React.useState(false);
+  const [stripHover, setStripHover] = React.useState<{
+    res: number;
+    plddt: number;
+    pct: number;
+  } | null>(null);
   const [copiedSeq, setCopiedSeq] = React.useState(false);
 
   // DNA Synthesis state
@@ -309,13 +313,6 @@ export function VariantInspector({
     queryKey: ["colab-status"],
     queryFn: () => api.getColabStatus(),
     staleTime: 15_000,
-  });
-
-  const bench6cziQuery = useQuery({
-    queryKey: ["benchmark-6czi"],
-    queryFn: () => api.getBenchmark6czi(),
-    enabled: tab === "biophysics",
-    staleTime: 600_000,
   });
 
   const resolvedOptMode: ExecMode =
@@ -542,6 +539,43 @@ export function VariantInspector({
     a.remove();
     URL.revokeObjectURL(url);
   };
+
+  const structureOptions = React.useMemo(() => {
+    const opts: Array<{ value: string; label: string; meta?: string }> = STRUCTURE_LABELS.filter((item) =>
+      availableKinds.includes(item.kind),
+    ).map((item) => ({
+      value: item.kind as string,
+      label: item.label,
+      meta: item.meta,
+    }));
+    if (activePair) {
+      opts.unshift({
+        value: "__pair__",
+        label: activePair.label,
+        meta: "Superp.",
+      });
+    }
+    return opts;
+  }, [availableKinds, activePair]);
+
+  const plddtStripStops = React.useMemo(() => {
+    const arr = diagnosticsQuery.data?.per_residue_plddt ?? [];
+    if (arr.length === 0) return [];
+    const step = Math.max(1, Math.floor(arr.length / 160));
+    const segments: Array<{ x: number; w: number; color: string }> = [];
+    for (let i = 0; i < arr.length; i += step) {
+      const col = plddtColor(arr[i]);
+      const x = (i / arr.length) * 100;
+      const w = (Math.min(step, arr.length - i) / arr.length) * 100;
+      const prev = segments[segments.length - 1];
+      if (prev && prev.color === col) {
+        prev.w += w;
+      } else {
+        segments.push({ x, w, color: col });
+      }
+    }
+    return segments;
+  }, [diagnosticsQuery.data?.per_residue_plddt]);
 
   if (!variant) {
     return (
@@ -903,102 +937,39 @@ export function VariantInspector({
 
   return (
     <div className={cn("flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)]", className)}>
-      {/* Editorial Inspector Header — 2 Spacious Rows (Never Crushes Variant Name) */}
-      <div className="shrink-0 space-y-2.5 border-b border-[var(--border)] px-4 pt-3.5 pb-0">
-        {/* Row 1: Full Variant Identity + Prev/Next & Expand */}
+      {/* Compact Editorial Inspector Header — 1 unified identity + actions row (frees +32px for 3D!) */}
+      <div className="shrink-0 space-y-2 border-b border-[var(--border)] px-4 pt-2.5 pb-0">
+        {/* Row 1: Variant Identity + Inline Metadata + All Actions */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <h3
-              className="font-[var(--font-display)] truncate text-[16px] font-semibold leading-snug tracking-[-0.02em] text-[var(--text-primary)]"
+              className="font-[var(--font-display)] truncate text-[15px] font-semibold leading-snug tracking-[-0.02em] text-[var(--text-primary)]"
               title={variant.variant_name}
             >
               {shortVariantLabel(variant.variant_name, runId)}
             </h3>
             <span
               className={cn(
-                "inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold tracking-[0.02em]",
+                "inline-flex shrink-0 items-center gap-1.5 rounded-[5px] border px-1.5 py-0.5 text-[10.5px] font-semibold tracking-[0.03em]",
                 isPass
-                  ? "bg-[var(--status-pass-soft)] text-[var(--status-pass)]"
-                  : "bg-[var(--status-fail-soft)] text-[var(--status-fail)]",
+                  ? "border-[var(--status-pass)]/30 bg-[var(--status-pass-soft)]/60 text-[var(--status-pass)]"
+                  : "border-[var(--status-fail)]/30 bg-[var(--status-fail-soft)]/50 text-[var(--status-fail)]",
               )}
             >
               <span
                 className={cn(
                   "h-1.5 w-1.5 rounded-full",
-                  isPass ? "bg-[var(--status-pass)]" : "bg-[var(--status-fail)]",
+                  isPass
+                    ? "bg-[var(--status-pass)] shadow-[0_0_5px_var(--status-pass)]"
+                    : "bg-[var(--status-fail)]",
                 )}
               />
               {isPass ? "PASS" : "FAIL"}
             </span>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1.5">
-            {rankIndex !== null && totalCount > 0 && (
-              <div className="inline-flex items-center rounded-[8px] border border-[var(--border)] bg-[var(--bg-track)]/70 p-0.5">
-                <button
-                  type="button"
-                  onClick={onPrevVariant}
-                  disabled={!onPrevVariant || rankIndex <= 0}
-                  title="Candidat précédent (↑)"
-                  aria-label="Candidat précédent"
-                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-[6px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-30"
-                >
-                  <ChevronLeft className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={onNextVariant}
-                  disabled={!onNextVariant || rankIndex >= totalCount - 1}
-                  title="Candidat suivant (↓)"
-                  aria-label="Candidat suivant"
-                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-[6px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-30"
-                >
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            )}
-
-            {onToggleFocus3D && (
-              <button
-                type="button"
-                onClick={onToggleFocus3D}
-                title={isFocus3D ? "Revenir à la vue équilibrée" : "Agrandir l’inspecteur 3D"}
-                aria-label={isFocus3D ? "Réduire l’inspecteur 3D" : "Agrandir l’inspecteur 3D"}
-                className={cn(
-                  "flex h-7 w-7 cursor-pointer items-center justify-center rounded-[8px] border transition-colors",
-                  isFocus3D
-                    ? "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
-                    : "border-[var(--border)] bg-[var(--bg-control)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]",
-                )}
-              >
-                {isFocus3D ? (
-                  <Minimize2 className="h-3.5 w-3.5" />
-                ) : (
-                  <Maximize2 className="h-3.5 w-3.5" />
-                )}
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Row 2: Single-Line Metadata + Dedicated Action Buttons */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="font-mono-num flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-[11.5px] text-[var(--text-muted)]">
-            {rankIndex !== null && totalCount > 0 && (
-              <span>
-                #{rankIndex + 1}/{totalCount}
-              </span>
-            )}
-            {rankIndex !== null && totalCount > 0 && seqLen > 0 && (
-              <span className="opacity-45">·</span>
-            )}
-            {seqLen > 0 && <span>{seqLen} AA</span>}
-            {variant.mw_kda !== null && variant.mw_kda !== undefined && (
-              <>
-                <span className="opacity-45">·</span>
-                <span>{fmtMetric(variant.mw_kda, 1, " kDa")}</span>
-              </>
-            )}
+            <span className="font-mono-num hidden shrink-0 items-center gap-1 whitespace-nowrap text-[11px] text-[var(--text-muted)] 2xl:inline-flex">
+              {rankIndex !== null && totalCount > 0 && <span>#{rankIndex + 1}/{totalCount}</span>}
+              {seqLen > 0 && <span>· {seqLen} AA</span>}
+            </span>
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
@@ -1008,9 +979,9 @@ export function VariantInspector({
                   type="button"
                   disabled={!variant.has_predicted_pdb}
                   title="Lancer une Lead Optimization ciblée (Maturation photoLock + Boltz-2 ΔΔG + OpenMM MD) depuis ce candidat"
-                  className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] bg-[var(--accent-solid)] px-2.5 text-[12px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                  className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[6px] border border-white/15 bg-gradient-to-b from-[#3b82f6] to-[#2563eb] px-2.5 text-[11.5px] font-medium text-white shadow-[var(--shadow-btn-primary)] transition-all hover:from-[#4f8ff8] hover:to-[#2b6cf0] disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  <Sparkles className="h-3.5 w-3.5" />
+                  <Sparkles className="h-3 w-3" />
                   <span>Optimiser</span>
                 </button>
               </Popover.Trigger>
@@ -1139,20 +1110,66 @@ export function VariantInspector({
                     : "Ajouter à la comparaison"
               }
               className={cn(
-                "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] border px-2.5 text-[12px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+                "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[6px] border px-2 text-[11.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40",
                 inCompare
                   ? "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
                   : "border-[var(--border)] bg-[var(--bg-control)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]",
               )}
             >
               <GitCompareArrows className="h-3.5 w-3.5" />
-              <span>{inCompare ? "Comparée" : "Comparer"}</span>
+              <span className="hidden sm:inline">{inCompare ? "Comparée" : "Comparer"}</span>
             </button>
+
+            {rankIndex !== null && totalCount > 0 && (
+              <div className="inline-flex items-center rounded-[6px] border border-[var(--border)] bg-[var(--bg-track)]/70 p-0.5">
+                <button
+                  type="button"
+                  onClick={onPrevVariant}
+                  disabled={!onPrevVariant || rankIndex <= 0}
+                  title="Candidat précédent (↑)"
+                  aria-label="Candidat précédent"
+                  className="flex h-5.5 w-5.5 cursor-pointer items-center justify-center rounded-[4px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-30"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onNextVariant}
+                  disabled={!onNextVariant || rankIndex >= totalCount - 1}
+                  title="Candidat suivant (↓)"
+                  aria-label="Candidat suivant"
+                  className="flex h-5.5 w-5.5 cursor-pointer items-center justify-center rounded-[4px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-30"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            {onToggleFocus3D && (
+              <button
+                type="button"
+                onClick={onToggleFocus3D}
+                title={isFocus3D ? "Revenir à la vue équilibrée" : "Agrandir l’inspecteur 3D"}
+                aria-label={isFocus3D ? "Réduire l’inspecteur 3D" : "Agrandir l’inspecteur 3D"}
+                className={cn(
+                  "flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] border transition-colors",
+                  isFocus3D
+                    ? "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "border-[var(--border)] bg-[var(--bg-control)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]",
+                )}
+              >
+                {isFocus3D ? (
+                  <Minimize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
           </div>
         </div>
 
         {/* Unified Single-Surface 5-Metric Strip (Properly Spaced Units & Hairline Dividers) */}
-        <div className="grid grid-cols-5 divide-x divide-[var(--border)]/65 overflow-hidden rounded-[10px] border border-[var(--border)]/80 bg-[var(--bg-track)]/45">
+        <div className="grid grid-cols-5 divide-x divide-[var(--border)]/80 overflow-hidden rounded-[7px] border border-[var(--border)] bg-[var(--bg-subtle)]/55">
           {/* Hero Score Segment */}
           <div
             className="flex flex-col justify-between px-2.5 py-2"
@@ -1258,186 +1275,10 @@ export function VariantInspector({
 
       {/* Inspector Body */}
       {tab === "structure" ? (
-        <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden p-3">
-          {/* ONE crystal-clear labeled 3D bar: "Structure : [Chai-1 Holo ▾]" · "Superposer ▾" · "Options 3D ▾" */}
-          <div className="flex shrink-0 items-center justify-between gap-2">
-            <label className="flex min-w-0 items-center gap-2 text-[11.5px]">
-              <span className="shrink-0 font-medium text-[var(--text-muted)]">Structure</span>
-              <select
-                aria-label="Choisir la structure 3D à afficher"
-                value={activePair ? "__pair__" : activeKind}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  if (val === "__pair__") return;
-                  setSuperposePair(null);
-                  setSelectedStructureKind(val as StructureKind);
-                }}
-                className="ui-select h-8 min-w-[155px] pl-2.5 text-[12px] font-medium"
-              >
-                {activePair && (
-                  <option value="__pair__">Superposition : {activePair.label}</option>
-                )}
-                {STRUCTURE_LABELS.filter((item) => availableKinds.includes(item.kind)).map((item) => (
-                  <option key={item.kind} value={item.kind}>
-                    {item.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <div className="flex shrink-0 items-center gap-1.5">
-              {/* Compact Superposition Popover (Holo↔Apo, MD H↔A, Chai↔B2) */}
-              {availablePairs.length > 0 && (
-                <Popover.Root>
-                  <Popover.Trigger asChild>
-                    <button
-                      type="button"
-                      data-active={Boolean(activePair)}
-                      className="pill-toggle h-8 px-2.5 text-[11.5px]"
-                      title="Superposer deux états 3D (alignement Kabsch Cα)"
-                    >
-                      <Layers2 className="h-3.5 w-3.5" />
-                      <span>{activePair ? activePair.label : "Superposer"}</span>
-                      <ChevronDown className="h-3 w-3 opacity-70" />
-                    </button>
-                  </Popover.Trigger>
-                  <Popover.Portal>
-                    <Popover.Content
-                      align="end"
-                      sideOffset={6}
-                      className="z-50 w-[210px] rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5 text-[12px] text-[var(--text-primary)]"
-                      style={{ boxShadow: "var(--shadow-popover)" }}
-                    >
-                      <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
-                        Superposition Kabsch Cα
-                      </div>
-                      {availablePairs.map((pair) => {
-                        const isActive = activePair?.id === pair.id;
-                        return (
-                          <button
-                            key={pair.id}
-                            type="button"
-                            onClick={() => {
-                              setSuperposePair(isActive ? null : pair.id);
-                              setPairVisible({ ref: true, mob: true });
-                            }}
-                            className={cn(
-                              "flex w-full cursor-pointer items-center justify-between rounded-[7px] px-2.5 py-1.5 text-left text-[11.5px] transition-colors",
-                              isActive
-                                ? "bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
-                                : "hover:bg-[var(--bg-hover)]",
-                            )}
-                          >
-                            <span>{pair.label}</span>
-                            {isActive && <Check className="h-3.5 w-3.5" />}
-                          </button>
-                        );
-                      })}
-                      {activePair && (
-                        <button
-                          type="button"
-                          onClick={() => setSuperposePair(null)}
-                          className="mt-1 flex w-full cursor-pointer items-center justify-center rounded-[7px] border-t border-[var(--border)] px-2.5 pt-2 pb-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                        >
-                          Revenir en vue simple
-                        </button>
-                      )}
-                    </Popover.Content>
-                  </Popover.Portal>
-                </Popover.Root>
-              )}
-
-              {/* Crystal-clear "Options 3D" Popover */}
-              <Popover.Root>
-                <Popover.Trigger asChild>
-                  <button
-                    type="button"
-                    className="pill-toggle h-8 px-2.5 text-[11.5px]"
-                    title="Coloration, style, surface, rotation et téléchargement PDB"
-                  >
-                    <SlidersHorizontal className="h-3.5 w-3.5" />
-                    <span>Options 3D</span>
-                    <ChevronDown className="h-3 w-3 opacity-70" />
-                  </button>
-                </Popover.Trigger>
-                <Popover.Portal>
-                  <Popover.Content
-                    align="end"
-                    sideOffset={6}
-                    className="z-50 w-[235px] space-y-3 rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 text-[12px] text-[var(--text-primary)]"
-                    style={{ boxShadow: "var(--shadow-popover)" }}
-                  >
-                    {!activePair && (
-                      <div className="space-y-2">
-                        <label className="block space-y-1">
-                          <span className="text-[11px] font-medium text-[var(--text-muted)]">Coloration</span>
-                          <select
-                            aria-label="Coloration 3D"
-                            value={colorMode}
-                            onChange={(e) =>
-                              setColorMode(e.target.value as "plddt" | "chain" | "spectrum" | "illustrative")
-                            }
-                            className="ui-select h-8 w-full pl-2.5 text-[12px]"
-                          >
-                            <option value="plddt">Confiance pLDDT</option>
-                            <option value="chain">Par chaîne</option>
-                            <option value="spectrum">Spectre N→C</option>
-                            <option value="illustrative">Illustratif</option>
-                          </select>
-                        </label>
-                        <label className="block space-y-1">
-                          <span className="text-[11px] font-medium text-[var(--text-muted)]">Représentation</span>
-                          <select
-                            aria-label="Représentation 3D"
-                            value={reprMode}
-                            onChange={(e) => setReprMode(e.target.value as "cartoon" | "sticks")}
-                            className="ui-select h-8 w-full pl-2.5 text-[12px]"
-                          >
-                            <option value="cartoon">Ruban (Cartoon)</option>
-                            <option value="sticks">Bâtonnets (Sticks)</option>
-                          </select>
-                        </label>
-                      </div>
-                    )}
-
-                    <div className="space-y-2 border-t border-[var(--border)] pt-2.5">
-                      {!activePair && (
-                        <div className="flex items-center justify-between text-[12px]">
-                          <span className="text-[var(--text-secondary)]">Liaisons non covalentes</span>
-                          <Switch checked={showBonds} onCheckedChange={setShowBonds} />
-                        </div>
-                      )}
-                      <div className="flex items-center justify-between text-[12px]">
-                        <span className="text-[var(--text-secondary)]">Surface translucide</span>
-                        <Switch checked={showSurface} onCheckedChange={setShowSurface} />
-                      </div>
-                      <div className="flex items-center justify-between text-[12px]">
-                        <span className="text-[var(--text-secondary)]">Rotation continue</span>
-                        <Switch checked={spinScene} onCheckedChange={setSpinScene} />
-                      </div>
-                    </div>
-
-                    <div className="border-t border-[var(--border)] pt-2.5">
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        className="w-full"
-                        onClick={handleDownloadActivePdb}
-                        disabled={!(activePair ? pairRefQuery.data?.pdb_text : structureQuery.data?.pdb_text)}
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        <span>Télécharger le PDB affiché</span>
-                      </Button>
-                    </div>
-                  </Popover.Content>
-                </Popover.Portal>
-              </Popover.Root>
-            </div>
-          </div>
-
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {/* Active Superposition Controls + Live Δ Holo/Apo Strip */}
           {activePair && (
-            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--accent)]/30 bg-[var(--accent-soft)]/50 px-2.5 py-1.5 text-[11px]">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--accent)]/25 bg-[var(--accent-soft)]/35 px-4 py-1.5 text-[11px]">
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
@@ -1524,7 +1365,7 @@ export function VariantInspector({
             </div>
           )}
 
-          {/* Full-Height Hero Mol* 3D Viewport */}
+          {/* Full-Bleed Immersive Cinema Mol* 3D Viewport with Floating Frosted HUD Controls */}
           <div className="min-h-0 flex-1 overflow-hidden">
             <MolstarViewport
               pdbText={activePair ? undefined : (structureQuery.data?.pdb_text ?? null)}
@@ -1533,10 +1374,225 @@ export function VariantInspector({
               structures={activePair ? superposedStructures : undefined}
               colorMode={colorMode}
               reprMode={reprMode}
+              renderStyle={renderStyle}
               showBonds={showBonds}
               surface={showSurface}
               spin={spinScene}
               compactToolbar
+              flush
+              topOverlay={
+                <>
+                  <StudioSelect
+                    value={activePair ? "__pair__" : activeKind}
+                    onValueChange={(val) => {
+                      if (val === "__pair__") return;
+                      setSuperposePair(null);
+                      setSelectedStructureKind(val as StructureKind);
+                    }}
+                    options={structureOptions}
+                    variant="glass"
+                    size="xs"
+                    align="end"
+                    searchable={false}
+                    ariaLabel="Choisir la structure 3D à afficher"
+                    className="max-w-[122px]"
+                    popoverClassName="w-[195px]"
+                  />
+
+                  {availablePairs.length > 0 && (
+                    <Popover.Root>
+                      <Popover.Trigger asChild>
+                        <button
+                          type="button"
+                          data-active={Boolean(activePair)}
+                          className={cn(
+                            "cinema-glass inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-[7px] px-2 text-[11px] font-medium transition-colors",
+                            activePair
+                              ? "border-[var(--accent)]/50 text-[var(--accent)]"
+                              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                          )}
+                          title="Superposer deux états 3D (alignement Kabsch Cα)"
+                        >
+                          <Layers2 className="h-3 w-3" />
+                          <span className="hidden 2xl:inline">
+                            {activePair ? activePair.label : "Superposer"}
+                          </span>
+                          <ChevronDown className="h-3 w-3 opacity-70" />
+                        </button>
+                      </Popover.Trigger>
+                      <Popover.Portal>
+                        <Popover.Content
+                          align="end"
+                          sideOffset={6}
+                          className="z-50 w-[210px] rounded-[9px] border border-[var(--border-strong)] bg-[var(--bg-elevated)]/95 p-1.5 text-[12px] text-[var(--text-primary)] backdrop-blur-xl"
+                          style={{ boxShadow: "var(--shadow-popover)" }}
+                        >
+                          <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
+                            Superposition Kabsch Cα
+                          </div>
+                          {availablePairs.map((pair) => {
+                            const isActive = activePair?.id === pair.id;
+                            return (
+                              <button
+                                key={pair.id}
+                                type="button"
+                                onClick={() => {
+                                  setSuperposePair(isActive ? null : pair.id);
+                                  setPairVisible({ ref: true, mob: true });
+                                }}
+                                className={cn(
+                                  "flex w-full cursor-pointer items-center justify-between rounded-[6px] px-2.5 py-1.5 text-left text-[11.5px] transition-colors",
+                                  isActive
+                                    ? "bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
+                                    : "hover:bg-[var(--bg-hover)]",
+                                )}
+                              >
+                                <span>{pair.label}</span>
+                                {isActive && <Check className="h-3.5 w-3.5" />}
+                              </button>
+                            );
+                          })}
+                          {activePair && (
+                            <button
+                              type="button"
+                              onClick={() => setSuperposePair(null)}
+                              className="mt-1 flex w-full cursor-pointer items-center justify-center rounded-[6px] border-t border-[var(--border)] px-2.5 pt-2 pb-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            >
+                              Revenir en vue simple
+                            </button>
+                          )}
+                        </Popover.Content>
+                      </Popover.Portal>
+                    </Popover.Root>
+                  )}
+
+                  <Popover.Root>
+                    <Popover.Trigger asChild>
+                      <button
+                        type="button"
+                        className={cn(
+                          "cinema-glass inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-[7px] px-2 text-[11px] font-medium transition-colors",
+                          renderStyle !== "studio" || showSurface || showBonds || spinScene
+                            ? "text-[var(--accent)]"
+                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                        )}
+                        title="Ambiance 3D, coloration, style, surface, rotation et téléchargement PDB"
+                      >
+                        <SlidersHorizontal className="h-3 w-3" />
+                        <span className="hidden 2xl:inline">Options</span>
+                      </button>
+                    </Popover.Trigger>
+                    <Popover.Portal>
+                      <Popover.Content
+                        align="end"
+                        sideOffset={6}
+                        className="z-50 w-[250px] space-y-3 rounded-[9px] border border-[var(--border-strong)] bg-[var(--bg-elevated)]/95 p-3 text-[12px] text-[var(--text-primary)] backdrop-blur-xl"
+                        style={{ boxShadow: "var(--shadow-popover)" }}
+                      >
+                        {/* Live 3D Render Ambiance (Studio / Nature Illustration / Publication White) */}
+                        <div className="space-y-1.5">
+                          <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                            Ambiance &amp; rendu 3D
+                          </span>
+                          <div className="seg-track grid w-full grid-cols-3">
+                            {(
+                              [
+                                { id: "studio", label: "Studio" },
+                                { id: "illustration", label: "Nature" },
+                                { id: "publication", label: "Article" },
+                              ] as const
+                            ).map((st) => (
+                              <button
+                                key={st.id}
+                                type="button"
+                                data-active={renderStyle === st.id}
+                                onClick={() => setRenderStyle(st.id)}
+                                className="seg-item h-[24px] px-1.5 text-[11px]"
+                              >
+                                {st.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {!activePair && (
+                          <div className="space-y-2 border-t border-[var(--border)] pt-2.5">
+                            <div className="space-y-1">
+                              <span className="text-[11px] font-medium text-[var(--text-muted)]">Coloration</span>
+                              <StudioSelect
+                                value={colorMode}
+                                onValueChange={(v) =>
+                                  setColorMode(v as "plddt" | "chain" | "spectrum" | "illustrative")
+                                }
+                                searchable={false}
+                                ariaLabel="Coloration 3D"
+                                className="w-full"
+                                options={[
+                                  { value: "plddt", label: "Confiance pLDDT" },
+                                  { value: "chain", label: "Par chaîne" },
+                                  { value: "spectrum", label: "Spectre N→C" },
+                                  { value: "illustrative", label: "Illustratif" },
+                                ]}
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <span className="text-[11px] font-medium text-[var(--text-muted)]">Représentation</span>
+                              <div className="seg-track grid w-full grid-cols-2">
+                                <button
+                                  type="button"
+                                  data-active={reprMode === "cartoon"}
+                                  onClick={() => setReprMode("cartoon")}
+                                  className="seg-item h-[24px] text-[11px]"
+                                >
+                                  Ruban
+                                </button>
+                                <button
+                                  type="button"
+                                  data-active={reprMode === "sticks"}
+                                  onClick={() => setReprMode("sticks")}
+                                  className="seg-item h-[24px] text-[11px]"
+                                >
+                                  Bâtonnets
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="space-y-2 border-t border-[var(--border)] pt-2.5">
+                          {!activePair && (
+                            <div className="flex items-center justify-between text-[12px]">
+                              <span className="text-[var(--text-secondary)]">Liaisons non covalentes</span>
+                              <Switch checked={showBonds} onCheckedChange={setShowBonds} />
+                            </div>
+                          )}
+                          <div className="flex items-center justify-between text-[12px]">
+                            <span className="text-[var(--text-secondary)]">Surface translucide</span>
+                            <Switch checked={showSurface} onCheckedChange={setShowSurface} />
+                          </div>
+                          <div className="flex items-center justify-between text-[12px]">
+                            <span className="text-[var(--text-secondary)]">Rotation continue</span>
+                            <Switch checked={spinScene} onCheckedChange={setSpinScene} />
+                          </div>
+                        </div>
+
+                        <div className="border-t border-[var(--border)] pt-2.5">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            className="w-full"
+                            onClick={handleDownloadActivePdb}
+                            disabled={!(activePair ? pairRefQuery.data?.pdb_text : structureQuery.data?.pdb_text)}
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            <span>Télécharger le PDB affiché</span>
+                          </Button>
+                        </div>
+                      </Popover.Content>
+                    </Popover.Portal>
+                  </Popover.Root>
+                </>
+              }
               highlightedResidue={highlightedResidue}
               className="h-full w-full"
               emptyMessage={
@@ -1549,21 +1605,99 @@ export function VariantInspector({
             />
           </div>
 
-          {/* Sleek Collapsible Sequence Ribbon (1-line calm summary by default -> HUGE 3D viewport!) */}
-          <div className="shrink-0">
+          {/* Sleek Collapsible Sequence Ribbon + Interactive Chromatic pLDDT Micro-Strip (hover = inspect, click = focus 3D!) */}
+          <div className="relative shrink-0 border-t border-[var(--border)] bg-[var(--bg-surface)]">
+            {!ribbonOpen && plddtStripStops.length > 0 && (() => {
+              const plddtArr = diagnosticsQuery.data?.per_residue_plddt ?? [];
+              const handleStripPointer = (e: React.MouseEvent<HTMLDivElement>) => {
+                if (plddtArr.length === 0) return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                const ratio = Math.max(0, Math.min(0.9999, (e.clientX - rect.left) / Math.max(1, rect.width)));
+                const idx = Math.floor(ratio * plddtArr.length);
+                setStripHover({
+                  res: idx + 1,
+                  plddt: plddtArr[idx],
+                  pct: ratio * 100,
+                });
+              };
+              return (
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onMouseMove={handleStripPointer}
+                  onMouseLeave={() => setStripHover(null)}
+                  onClick={() => {
+                    if (stripHover) {
+                      setHighlightedResidue(stripHover.res);
+                    } else {
+                      setRibbonOpen(true);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") setRibbonOpen(true);
+                  }}
+                  title="Survoler pour lire le pLDDT par résidu · Cliquer pour focaliser ce résidu en 3D"
+                  className="group relative block h-[4px] w-full cursor-crosshair transition-[height] duration-150 hover:h-[7px]"
+                >
+                  {stripHover && (
+                    <>
+                      <div
+                        className="cinema-glass pointer-events-none absolute -top-8 z-30 inline-flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-[6px] px-2 py-1 text-[10.5px] font-mono-num text-[var(--text-primary)]"
+                        style={{ left: `${Math.max(12, Math.min(88, stripHover.pct))}%` }}
+                      >
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: plddtColor(stripHover.plddt) }}
+                        />
+                        <span className="font-semibold">
+                          {sequence[stripHover.res - 1] ?? "R"}
+                          {stripHover.res}
+                        </span>
+                        <span className="text-[var(--text-muted)]">·</span>
+                        <span>pLDDT {stripHover.plddt.toFixed(1)}</span>
+                      </div>
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-y-0 z-20 w-[1.5px] bg-white shadow-[0_0_4px_rgba(255,255,255,0.85)]"
+                        style={{ left: `${stripHover.pct}%` }}
+                      />
+                    </>
+                  )}
+                  <svg
+                    viewBox="0 0 100 1"
+                    preserveAspectRatio="none"
+                    className="block h-full w-full"
+                    aria-hidden="true"
+                  >
+                    {plddtStripStops.map((seg, idx) => (
+                      <rect
+                        key={idx}
+                        x={seg.x}
+                        y={0}
+                        width={seg.w + 0.15}
+                        height={1}
+                        fill={seg.color}
+                      />
+                    ))}
+                  </svg>
+                </div>
+              );
+            })()}
             {ribbonOpen ? (
-              <SequenceRibbon
-                sequence={sequence}
-                perResiduePlddt={diagnosticsQuery.data?.per_residue_plddt ?? []}
-                motifPositions={diagnosticsQuery.data?.motif_positions ?? []}
-                pocketPositions={diagnosticsQuery.data?.pocket_positions ?? []}
-                liabilityPositions={diagnosticsQuery.data?.liability_positions ?? []}
-                highlightedResidue={highlightedResidue}
-                onSelectResidue={(res) => setHighlightedResidue(res)}
-                onCollapse={() => setRibbonOpen(false)}
-              />
+              <div className="p-2.5">
+                <SequenceRibbon
+                  sequence={sequence}
+                  perResiduePlddt={diagnosticsQuery.data?.per_residue_plddt ?? []}
+                  motifPositions={diagnosticsQuery.data?.motif_positions ?? []}
+                  pocketPositions={diagnosticsQuery.data?.pocket_positions ?? []}
+                  liabilityPositions={diagnosticsQuery.data?.liability_positions ?? []}
+                  highlightedResidue={highlightedResidue}
+                  onSelectResidue={(res) => setHighlightedResidue(res)}
+                  onCollapse={() => setRibbonOpen(false)}
+                />
+              </div>
             ) : (
-              <div className="flex items-center justify-between gap-2 rounded-[10px] border border-[var(--border)]/80 bg-[var(--bg-track)]/60 px-3 py-1.5 text-[12px]">
+              <div className="flex items-center justify-between gap-2 bg-[var(--bg-subtle)]/50 px-4 py-1.5 text-[12px]">
                 <button
                   type="button"
                   onClick={() => setRibbonOpen(true)}
@@ -1650,22 +1784,22 @@ export function VariantInspector({
             <div className="space-y-3">
               {/* Scientific Wet-Lab Gate Scorecard — instant 1-second bottleneck diagnosis */}
               {evaluatedGates.length > 0 && (
-                <div className="overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)]">
-                  <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1.5">
-                    <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--text-primary)]">
+                <div className="overflow-hidden rounded-[7px] border border-[var(--border)] bg-[var(--bg-surface)]">
+                  <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-subtle)]/70 px-3 py-1.5">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.02em] text-[var(--text-secondary)] uppercase">
                       {passedGatesCount === evaluatedGates.length ? (
                         <ShieldCheck className="h-3.5 w-3.5 text-[var(--status-pass)]" />
                       ) : (
                         <ShieldAlert className="h-3.5 w-3.5 text-[var(--status-warn)]" />
                       )}
-                      Audit des Gates scientifiques
+                      Audit des Gates
                     </span>
                     <span
                       className={cn(
-                        "font-mono-num rounded-full px-2 py-0.5 text-[10.5px] font-semibold",
+                        "font-mono-num text-[11px] font-semibold",
                         passedGatesCount === evaluatedGates.length
-                          ? "bg-[var(--status-pass-soft)] text-[var(--status-pass)]"
-                          : "bg-[var(--status-warn-soft)] text-[var(--status-warn)]",
+                          ? "text-[var(--status-pass)]"
+                          : "text-[var(--status-warn)]",
                       )}
                     >
                       {passedGatesCount}/{evaluatedGates.length} OK
@@ -1675,7 +1809,7 @@ export function VariantInspector({
                     {evaluatedGates.map((g) => (
                       <div
                         key={g.id}
-                        className="flex items-center justify-between gap-2 border-b border-[var(--border)]/50 px-2.5 py-1.5 sm:odd:border-r"
+                        className="flex items-center justify-between gap-2 border-b border-[var(--border)]/50 px-3 py-1.5 sm:odd:border-r"
                       >
                         <div className="min-w-0">
                           <div className="truncate text-[var(--text-secondary)]">{g.label}</div>
@@ -1683,20 +1817,30 @@ export function VariantInspector({
                             Seuil {g.target}
                           </div>
                         </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
+                        <div className="flex shrink-0 items-center gap-2">
                           <span className="font-mono-num font-semibold text-[var(--text-primary)]">
                             {g.measured}
                           </span>
                           <span
                             className={cn(
-                              "rounded px-1.5 py-0.5 text-[9.5px] leading-none font-semibold",
+                              "inline-flex items-center gap-1 text-[10px] font-semibold tracking-[0.02em]",
                               g.status === "pass"
-                                ? "bg-[var(--status-pass-soft)] text-[var(--status-pass)]"
+                                ? "text-[var(--status-pass)]"
                                 : g.status === "near"
-                                  ? "bg-[var(--status-warn-soft)] text-[var(--status-warn)]"
-                                  : "bg-[var(--status-fail-soft)] text-[var(--status-fail)]",
+                                  ? "text-[var(--status-warn)]"
+                                  : "text-[var(--status-fail)]/85",
                             )}
                           >
+                            <span
+                              className={cn(
+                                "h-1.5 w-1.5 rounded-full",
+                                g.status === "pass"
+                                  ? "bg-[var(--status-pass)]"
+                                  : g.status === "near"
+                                    ? "bg-[var(--status-warn)]"
+                                    : "bg-[var(--status-fail)]/85",
+                              )}
+                            />
                             {g.status === "pass" ? "OK" : g.status === "near" ? "PROCHE" : "FAIL"}
                           </span>
                         </div>
@@ -1708,10 +1852,10 @@ export function VariantInspector({
 
               {/* Holo vs Apo dedicated comparative table */}
               {hasApoMetrics && (
-                <div className="overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)]">
-                  <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1.5">
-                    <span className="text-[11.5px] font-semibold text-[var(--text-primary)]">
-                      Comparaison d’états Holo (ON) ↔ Apo (OFF)
+                <div className="overflow-hidden rounded-[7px] border border-[var(--border)] bg-[var(--bg-surface)]">
+                  <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-subtle)]/70 px-3 py-1.5">
+                    <span className="text-[11px] font-semibold tracking-[0.02em] text-[var(--text-secondary)] uppercase">
+                      Holo (ON) ↔ Apo (OFF)
                     </span>
                     <div className="font-mono-num flex items-center gap-2 text-[10.5px] text-[var(--text-muted)]">
                       {pocketRmsd !== null && <span>ΔPoche {pocketRmsd.toFixed(2)} Å</span>}
@@ -1769,114 +1913,6 @@ export function VariantInspector({
               {/* Dynamic MD 310 K Trajectory Chart (Planarity & Ligand RMSD Holo vs Apo) */}
               {diagnosticsQuery.data?.md_trajectory && (
                 <MdTrajectoryChart trajectory={diagnosticsQuery.data.md_trajectory} />
-              )}
-
-              {/* Real-world Nature 2018 crystal benchmark (6CZI mFAP2b + DFHBI) */}
-              {bench6cziQuery.data && (
-                <div className="overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)]">
-                  <button
-                    type="button"
-                    onClick={() => setShow6cziBench((v) => !v)}
-                    className="flex w-full cursor-pointer items-center justify-between bg-[var(--bg-subtle)] px-2.5 py-1.5 text-left"
-                  >
-                    <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--text-primary)]">
-                      <Award className="h-3.5 w-3.5 text-[var(--accent)]" />
-                      Étalon cristallin 6CZI (Nature 2018)
-                    </span>
-                    <span className="font-mono-num inline-flex items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
-                      <span>Kd exp. {bench6cziQuery.data.experimental.kd_um} µM</span>
-                      {show6cziBench ? (
-                        <ChevronUp className="h-3.5 w-3.5" />
-                      ) : (
-                        <ChevronDown className="h-3.5 w-3.5" />
-                      )}
-                    </span>
-                  </button>
-                  {show6cziBench && (
-                    <div className="divide-y divide-[var(--border)] text-[11.5px]">
-                      <div className="grid grid-cols-3 bg-[var(--bg-subtle)]/40 px-2.5 py-1 text-[10px] font-medium text-[var(--text-muted)]">
-                        <span>Critère fluo</span>
-                        <span className="text-right">Ce candidat</span>
-                        <span className="text-right">6CZI (mFAP2b)</span>
-                      </div>
-                      {[
-                        {
-                          label: "Enfouissement SASA",
-                          cand: holoBurial !== null ? `${holoBurial.toFixed(1)}%` : "—",
-                          ref: `${bench6cziQuery.data.measured.ligand_burial_pct.toFixed(1)}%`,
-                          ok: holoBurial !== null ? holoBurial >= 85 : null,
-                        },
-                        {
-                          label: "Photophysique",
-                          cand: holoPhoto !== null ? holoPhoto.toFixed(1) : "—",
-                          ref:
-                            bench6cziQuery.data.measured.photophysics_score !== null
-                              ? bench6cziQuery.data.measured.photophysics_score.toFixed(1)
-                              : "—",
-                          ok: holoPhoto !== null ? holoPhoto >= 50 : null,
-                        },
-                        {
-                          label: "Planarité SVD",
-                          cand: fmtMetric(variant.fluorophore_planarity_rmsd, 3, " Å"),
-                          ref:
-                            bench6cziQuery.data.measured.planarity_rmsd !== null
-                              ? `${bench6cziQuery.data.measured.planarity_rmsd.toFixed(3)} Å`
-                              : "—",
-                          ok:
-                            parseMetricNum(variant.fluorophore_planarity_rmsd) !== null
-                              ? (parseMetricNum(variant.fluorophore_planarity_rmsd) ?? 9) <= 0.15
-                              : null,
-                        },
-                        {
-                          label: "Twist méthine",
-                          cand: fmtMetric(variant.fluorophore_twist_deg, 1, "°"),
-                          ref:
-                            bench6cziQuery.data.measured.methine_twist_deg !== null
-                              ? `${bench6cziQuery.data.measured.methine_twist_deg.toFixed(1)}°`
-                              : "—",
-                          ok:
-                            parseMetricNum(variant.fluorophore_twist_deg) !== null
-                              ? (parseMetricNum(variant.fluorophore_twist_deg) ?? 90) <= 18
-                              : null,
-                        },
-                        {
-                          label: "Ponts H phénolate",
-                          cand: fmtMetric(variant.fluorophore_phenolate_hbonds, 0),
-                          ref: String(bench6cziQuery.data.measured.n_phenolate_hbonds),
-                          ok:
-                            parseMetricNum(variant.fluorophore_phenolate_hbonds) !== null
-                              ? (parseMetricNum(variant.fluorophore_phenolate_hbonds) ?? 0) >= 1
-                              : null,
-                        },
-                        {
-                          label: "Affinité Kd",
-                          cand: b2HoloKd !== null ? `${b2HoloKd.toFixed(2)} µM` : "—",
-                          ref: `${bench6cziQuery.data.experimental.kd_um.toFixed(2)} µM`,
-                          ok: b2HoloKd !== null ? b2HoloKd <= 10.0 : null,
-                        },
-                      ].map((row) => (
-                        <div key={row.label} className="grid grid-cols-3 items-center px-2.5 py-1.5">
-                          <span className="truncate text-[var(--text-secondary)]">{row.label}</span>
-                          <span
-                            className={cn(
-                              "font-mono-num text-right font-medium",
-                              row.ok === true
-                                ? "text-[var(--status-pass)]"
-                                : row.ok === false
-                                  ? "text-[var(--status-warn)]"
-                                  : "text-[var(--text-primary)]",
-                            )}
-                          >
-                            {row.cand}
-                          </span>
-                          <span className="font-mono-num text-right text-[var(--text-muted)]">
-                            {row.ref}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
               )}
 
               {/* Threshold gauge bars */}
@@ -1953,21 +1989,21 @@ export function VariantInspector({
                 />
               </div>
 
-              {/* Secondary structure H / E / C bar */}
+              {/* Secondary structure bar */}
               <div className="space-y-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] p-2.5">
-                <div className="flex items-center justify-between text-[11.5px]">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11.5px]">
                   <span className="font-medium text-[var(--text-primary)]">
                     Structure secondaire
                   </span>
-                  <div className="font-mono-num flex items-center gap-3 text-[11px] text-[var(--text-secondary)]">
+                  <div className="font-mono-num flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--text-secondary)]">
                     <span className="inline-flex items-center gap-1">
-                      <span className="h-2 w-2 rounded-[2px] bg-[#6366f1]" />H {helixPct.toFixed(1)}%
+                      <span className="h-2 w-2 rounded-[2px] bg-[#6366f1]" />Hélices α {helixPct.toFixed(1)}%
                     </span>
                     <span className="inline-flex items-center gap-1">
-                      <span className="h-2 w-2 rounded-[2px] bg-[#f59e0b]" />E {betaPct.toFixed(1)}%
+                      <span className="h-2 w-2 rounded-[2px] bg-[#f59e0b]" />Feuillets β {betaPct.toFixed(1)}%
                     </span>
                     <span className="inline-flex items-center gap-1">
-                      <span className="h-2 w-2 rounded-[2px] bg-[#8b9bb4]" />C {coilPct.toFixed(1)}%
+                      <span className="h-2 w-2 rounded-[2px] bg-[#8b9bb4]" />Boucles {coilPct.toFixed(1)}%
                     </span>
                   </div>
                 </div>

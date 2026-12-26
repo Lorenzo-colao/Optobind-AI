@@ -254,6 +254,8 @@ export interface DetectedEntities {
   metals: DetectedEntity[];
   ligands: DetectedEntity[];
   polymerCount: number;
+  /** True only when the structure file genuinely carries per-residue pLDDT scores (e.g. Chai-1, Boltz-2, AlphaFold). */
+  hasPlddt: boolean;
 }
 
 export function detectEntitiesFromText(
@@ -265,8 +267,11 @@ export function detectEntitiesFromText(
   const polymerResidues = new Set<string>();
   const seenMetal = new Set<string>();
   const seenLig = new Set<string>();
+  const distinctB100 = new Set<string>();
+  const distinctBFrac = new Set<string>();
+  let hasPlddt = false;
 
-  if (!text) return { metals, ligands, polymerCount: 0 };
+  if (!text) return { metals, ligands, polymerCount: 0, hasPlddt: false };
 
   const lines = text.split(/\r?\n/);
   if (format === "pdb") {
@@ -275,6 +280,18 @@ export function detectEntitiesFromText(
         const chain = (line.slice(21, 22) || "A").trim() || "A";
         const resSeq = line.slice(22, 26).trim();
         polymerResidues.add(`${chain}:${resSeq}`);
+        if (!hasPlddt && line.length >= 66) {
+          const b = Number.parseFloat(line.slice(60, 66));
+          if (Number.isFinite(b)) {
+            if (b > 1.0 && b <= 100.0) {
+              distinctB100.add(b.toFixed(1));
+              if (distinctB100.size >= 2) hasPlddt = true;
+            } else if (b > 0.05 && b <= 1.0) {
+              distinctBFrac.add(b.toFixed(2));
+              if (distinctBFrac.size >= 3) hasPlddt = true;
+            }
+          }
+        }
       } else if (line.startsWith("HETATM")) {
         const resn = line.slice(17, 20).trim().toUpperCase();
         const chain = (line.slice(21, 22) || "A").trim() || "A";
@@ -303,10 +320,29 @@ export function detectEntitiesFromText(
       }
     }
   } else {
+    if (text.includes("_ma_qa_metric_local")) hasPlddt = true;
+    let bColIdx = -1;
+    let atomSiteColCount = 0;
     for (const line of lines) {
-      if (line.startsWith("ATOM ")) {
-        const parts = line.trim().split(/\s+/);
+      const trimmed = line.trim();
+      if (trimmed.startsWith("_atom_site.")) {
+        if (trimmed === "_atom_site.B_iso_or_equiv") bColIdx = atomSiteColCount;
+        atomSiteColCount += 1;
+      } else if (line.startsWith("ATOM ")) {
+        const parts = trimmed.split(/\s+/);
         if (parts.length > 8) polymerResidues.add(`${parts[6]}:${parts[8]}`);
+        if (!hasPlddt && bColIdx >= 0 && parts.length > bColIdx) {
+          const b = Number.parseFloat(parts[bColIdx]);
+          if (Number.isFinite(b)) {
+            if (b > 1.0 && b <= 100.0) {
+              distinctB100.add(b.toFixed(1));
+              if (distinctB100.size >= 2) hasPlddt = true;
+            } else if (b > 0.05 && b <= 1.0) {
+              distinctBFrac.add(b.toFixed(2));
+              if (distinctBFrac.size >= 3) hasPlddt = true;
+            }
+          }
+        }
       } else if (line.startsWith("HETATM ")) {
         const parts = line.trim().split(/\s+/);
         const elem = (parts[2] || "").toUpperCase();
@@ -337,7 +373,7 @@ export function detectEntitiesFromText(
     }
   }
 
-  return { metals, ligands, polymerCount: polymerResidues.size };
+  return { metals, ligands, polymerCount: polymerResidues.size, hasPlddt };
 }
 
 /** AlphaFold standard pLDDT color encoding (matches DESIGN.md v2). */
