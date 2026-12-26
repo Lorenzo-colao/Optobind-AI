@@ -3839,6 +3839,86 @@ def test_md_planarity_and_explicit_solvent_defaults():
     assert score_good_switch > score_no_twist_switch
 
 
+def test_boltzgen_slit_pocket_clamp_scoring(tmp_path):
+    """Vérifie que le filtre géométrique 'fente plate' (Slit-Pocket Clamp) favorise un étau 7.4 Å face à une cavité lâche ou ouverte."""
+    from optobind_ai.modules.generators import (
+        score_scaffold_pocket_burial,
+        select_boltzgen_scaffolds_with_bounds,
+    )
+
+    def _write_synthetic_pocket(path: Path, *, z_pos: float | None, z_neg: float | None) -> Path:
+        lines: list[str] = []
+        serial = 1
+        rseq = 1
+        # Paroi supérieure (+Z) : 4 résidus face au cœur conjugué plan (Z=0)
+        if z_pos is not None:
+            for x, y in [(-2.0, -1.0), (2.0, -1.0), (-2.0, 1.0), (2.0, 1.0)]:
+                lines.append(
+                    f"ATOM  {serial:5d}  CA  ALA A{rseq:4d}    {x:8.3f}{y:8.3f}{z_pos:8.3f}  1.00 90.00           C\n"
+                )
+                serial += 1
+                rseq += 1
+        # Paroi inférieure (-Z)
+        if z_neg is not None:
+            for x, y in [(-2.0, -1.0), (2.0, -1.0), (-2.0, 1.0), (2.0, 1.0)]:
+                lines.append(
+                    f"ATOM  {serial:5d}  CA  ALA A{rseq:4d}    {x:8.3f}{y:8.3f}{-z_neg:8.3f}  1.00 90.00           C\n"
+                )
+                serial += 1
+                rseq += 1
+        # Parois latérales (±X, ±Y) pour fermer l'enceinte 3D
+        for x, y, z in [(-6.0, 0.0, 0.0), (6.0, 0.0, 0.0), (0.0, -5.5, 0.0), (0.0, 5.5, 0.0)]:
+            lines.append(
+                f"ATOM  {serial:5d}  CA  ALA A{rseq:4d}    {x:8.3f}{y:8.3f}{z:8.3f}  1.00 90.00           C\n"
+            )
+            serial += 1
+            rseq += 1
+        # Fluorophore plan (8 atomes lourds dans le plan Z = 0)
+        for idx_l, (lx, ly) in enumerate(
+            [(-3.0, -1.0), (-1.5, -1.0), (0.0, -1.0), (1.5, -1.0), (-3.0, 1.0), (-1.5, 1.0), (0.0, 1.0), (1.5, 1.0)],
+            1,
+        ):
+            lines.append(
+                f"HETATM{serial:5d}  C{idx_l:<2d} LIG L   1    {lx:8.3f}{ly:8.3f}{0.0:8.3f}  1.00 20.00           C\n"
+            )
+            serial += 1
+        lines.append("END\n")
+        path.write_text("".join(lines), encoding="utf-8")
+        return path
+
+    p_slit = _write_synthetic_pocket(tmp_path / "slit_flat.pdb", z_pos=3.7, z_neg=3.7)
+    p_loose = _write_synthetic_pocket(tmp_path / "loose_sphere.pdb", z_pos=6.5, z_neg=6.5)
+    p_open = _write_synthetic_pocket(tmp_path / "open_shelf.pdb", z_pos=3.7, z_neg=None)
+
+    b_slit = score_scaffold_pocket_burial(p_slit)
+    b_loose = score_scaffold_pocket_burial(p_loose)
+    b_open = score_scaffold_pocket_burial(p_open)
+
+    assert b_slit["slit_two_sided"] is True
+    assert b_slit["slit_gap_a"] == pytest.approx(7.4, abs=0.1)
+    assert b_slit["slit_clamp_score"] >= 85.0
+
+    assert b_loose["slit_two_sided"] is False
+    assert b_loose["slit_clamp_score"] < 40.0
+
+    assert b_open["slit_two_sided"] is False
+    assert b_open["slit_clamp_score"] == 0.0
+
+    assert b_slit["pocket_burial_score"] > b_loose["pocket_burial_score"] > b_open["pocket_burial_score"]
+
+    # Vérifier le tri BoltzGen : la fente plate doit passer #1 devant la cavité lâche
+    staged = [
+        {"raw_idx": 0, "burial": b_loose},
+        {"raw_idx": 1, "burial": b_open},
+        {"raw_idx": 2, "burial": b_slit},
+    ]
+    kept, _, _ = select_boltzgen_scaffolds_with_bounds(
+        staged, n_variants=2, max_r_over_rg=2.0, min_solid_angle_pct=0.0,
+    )
+    assert kept[0]["raw_idx"] == 2
+
+
+
 
 
 

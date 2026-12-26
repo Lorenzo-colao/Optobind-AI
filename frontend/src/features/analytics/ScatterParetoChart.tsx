@@ -608,13 +608,21 @@ export function ScatterParetoChart({
             min: colorBounds[0],
             max: colorBounds[1],
             orient: "vertical",
-            right: 8,
+            right: 6,
             top: "middle",
             itemHeight: 108,
             itemWidth: 10,
-            text: [colorDef.shortLabel ?? "", ""],
-            textStyle: { color: c.textMuted, fontSize: 10.5, fontWeight: 500, fontFamily: chartFont },
-            inRange: { color: VIRIDIS_STOPS },
+            text: [
+              `${colorDef.shortLabel ?? ""} ${colorBounds[1].toFixed(colorDef.decimals === 0 ? 0 : 1)}`.trim(),
+              colorBounds[0].toFixed(colorDef.decimals === 0 ? 0 : 1),
+            ],
+            textStyle: { color: c.textSecondary, fontSize: 10, fontWeight: 500, fontFamily: chartFont },
+            inRange: {
+              color:
+                theme === "dark"
+                  ? ["#6d56d8", "#3b82f6", "#22b8cf", "#5ec962", "#fde725"]
+                  : VIRIDIS_STOPS,
+            },
             outOfRange: { color: c.textMuted },
             calculable: false,
             formatter: (v: unknown) => {
@@ -754,8 +762,8 @@ export function ScatterParetoChart({
 
   return (
     <div className={cn("flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)]", className)}>
-      {/* Crisp single-row toolbar: presets + compact Axes popover + matched Pareto/Brush pills */}
-      <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-[var(--border)]/70 px-3 py-1.5">
+      {/* Crisp toolbar: presets + compact Axes popover + matched Pareto/Brush pills (wraps cleanly on narrow splits) */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-[var(--border)]/70 px-3 py-1.5">
         <div className="flex shrink-0 items-center gap-2">
           {/* 1-Click Scientific View Presets */}
           <div className="seg-track">

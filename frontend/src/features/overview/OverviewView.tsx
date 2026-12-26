@@ -177,8 +177,20 @@ export function OverviewView() {
 
     let recordRun: RunSummary | null = null;
     for (const r of realRuns) {
-      if (!recordRun || (r.best_score || 0) > (recordRun.best_score || 0)) {
+      if (!recordRun) {
         recordRun = r;
+        continue;
+      }
+      const rHasPass = (r.n_passed || 0) > 0;
+      const curHasPass = (recordRun.n_passed || 0) > 0;
+      if (rHasPass && !curHasPass) {
+        recordRun = r;
+      } else if (rHasPass === curHasPass) {
+        if (rHasPass && (r.n_passed || 0) !== (recordRun.n_passed || 0)) {
+          if ((r.n_passed || 0) > (recordRun.n_passed || 0)) recordRun = r;
+        } else if ((r.best_score || 0) > (recordRun.best_score || 0)) {
+          recordRun = r;
+        }
       }
     }
     const bestPlddt = realRuns.reduce((m, r) => Math.max(m, r.best_plddt || 0), 0);
@@ -202,7 +214,13 @@ export function OverviewView() {
       if (originFilter === "local" && (isDryRun(r) || r.origin.toLowerCase().includes("colab"))) {
         return false;
       }
-      if (q && !r.run_id.toLowerCase().includes(q) && !r.origin.toLowerCase().includes(q)) {
+      if (
+        q &&
+        !r.run_id.toLowerCase().includes(q) &&
+        !r.origin.toLowerCase().includes(q) &&
+        !(r.target_name ?? "").toLowerCase().includes(q) &&
+        !(r.ligand_name ?? "").toLowerCase().includes(q)
+      ) {
         return false;
       }
       return true;
@@ -482,7 +500,18 @@ export function OverviewView() {
 
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono-num text-[11.5px] text-[var(--text-muted)]">
-                        {stats.recordRun.n_validated} validés · {stats.recordRun.n_passed} PASS
+                        {stats.recordRun.n_passed > 0 ? (
+                          <>
+                            <span className="font-semibold text-[var(--status-pass)]">
+                              {stats.recordRun.n_passed} PASS
+                            </span>{" "}
+                            · {stats.recordRun.n_validated} validés
+                          </>
+                        ) : (
+                          <>
+                            {stats.recordRun.n_validated} validés · 0 PASS
+                          </>
+                        )}
                       </span>
                       <div className="flex items-center gap-1.5">
                         <button
@@ -608,13 +637,13 @@ export function OverviewView() {
                       <tr className="border-b border-[var(--border)] bg-[var(--bg-subtle)]/55 text-[12px] font-medium text-[var(--text-muted)]">
                         <th
                           onClick={() => toggleSort("run_id")}
-                          className="cursor-pointer px-5 py-2.5 select-none hover:text-[var(--text-primary)]"
+                          className="cursor-pointer px-4 py-2.5 select-none hover:text-[var(--text-primary)]"
                         >
                           <span className="inline-flex items-center gap-1.5">
-                            Campagne {renderSortIcon("run_id")}
+                            Campagne &amp; Système {renderSortIcon("run_id")}
                           </span>
                         </th>
-                        <th className="px-3 py-2.5">Origine</th>
+                        <th className="px-2.5 py-2.5">Origine</th>
                         <th
                           onClick={() => toggleSort("n_total")}
                           className="cursor-pointer px-3 py-2.5 text-right select-none hover:text-[var(--text-primary)]"
@@ -676,14 +705,33 @@ export function OverviewView() {
                           <tr
                             key={run.run_id}
                             onClick={() => handleOpenRun(run.run_id)}
-                            className="h-[42px] cursor-pointer transition-colors hover:bg-[var(--bg-hover)]/65"
+                            className="h-[48px] cursor-pointer transition-colors hover:bg-[var(--bg-hover)]/65"
                           >
-                            <td className="max-w-[260px] truncate px-5 font-medium text-[var(--text-primary)]">
-                              <span className="font-mono-num" title={run.run_id}>
-                                {run.run_id}
-                              </span>
+                            <td className="max-w-[235px] px-4 py-1.5">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className="font-mono-num truncate font-medium text-[var(--text-primary)]"
+                                  title={run.run_id}
+                                >
+                                  {run.run_id}
+                                </span>
+                                {run.run_kind === "lead_opt" && (
+                                  <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[9.5px] leading-none font-semibold text-[var(--accent)]">
+                                    Opt.
+                                  </span>
+                                )}
+                              </div>
+                              {(run.target_name || run.ligand_name) && (
+                                <div
+                                  className="font-mono-num mt-0.5 truncate text-[11px] text-[var(--text-muted)]"
+                                  title={[run.target_name, run.ligand_name].filter(Boolean).join(" · ")}
+                                >
+                                  {run.target_name || "—"}
+                                  {run.ligand_name ? ` · ${run.ligand_name}` : ""}
+                                </div>
+                              )}
                             </td>
-                            <td className="px-3 whitespace-nowrap">
+                            <td className="px-2.5 whitespace-nowrap">
                               <span
                                 className={cn(
                                   "text-[12px] font-medium",

@@ -21,6 +21,8 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
+  ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Award,
@@ -34,6 +36,7 @@ import { kabschAlignStructureText } from "./kabschAlign";
 import { SequenceRibbon } from "./SequenceRibbon";
 import { PlddtChart } from "./PlddtChart";
 import { PaeHeatmap } from "./PaeHeatmap";
+import { MdTrajectoryChart } from "./MdTrajectoryChart";
 import { fmtMetric, parseMetricNum, plddtColor } from "./molstarLoader";
 
 export interface VariantInspectorProps {
@@ -740,6 +743,86 @@ export function VariantInspector({
   const scoreVal = parseMetricNum(variant.composite_score);
   const scorePct = scoreVal !== null ? Math.max(0, Math.min(100, scoreVal)) : 0;
   const seqLen = parseMetricNum(variant.sequence_length) ?? sequence.length;
+
+  // Scientific Wet-Lab Readiness Gate Audit (instant 1-second bottleneck diagnosis)
+  const gateAudit: Array<{
+    id: string;
+    label: string;
+    target: string;
+    measured: string;
+    status: "pass" | "near" | "fail" | "na";
+  }> = [
+    {
+      id: "plddt",
+      label: "Repliement pLDDT",
+      target: "≥ 85.0",
+      measured: plddtVal !== null ? plddtVal.toFixed(1) : "—",
+      status: plddtVal === null ? "na" : plddtVal >= 85 ? "pass" : plddtVal >= 80 ? "near" : "fail",
+    },
+    {
+      id: "mrmsd",
+      label: "Motif mRMSD",
+      target: "≤ 1.50 Å",
+      measured: mrmsdVal !== null && mrmsdVal < 90 ? `${mrmsdVal.toFixed(2)} Å` : "—",
+      status:
+        mrmsdVal === null || mrmsdVal >= 90
+          ? "na"
+          : mrmsdVal <= 1.5
+            ? "pass"
+            : mrmsdVal <= 2.0
+              ? "near"
+              : "fail",
+    },
+    {
+      id: "burial",
+      label: "Enfouissement SASA",
+      target: "≥ 85%",
+      measured: holoBurial !== null ? `${holoBurial.toFixed(1)}%` : "—",
+      status:
+        holoBurial === null ? "na" : holoBurial >= 85 ? "pass" : holoBurial >= 75 ? "near" : "fail",
+    },
+    {
+      id: "photo",
+      label: "Photophysique Holo",
+      target: "≥ 35.0",
+      measured: holoPhoto !== null ? holoPhoto.toFixed(1) : "—",
+      status:
+        holoPhoto === null ? "na" : holoPhoto >= 35 ? "pass" : holoPhoto >= 25 ? "near" : "fail",
+    },
+    {
+      id: "switch",
+      label: "Switch ON/OFF",
+      target: "≥ 20.0",
+      measured: switchVal !== null ? switchVal.toFixed(1) : "—",
+      status:
+        switchVal === null ? "na" : switchVal >= 20 ? "pass" : switchVal >= 15 ? "near" : "fail",
+    },
+    {
+      id: "boltz2",
+      label: "Boltz-2 P(bind)",
+      target: "≥ 0.45",
+      measured: bindProbVal !== null ? bindProbVal.toFixed(2) : "—",
+      status:
+        bindProbVal === null
+          ? "na"
+          : bindProbVal >= 0.45
+            ? "pass"
+            : bindProbVal >= 0.35
+              ? "near"
+              : "fail",
+    },
+    {
+      id: "md",
+      label: "MD Holo Lig",
+      target: "≤ 2.50 Å",
+      measured: mdLigVal !== null ? `${mdLigVal.toFixed(2)} Å` : "—",
+      status:
+        mdLigVal === null ? "na" : mdLigVal <= 2.5 ? "pass" : mdLigVal <= 3.5 ? "near" : "fail",
+    },
+  ];
+  const evaluatedGates = gateAudit.filter((g) => g.status !== "na");
+  const passedGatesCount = evaluatedGates.filter((g) => g.status === "pass").length;
+  const estDnaBp = sequence.length > 0 ? (sequence.length + (addHisTev ? 14 : 0)) * 3 + 3 : 0;
   const isPairLoading = Boolean(activePair && (pairRefQuery.isFetching || pairMobQuery.isFetching));
   const alignedCaRmsd = activePair ? superposedResult.caRmsd : null;
 
@@ -1565,6 +1648,64 @@ export function VariantInspector({
 
           {tab === "biophysics" && (
             <div className="space-y-3">
+              {/* Scientific Wet-Lab Gate Scorecard — instant 1-second bottleneck diagnosis */}
+              {evaluatedGates.length > 0 && (
+                <div className="overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)]">
+                  <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1.5">
+                    <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--text-primary)]">
+                      {passedGatesCount === evaluatedGates.length ? (
+                        <ShieldCheck className="h-3.5 w-3.5 text-[var(--status-pass)]" />
+                      ) : (
+                        <ShieldAlert className="h-3.5 w-3.5 text-[var(--status-warn)]" />
+                      )}
+                      Audit des Gates scientifiques
+                    </span>
+                    <span
+                      className={cn(
+                        "font-mono-num rounded-full px-2 py-0.5 text-[10.5px] font-semibold",
+                        passedGatesCount === evaluatedGates.length
+                          ? "bg-[var(--status-pass-soft)] text-[var(--status-pass)]"
+                          : "bg-[var(--status-warn-soft)] text-[var(--status-warn)]",
+                      )}
+                    >
+                      {passedGatesCount}/{evaluatedGates.length} OK
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 divide-y divide-[var(--border)]/60 text-[11.5px] sm:grid-cols-2 sm:divide-y-0">
+                    {evaluatedGates.map((g) => (
+                      <div
+                        key={g.id}
+                        className="flex items-center justify-between gap-2 border-b border-[var(--border)]/50 px-2.5 py-1.5 sm:odd:border-r"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-[var(--text-secondary)]">{g.label}</div>
+                          <div className="font-mono-num text-[10px] text-[var(--text-muted)]">
+                            Seuil {g.target}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <span className="font-mono-num font-semibold text-[var(--text-primary)]">
+                            {g.measured}
+                          </span>
+                          <span
+                            className={cn(
+                              "rounded px-1.5 py-0.5 text-[9.5px] leading-none font-semibold",
+                              g.status === "pass"
+                                ? "bg-[var(--status-pass-soft)] text-[var(--status-pass)]"
+                                : g.status === "near"
+                                  ? "bg-[var(--status-warn-soft)] text-[var(--status-warn)]"
+                                  : "bg-[var(--status-fail-soft)] text-[var(--status-fail)]",
+                            )}
+                          >
+                            {g.status === "pass" ? "OK" : g.status === "near" ? "PROCHE" : "FAIL"}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Holo vs Apo dedicated comparative table */}
               {hasApoMetrics && (
                 <div className="overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)]">
@@ -1623,6 +1764,11 @@ export function VariantInspector({
                     ))}
                   </div>
                 </div>
+              )}
+
+              {/* Dynamic MD 310 K Trajectory Chart (Planarity & Ligand RMSD Holo vs Apo) */}
+              {diagnosticsQuery.data?.md_trajectory && (
+                <MdTrajectoryChart trajectory={diagnosticsQuery.data.md_trajectory} />
               )}
 
               {/* Real-world Nature 2018 crystal benchmark (6CZI mFAP2b + DFHBI) */}
@@ -1966,6 +2112,52 @@ export function VariantInspector({
                       ? dnaMutation.error.message
                       : "Erreur lors de l’optimisation de codons."}
                   </span>
+                </div>
+              )}
+
+              {!dnaResult && !dnaMutation.isPending && (
+                <div className="space-y-2.5 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12px] font-semibold text-[var(--text-primary)]">
+                      Pré-diagnostic clonage &amp; synthèse (IDT / Twist)
+                    </span>
+                    <span className="font-mono-num rounded bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)]">
+                      {dnaHost === "ecoli" ? "Vecteur pET-28a(+)" : "Vecteur pcDNA3.1(+)"}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)]/65 px-2.5 py-2">
+                      <div className="text-[10px] text-[var(--text-muted)]">Taille insert est.</div>
+                      <div className="font-mono-num mt-0.5 text-[13px] font-semibold text-[var(--text-primary)]">
+                        {estDnaBp > 0 ? `${estDnaBp} bp` : "—"}
+                      </div>
+                    </div>
+                    <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)]/65 px-2.5 py-2">
+                      <div className="text-[10px] text-[var(--text-muted)]">Masse protéine</div>
+                      <div className="font-mono-num mt-0.5 text-[13px] font-semibold text-[var(--text-primary)]">
+                        {fmtMetric(variant.mw_kda, 1, " kDa")}
+                      </div>
+                    </div>
+                    <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)]/65 px-2.5 py-2">
+                      <div className="text-[10px] text-[var(--text-muted)]">Cys libres</div>
+                      <div className="font-mono-num mt-0.5 text-[13px] font-semibold text-[var(--text-primary)]">
+                        {fmtMetric(variant.n_unpaired_cys, 0)}
+                      </div>
+                    </div>
+                    <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)]/65 px-2.5 py-2">
+                      <div className="text-[10px] text-[var(--text-muted)]">Solubilité</div>
+                      <div className="font-mono-num mt-0.5 text-[13px] font-semibold text-[var(--text-primary)]">
+                        {fmtMetric(variant.solubility_percent, 0, "%")}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-[var(--radius-sm)] border border-[var(--border)]/70 bg-[var(--bg-subtle)]/40 px-2.5 py-2 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                    L&apos;optimisation élimine automatiquement les sites de restriction Golden Gate / clonage
+                    (<span className="font-code text-[11px] text-[var(--text-primary)]">BsaI, BsmBI, NdeI, XhoI, EcoRI, BamHI</span>),
+                    équilibre le taux GC (48–56 %) et évite les homopolymères &ge; 6 nt pour la synthèse gBlocks / Twist.
+                  </div>
                 </div>
               )}
 

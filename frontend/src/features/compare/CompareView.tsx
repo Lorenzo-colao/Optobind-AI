@@ -466,7 +466,7 @@ function SequenceAlignmentDiff({
                                   {aa}
                                 </span>
                                 {meta && (
-                                  <span className={cn("hidden truncate text-[10.5px] xl:inline", meta.tone)}>
+                                  <span className={cn("truncate text-[10.5px]", meta.tone)}>
                                     {meta.label}
                                   </span>
                                 )}
@@ -604,9 +604,10 @@ function ComparativeMetricsMatrix({
     }).filter((g) => g.keys.length > 0);
   }, [candidates, onlyDiffs, metricFilter]);
 
-  // Count per-candidate directional metric wins for instant executive summary
-  const winCounts = React.useMemo(() => {
+  // Count per-candidate directional metric wins + total comparable metrics
+  const { winCounts, comparableTotal } = React.useMemo(() => {
     const counts = candidates.map(() => 0);
+    let totalComparable = 0;
     for (const grp of filteredGroups) {
       for (const key of grp.keys) {
         const def = getMetricDef(key);
@@ -620,12 +621,13 @@ function ComparativeMetricsMatrix({
         });
         const best = computeBestValue(rawNums, def.direction);
         if (best === null) continue;
+        totalComparable++;
         rawNums.forEach((v, idx) => {
           if (v !== null && Math.abs(v - best) < 1e-6) counts[idx]++;
         });
       }
     }
-    return counts;
+    return { winCounts: counts, comparableTotal: totalComparable };
   }, [candidates, filteredGroups]);
 
   return (
@@ -717,10 +719,10 @@ function ComparativeMetricsMatrix({
                         </span>
                       )}
                       <span
-                        title={`${winCounts[idx]} meilleur(s) score(s)`}
-                        className="font-mono-num font-semibold text-[var(--status-pass)]"
+                        title={`Meilleur score sur ${winCounts[idx]} / ${comparableTotal} métriques comparées`}
+                        className="font-mono-num whitespace-nowrap font-semibold text-[var(--status-pass)]"
                       >
-                        {winCounts[idx]}✓
+                        {winCounts[idx]}/{comparableTotal}✓
                       </span>
                       {isPassed(c) ? (
                         <span className="rounded bg-[var(--status-pass-soft)] px-1.5 py-0.5 text-[10px] leading-none font-semibold text-[var(--status-pass)]">
@@ -993,7 +995,7 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
       const compact = compactVariantLabel(c.variant_name, currentRunId);
       list.push({
         id: `${c.variant_name}:${stateKind}:${idx === 0 ? "ref" : refCandidateName ?? ""}`,
-        label: idx > 0 && rmsd != null ? `#${idx + 1} ${compact} (${rmsd.toFixed(1)} Å)` : `#${idx + 1} ${compact}`,
+        label: idx > 0 && rmsd != null ? `#${idx + 1} ${compact} (${rmsd.toFixed(2)} Å)` : `#${idx + 1} ${compact}`,
         pdbText,
         format: q.data.format,
         color: COMPARE_TINTS[idx % COMPARE_TINTS.length].hexNum,

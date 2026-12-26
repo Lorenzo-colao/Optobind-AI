@@ -261,6 +261,20 @@
   }
 }
 
+/* Mol* Viewer Dark/Light Canvas Anti-Flash & Dead AR/VR Button Cleanup */
+.msp-plugin,
+.msp-plugin .msp-plugin-content,
+.msp-plugin .msp-viewport,
+.msp-plugin .msp-viewport canvas {
+  background-color: var(--molstar-bg) !important;
+}
+
+.msp-plugin .msp-viewport-controls-buttons button[title*="Reality"],
+.msp-plugin .msp-viewport-controls-buttons button[title*="VR"],
+.msp-plugin .msp-viewport-controls-buttons button[title*="XR"] {
+  display: none !important;
+}
+
 /* Replace Mol*'s huge beige hover tooltip with our compact native glass pill */
 .msp-plugin .msp-highlight-info,
 .msp-plugin .msp-highlight-toast-wrapper .msp-highlight-info {

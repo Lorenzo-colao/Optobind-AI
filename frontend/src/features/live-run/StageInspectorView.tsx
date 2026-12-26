@@ -875,7 +875,7 @@ function StageStructuredTable({
                 <td className="py-3 pr-2.5 pl-5 xl:pl-6">
                   <div className="font-mono-num whitespace-nowrap font-medium text-[var(--text-primary)]">{c.variantName}</div>
                   {c.failReason && dest.tone === "fail" && (
-                    <div className="mt-0.5 max-w-[200px] truncate text-[11.5px] text-[var(--status-fail)]/85" title={c.failReason}>
+                    <div className="mt-0.5 max-w-[270px] line-clamp-2 whitespace-normal text-[11px] leading-snug text-[var(--status-fail)]/85" title={c.failReason}>
                       {c.failReason}
                     </div>
                   )}
@@ -979,7 +979,7 @@ function StageStructuredTable({
                 <td className="py-3 pr-3 pl-6">
                   <div className="font-mono-num font-medium text-[var(--text-primary)]">{c.variantName}</div>
                   {c.failReason && (
-                    <div className="mt-0.5 max-w-[200px] truncate text-[11.5px] text-[var(--status-fail)]/85" title={c.failReason}>
+                    <div className="mt-0.5 max-w-[280px] line-clamp-2 whitespace-normal text-[11px] leading-snug text-[var(--status-fail)]/85" title={c.failReason}>
                       {c.failReason}
                     </div>
                   )}

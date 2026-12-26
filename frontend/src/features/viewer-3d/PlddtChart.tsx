@@ -131,17 +131,17 @@ export function PlddtChart({
       {
         yAxis: 90,
         lineStyle: { color: "#2563eb", type: "dashed", width: 1, opacity: 0.65 },
-        label: { formatter: "90", color: "#2563eb", fontSize: 10, fontFamily: chartFont, position: "insideEndTop" },
+        label: { formatter: "90", color: isDark ? "#60a5fa" : "#2563eb", backgroundColor: surfaceBg, padding: [1, 4], borderRadius: 3, fontSize: 10, fontFamily: chartFont, position: "insideEndTop" },
       },
       {
         yAxis: 70,
         lineStyle: { color: "#38bdf8", type: "dashed", width: 1, opacity: 0.7 },
-        label: { formatter: "70", color: isDark ? "#38bdf8" : "#0284c7", fontSize: 10, fontFamily: chartFont, position: "insideEndTop" },
+        label: { formatter: "70", color: isDark ? "#38bdf8" : "#0284c7", backgroundColor: surfaceBg, padding: [1, 4], borderRadius: 3, fontSize: 10, fontFamily: chartFont, position: "insideEndTop" },
       },
       {
         yAxis: 50,
         lineStyle: { color: "#facc15", type: "dashed", width: 1, opacity: 0.6 },
-        label: { formatter: "50", color: isDark ? "#facc15" : "#a16207", fontSize: 10, fontFamily: chartFont, position: "insideEndTop" },
+        label: { formatter: "50", color: isDark ? "#facc15" : "#a16207", backgroundColor: surfaceBg, padding: [1, 4], borderRadius: 3, fontSize: 10, fontFamily: chartFont, position: "insideEndTop" },
       },
     ];
 
@@ -359,8 +359,8 @@ export function PlddtChart({
         </div>
         {stats && (
           <div className="flex items-center gap-3 text-[11px] font-mono-num text-[var(--text-secondary)]">
-            <span>
-              Moy. <strong className="text-[var(--text-primary)]">{stats.mean.toFixed(1)}</strong>
+            <span title="Moyenne Cα (B-factor PDB) — peut différer légèrement du pLDDT tout-atome global">
+              Moy. Cα <strong className="text-[var(--text-primary)]">{stats.mean.toFixed(1)}</strong>
             </span>
             <span>
               Min <strong className="text-[var(--text-primary)]">{stats.min.toFixed(1)}</strong>

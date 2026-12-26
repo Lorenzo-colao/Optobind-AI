@@ -848,7 +848,7 @@ export function LiveRunView() {
                   className="inline-flex items-center gap-1.5 text-[var(--accent)]"
                 >
                   <Sparkles className="h-3.5 w-3.5 shrink-0" />
-                  <span className="font-mono-num max-w-[240px] truncate">
+                  <span className="font-mono-num max-w-[440px] truncate">
                     Parent : {telemetry.leadOptParent}
                   </span>
                 </span>

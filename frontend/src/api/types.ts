@@ -67,6 +67,9 @@ export interface RunSummary {
   n_passed: number;
   best_plddt: number;
   best_score: number;
+  target_name?: string | null;
+  ligand_name?: string | null;
+  run_kind?: "de_novo" | "lead_opt";
 }
 
 /** Exact 74-column report.csv representation (+ backend convenience flags). */

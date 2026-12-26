@@ -25,7 +25,7 @@ function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
-/** Consistent, non-duplicate horizontal X-axis labels (date + HH:MM when same day repeats). */
+/** Unambiguous chronological X-axis labels (always includes day context so timestamps never look inverted). */
 function formatUniqueAxisLabels(ordered: RunSummary[]): string[] {
   const dayCounts = new Map<string, number>();
   const dayKeys = ordered.map((run) => {
@@ -40,17 +40,14 @@ function formatUniqueAxisLabels(ordered: RunSummary[]): string[] {
     return "";
   });
 
-  const seenDay = new Map<string, number>();
   return ordered.map((run, idx) => {
     const day = dayKeys[idx];
     if (day && run.timestamp && run.timestamp > 0) {
       const totalOnDay = dayCounts.get(day) ?? 1;
-      const n = (seenDay.get(day) ?? 0) + 1;
-      seenDay.set(day, n);
       if (totalOnDay === 1) return day;
-      if (n === 1) return day;
       const d = new Date(run.timestamp * 1000);
-      return d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+      const hh = String(d.getHours()).padStart(2, "0");
+      return `${day} ${hh}h`;
     }
     const compact = run.run_id.replace(/^(camp|opt|run)_/i, "");
     return compact.length > 9 ? `${compact.slice(0, 8)}…` : compact || `#${idx + 1}`;
@@ -230,8 +227,10 @@ export function CampaignTrendChart({ runs, onSelectRun, className }: CampaignTre
                 minute: "2-digit",
               })
             : "—";
-          return `<div style="min-width:210px;font-variant-numeric:tabular-nums;">
-            <div style="font-weight:600;font-size:12.5px;margin-bottom:6px;color:${c.textPrimary};">${escapeHtml(r.run_id)}</div>
+          const sysStr = [r.target_name, r.ligand_name].filter(Boolean).join(" · ");
+          return `<div style="min-width:220px;font-variant-numeric:tabular-nums;">
+            <div style="font-weight:600;font-size:12.5px;margin-bottom:${sysStr ? "2px" : "6px"};color:${c.textPrimary};">${escapeHtml(r.run_id)}</div>
+            ${sysStr ? `<div style="font-size:11px;color:${c.textSecondary};margin-bottom:6px;">${escapeHtml(sysStr)}</div>` : ""}
             <div style="display:flex;justify-content:space-between;gap:14px;margin-bottom:3px;font-size:11.5px;">
               <span style="color:${c.textMuted};">Date · Origine</span>
               <span>${escapeHtml(dt)} · ${escapeHtml(r.origin)}</span>

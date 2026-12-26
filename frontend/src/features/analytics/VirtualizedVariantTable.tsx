@@ -334,9 +334,11 @@ export function VirtualizedVariantTable({
                 </div>
                 {hasMd && (
                   <span
-                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-pass)]"
+                    className="font-mono-num shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[9.5px] leading-none font-semibold text-[var(--accent)]"
                     title="Trajectoire MD OpenMM 310 K disponible"
-                  />
+                  >
+                    MD
+                  </span>
                 )}
               </div>
             );

@@ -110,14 +110,36 @@ function escapeHtml(text: string): string {
 
 export function CompareRadarChart({ candidates, runId, className }: CompareRadarChartProps) {
   const theme = useStudioStore((s) => s.theme);
+  const [commonAxesOnly, setCommonAxesOnly] = React.useState(true);
   const chartElRef = React.useRef<HTMLDivElement | null>(null);
   const chartRef = React.useRef<echarts.ECharts | null>(null);
+
+  const axisCoverage = React.useMemo(() => {
+    return RADAR_AXES.map((ax) => {
+      const count = candidates.reduce((acc, c) => acc + (getValidRaw(c, ax) !== null ? 1 : 0), 0);
+      return { axis: ax, count, isComplete: count === candidates.length && count > 0 };
+    });
+  }, [candidates]);
+
+  const partialAxes = React.useMemo(
+    () => axisCoverage.filter((a) => a.count > 0 && !a.isComplete),
+    [axisCoverage],
+  );
+
+  // Use complete axes by default when >= 3 exist so missing MD/Switch metrics NEVER collapse to 0!
+  const plottedAxes = React.useMemo(() => {
+    const complete = axisCoverage.filter((a) => a.isComplete).map((a) => a.axis);
+    if (commonAxesOnly && complete.length >= 3) return complete;
+    const anyData = axisCoverage.filter((a) => a.count > 0).map((a) => a.axis);
+    return anyData.length >= 3 ? anyData : RADAR_AXES;
+  }, [axisCoverage, commonAxesOnly]);
 
   const seriesPayload = React.useMemo(() => {
     return candidates.map((cand, idx) => {
       const tint = COMPARE_TINTS[idx % COMPARE_TINTS.length].css;
-      const rawValues = RADAR_AXES.map((ax) => getValidRaw(cand, ax));
-      const normValues = RADAR_AXES.map((ax, i) => {
+      const rawValues = plottedAxes.map((ax) => getValidRaw(cand, ax));
+      const allRawValues = RADAR_AXES.map((ax) => getValidRaw(cand, ax));
+      const normValues = plottedAxes.map((ax, i) => {
         const rv = rawValues[i];
         return rv !== null ? Number(ax.normalize(rv).toFixed(1)) : 0;
       });
@@ -128,17 +150,18 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
         fullName: cand.variant_name,
         tint,
         rawValues,
+        allRawValues,
         normValues,
       };
     });
-  }, [candidates, runId]);
+  }, [candidates, runId, plottedAxes]);
 
   const objectiveWinners = React.useMemo(() => {
     return RADAR_AXES.map((ax, axIdx) => {
       let bestIdx = -1;
       let bestVal: number | null = null;
       seriesPayload.forEach((s, cIdx) => {
-        const rv = s.rawValues[axIdx];
+        const rv = s.allRawValues[axIdx];
         if (rv === null) return;
         if (
           bestVal === null ||
@@ -230,15 +253,15 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
           const p = params as { dataIndex?: number };
           const item = typeof p.dataIndex === "number" ? seriesPayload[p.dataIndex] : null;
           if (!item) return "";
-          const lines = RADAR_AXES.map((ax, i) => {
+          const lines = plottedAxes.map((ax, i) => {
             const rv = item.rawValues[i];
             const txt =
               rv !== null
                 ? `${rv.toFixed(ax.decimals)}${ax.unit ? ` ${ax.unit}` : ""}`
-                : "—";
+                : "Non évalué";
             return `<div style="display:flex;justify-content:space-between;gap:14px;">
               <span style="color:${c.textMuted};">${escapeHtml(ax.label)}</span>
-              <span style="font-family:var(--font-mono);font-variant-numeric:tabular-nums;">${escapeHtml(txt)}</span>
+              <span style="font-family:var(--font-mono);font-variant-numeric:tabular-nums;${rv === null ? `color:${c.textMuted};font-style:italic;` : ""}">${escapeHtml(txt)}</span>
             </div>`;
           }).join("");
           return `<div style="min-width:190px;">
@@ -251,11 +274,23 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
         },
       },
       radar: {
-        radius: "66%",
-        center: ["50%", "52%"],
+        radius: "65%",
+        center: ["50%", "53%"],
         splitNumber: 4,
         axisNameGap: 10,
-        indicator: RADAR_AXES.map((ax) => ({ name: ax.label, max: 100 })),
+        indicator: plottedAxes.map((ax, idx) => ({
+          name: ax.label,
+          max: 100,
+          axisLabel: idx === 0
+            ? {
+                show: true,
+                color: c.textMuted,
+                fontSize: 9.5,
+                fontFamily: chartFont,
+                formatter: (val: number) => (val === 50 || val === 100 ? String(val) : ""),
+              }
+            : { show: false },
+        })),
         axisName: {
           color: c.textSecondary,
           fontSize: 11,
@@ -283,29 +318,51 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
     };
 
     chart.setOption(option, { notMerge: true });
-  }, [seriesPayload, theme]);
+  }, [seriesPayload, plottedAxes, theme]);
 
   return (
     <div className={cn("flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)]", className)}>
-      {/* Crisp 1-row Verdict Bar */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-1.5 text-[11px]">
-        <span className="truncate text-[var(--text-muted)]">
-          Normalisé 0–100 (bord externe = optimal)
-        </span>
-        {overallLeader && (
-          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--status-pass-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--status-pass)]">
-            <span
-              className="h-2 w-2 rounded-full"
-              style={{ backgroundColor: overallLeader.item.tint }}
-            />
-            <span className="font-mono-num">
-              #{overallLeader.item.index} {overallLeader.item.compact}
+      {/* Crisp 1-row Legend + Common-Axes Guard + Overall Verdict Bar */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-1.5 text-[11px]">
+        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+          {seriesPayload.map((item) => (
+            <span key={item.fullName} className="font-mono-num inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
+              <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: item.tint }} />
+              <span>#{item.index} {item.compact}</span>
             </span>
-            <span className="font-mono-num opacity-85">
-              ({overallLeader.wins}/{overallLeader.total})
+          ))}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          {partialAxes.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setCommonAxesOnly((v) => !v)}
+              title={
+                commonAxesOnly
+                  ? `Axes partiels masqués (${partialAxes.map((p) => p.axis.label).join(", ")}) pour éviter un faux 0 — cliquer pour tout afficher`
+                  : "Afficher uniquement les axes évalués sur tous les candidats"
+              }
+              className="cursor-pointer rounded-md border border-[var(--border)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)]"
+            >
+              {commonAxesOnly ? `Axes communs (${plottedAxes.length})` : `Tous (${plottedAxes.length})`}
+            </button>
+          )}
+          {overallLeader && (
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--status-pass-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--status-pass)]">
+              <span
+                className="h-2 w-2 rounded-full"
+                style={{ backgroundColor: overallLeader.item.tint }}
+              />
+              <span className="font-mono-num">
+                #{overallLeader.item.index} {overallLeader.item.compact}
+              </span>
+              <span className="font-mono-num opacity-85">
+                ({overallLeader.wins}/{overallLeader.total})
+              </span>
             </span>
-          </span>
-        )}
+          )}
+        </div>
       </div>
 
       {/* ECharts Canvas 2D Radar */}
@@ -340,7 +397,7 @@ export function CompareRadarChart({ candidates, runId, className }: CompareRadar
                   </span>
                   <span className="font-mono-num shrink-0 text-[11px] font-semibold text-[var(--status-pass)]">
                     {w.winnerVal.toFixed(w.axis.decimals)}
-                    {w.axis.unit}
+                    {w.axis.unit ? ` ${w.axis.unit}` : ""}
                   </span>
                 </div>
               ) : (

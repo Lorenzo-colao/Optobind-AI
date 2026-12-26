@@ -701,6 +701,35 @@ def _parse_run_summary(run_id: str, run_dir: Path, origin: str) -> dict[str, Any
     tag = "Dry-Run" if is_dry and origin == "Local" else origin
     mtime = int(run_dir.stat().st_mtime)
 
+    # Extraire cible PDB, fluorophore SDF et type de campagne (de_novo vs lead_opt)
+    target_name = ""
+    ligand_name = ""
+    run_kind = "lead_opt" if run_id.lower().startswith("opt_") else "de_novo"
+    inputs_dir = run_dir / "inputs"
+    if inputs_dir.is_dir():
+        pdbs = sorted(inputs_dir.glob("*.pdb"))
+        if pdbs:
+            target_name = pdbs[0].stem
+        sdfs = sorted(inputs_dir.glob("*.sdf"))
+        if sdfs:
+            ligand_name = sdfs[0].stem
+    if not target_name or not ligand_name:
+        for cfg_cand in (inputs_dir / "default.yaml", inputs_dir / "config.yaml"):
+            if cfg_cand.is_file():
+                try:
+                    raw_txt = cfg_cand.read_text(encoding="utf-8", errors="ignore")
+                    if not target_name:
+                        m_t = re.search(r"^\s*target\s*:\s*['\"]?([^'\"\r\n]+)", raw_txt, re.M)
+                        if m_t:
+                            target_name = Path(m_t.group(1).strip()).stem
+                    if not ligand_name:
+                        m_l = re.search(r"^\s*ligand\s*:\s*['\"]?([^'\"\r\n]+)", raw_txt, re.M)
+                        if m_l:
+                            ligand_name = Path(m_l.group(1).strip()).stem
+                except Exception:
+                    pass
+                break
+
     return {
         "run_id": run_id,
         "origin": tag,
@@ -710,6 +739,9 @@ def _parse_run_summary(run_id: str, run_dir: Path, origin: str) -> dict[str, Any
         "n_passed": len(passed),
         "best_plddt": round(best_plddt, 1),
         "best_score": round(best_score, 1),
+        "target_name": target_name or None,
+        "ligand_name": ligand_name or None,
+        "run_kind": run_kind,
     }
 
 

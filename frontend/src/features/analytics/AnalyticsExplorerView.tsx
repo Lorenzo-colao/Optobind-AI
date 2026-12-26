@@ -631,8 +631,8 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
       {/* Reusable crisp single-row Search + Unified Filter Popover (lives INSIDE the left pane — no extra stacked bar!) */}
       {(() => {
         const inlineFilterControls = (
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            <div className="relative min-w-0 flex-1 max-w-[200px]">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+            <div className="relative min-w-[115px] flex-1 max-w-[200px]">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
               <input
                 ref={searchInputRef}
@@ -660,7 +660,7 @@ export function AnalyticsExplorerView({ inspectorSlot }: AnalyticsExplorerViewPr
                 <button
                   type="button"
                   data-active={isNonDefaultStage || activeThresholdCount > 0}
-                  className="pill-toggle h-8 px-2.5 text-[11.5px]"
+                  className="pill-toggle h-8 shrink-0 px-2.5 text-[11.5px]"
                   title="Filtrer les designs par étape du pipeline ou seuils numériques"
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5" />

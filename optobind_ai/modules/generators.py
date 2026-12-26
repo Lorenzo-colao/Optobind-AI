@@ -1183,6 +1183,11 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
         "ca_overpack_ratio": 0.0,
         "ala_gly_pct": 0.0,
         "is_collapsed_polyag": False,
+        "slit_clamp_score": None,
+        "slit_gap_a": None,
+        "slit_wall_pos_a": None,
+        "slit_wall_neg_a": None,
+        "slit_two_sided": False,
     }
     if not pdb_path.is_file():
         return default
@@ -1297,6 +1302,68 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
         sphere_dirs = np.stack([np.cos(ths) * rs, ys, np.sin(ths) * rs], axis=1)
         solid_angle_pct = float(np.mean(np.max(sphere_dirs @ near_95_unit.T, axis=1) >= 0.80) * 100.0)
 
+    # Géométrie « fente plate » (Slit-Pocket Clamp) autour du plan conjugué du fluorophore :
+    # Un fluorophore fluorogénique (DFHBI/DFHBI-1T/DFHO) ne reste plan (|twist| ≤ 15°) que si
+    # deux parois protéiques opposées le prennent en étau perpendiculairement à son plan moléculaire
+    # (écart inter-parois idéal ~6.5–8.8 Å, symétrique sur les deux faces +n et -n).
+    slit_clamp_score: float | None = None
+    slit_gap_a: float | None = None
+    slit_wall_pos_a: float | None = None
+    slit_wall_neg_a: float | None = None
+    slit_two_sided = False
+    if len(lig_arr) >= 6:
+        lig_c = lig_arr - lig_com
+        _, s_lig, vt_lig = np.linalg.svd(lig_c, full_matrices=False)
+        # S'applique aux chromophores plans / semi-plans (pas aux petites molécules globulaires sp3)
+        if len(s_lig) >= 3 and s_lig[0] > 1e-6 and (s_lig[2] / s_lig[0]) <= 0.45:
+            lig_normal = vt_lig[2]
+            lig_inplane = lig_c - np.outer(lig_c @ lig_normal, lig_normal)
+            lig_half_span = max(3.2, float(np.max(np.linalg.norm(lig_inplane, axis=1))))
+            # Cylindre centré sur le cœur conjugué (exclut la bordure équatoriale |z_perp| < 2.0 Å)
+            lat_radius = min(5.0, max(3.6, 0.90 * lig_half_span))
+
+            z_perp = rel @ lig_normal
+            inplane_vec = rel - np.outer(z_perp, lig_normal)
+            inplane_dist = np.linalg.norm(inplane_vec, axis=1)
+
+            cyl_mask = (inplane_dist <= lat_radius) & (np.abs(z_perp) <= 7.5) & (rel_norm >= 1.8)
+            pos_z = z_perp[cyl_mask & (z_perp >= 2.0)]
+            neg_z = np.abs(z_perp[cyl_mask & (z_perp <= -2.0)])
+
+            if len(pos_z) > 0:
+                slit_wall_pos_a = float(np.percentile(pos_z, 10)) if len(pos_z) >= 4 else float(np.min(pos_z))
+            if len(neg_z) > 0:
+                slit_wall_neg_a = float(np.percentile(neg_z, 10)) if len(neg_z) >= 4 else float(np.min(neg_z))
+
+            if slit_wall_pos_a is not None and slit_wall_neg_a is not None:
+                slit_gap_a = slit_wall_pos_a + slit_wall_neg_a
+                n_pos_tight = int(np.sum(pos_z <= 6.2))
+                n_neg_tight = int(np.sum(neg_z <= 6.2))
+                slit_two_sided = bool(
+                    slit_wall_pos_a <= 6.2
+                    and slit_wall_neg_a <= 6.2
+                    and n_pos_tight >= 2
+                    and n_neg_tight >= 2
+                )
+                # 55 pts : serrage inter-parois (6.2–8.8 Å optimal, 0 pt si >= 13.5 Å ou écrasé < 4.5 Å)
+                if slit_gap_a < 4.5:
+                    gap_frac = 0.0
+                elif slit_gap_a < 6.2:
+                    gap_frac = (slit_gap_a - 4.5) / 1.7
+                elif slit_gap_a <= 8.8:
+                    gap_frac = 1.0
+                else:
+                    gap_frac = max(0.0, 1.0 - (slit_gap_a - 8.8) / 4.7)
+                # 25 pts : symétrie des deux faces (+n vs -n)
+                asym = abs(slit_wall_pos_a - slit_wall_neg_a)
+                sym_frac = max(0.0, min(1.0, 1.0 - max(0.0, asym - 0.8) / 2.7))
+                # 20 pts : densité d'atomes de paroi sur la face la plus faible
+                wall_dens = min(1.0, min(n_pos_tight, n_neg_tight) / 4.0)
+                slit_clamp_score = round(100.0 * (0.55 * gap_frac + 0.25 * sym_frac + 0.20 * wall_dens), 1)
+            else:
+                # Une seule face couverte (gouttière / tablette ouverte) -> étau nul
+                slit_clamp_score = 0.0
+
     # Distance cible <-> fluorophore + intégrité coordination métallique (si ion présent)
     target_lig_dist: float | None = None
     metal_coord: int | None = None
@@ -1389,6 +1456,15 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
         score -= 20.0
     if is_collapsed_polyag:
         score -= 45.0
+    # 4. Géométrie « fente plate » (Slit-Pocket Clamp) : favorise les poches aplaties verrouillant
+    #    les deux faces du fluorophore plan contre les cavités sphériques lâches où il se tord.
+    if slit_clamp_score is not None:
+        if slit_two_sided and slit_clamp_score >= 60.0:
+            score += min(8.0, 8.0 * (slit_clamp_score - 55.0) / 45.0)
+        elif not slit_two_sided:
+            score -= 10.0
+        elif slit_clamp_score < 35.0:
+            score -= 6.0
 
     return {
         "has_ligand": True,
@@ -1406,6 +1482,11 @@ def score_scaffold_pocket_burial(pdb_path: Path) -> dict[str, Any]:
         "ca_overpack_ratio": round(ca_overpack_ratio, 2),
         "ala_gly_pct": round(ala_gly_pct, 1),
         "is_collapsed_polyag": is_collapsed_polyag,
+        "slit_clamp_score": slit_clamp_score,
+        "slit_gap_a": round(slit_gap_a, 2) if slit_gap_a is not None else None,
+        "slit_wall_pos_a": round(slit_wall_pos_a, 2) if slit_wall_pos_a is not None else None,
+        "slit_wall_neg_a": round(slit_wall_neg_a, 2) if slit_wall_neg_a is not None else None,
+        "slit_two_sided": slit_two_sided,
     }
 
 
@@ -2137,9 +2218,14 @@ def run_boltzgen(
             b = it["burial"]
             tl = f" | Cible↔Fluo={b['target_lig_dist']:.1f} Å" if b["target_lig_dist"] is not None else ""
             mc = f" | coord={b['metal_coord']}" if b.get("metal_coord") is not None else ""
+            sl = (
+                f" | Slit={b['slit_clamp_score']:.0f}/100 ({b['slit_gap_a']:.1f} Å)"
+                if (b.get("slit_clamp_score") is not None and b.get("slit_gap_a") is not None)
+                else (f" | Slit={b['slit_clamp_score']:.0f}/100" if b.get("slit_clamp_score") is not None else "")
+            )
             logger.info(
-                "     ✓ Retenu [%03d] Burial=%.1f/100 | angle=%.0f%% | Cα≤8Å=%d | contacts=%d rés | r/Rg=%.2f | Rg/F=%.2f | clash=%d%s%s",
-                rank_i, b["pocket_burial_score"], float(b.get("solid_angle_pct", 0.0)), int(b.get("ca_within_8a", 0)), b["contacts"], b["r_over_rg"],
+                "     ✓ Retenu [%03d] Burial=%.1f/100%s | angle=%.0f%% | Cα≤8Å=%d | contacts=%d rés | r/Rg=%.2f | Rg/F=%.2f | clash=%d%s%s",
+                rank_i, b["pocket_burial_score"], sl, float(b.get("solid_angle_pct", 0.0)), int(b.get("ca_within_8a", 0)), b["contacts"], b["r_over_rg"],
                 float(b.get("rg_over_flory", 1.0)), int(b.get("n_clashes", 0)), mc, tl,
             )
         if dropped_items:
@@ -2192,6 +2278,8 @@ def run_boltzgen(
                     "pocket_contacts": b.get("contacts"),
                     "pocket_enclosure": b.get("enclosure_axes"),
                     "pocket_r_over_rg": b.get("r_over_rg"),
+                    "pocket_slit_clamp_score": b.get("slit_clamp_score"),
+                    "pocket_slit_gap_a": b.get("slit_gap_a"),
                 },
             )
         )
@@ -2248,11 +2336,14 @@ def select_boltzgen_scaffolds_with_bounds(
 
     def _sort_key(it: dict[str, Any]) -> tuple:
         b = it.get("burial") or {}
+        slit_s = float(b.get("slit_clamp_score") or 0.0)
         return (
             0 if b.get("is_collapsed_polyag") else 1,
             1 if _passes_hard(it) else 0,
             1 if _passes_relaxed(it) else 0,
-            float(b.get("pocket_burial_score", 0.0)),
+            round(float(b.get("pocket_burial_score", 0.0)) + 0.15 * slit_s, 2),
+            1 if b.get("slit_two_sided") else 0,
+            slit_s,
             float(b.get("solid_angle_pct", 0.0)),
             int(b.get("contacts", 0)),
             -float(b.get("r_over_rg", 9.9)),
