@@ -11,6 +11,7 @@ export type PaePalette = "viridis" | "cividis";
 export interface PaeHeatmapProps {
   matrix: number[][] | null;
   stride?: number;
+  highlightedResidue?: number | null;
   onSelectResidue?: (residueNum: number) => void;
   className?: string;
   height?: number;
@@ -24,6 +25,7 @@ const PALETTE_STOPS: Record<PaePalette, string[]> = {
 export function PaeHeatmap({
   matrix,
   stride = 1,
+  highlightedResidue = null,
   onSelectResidue,
   className,
   height = 310,
@@ -143,6 +145,11 @@ export function PaeHeatmap({
 
     const tickInterval = Math.max(0, Math.floor(flatInfo.size / 6) - 1);
 
+    const highlightBin =
+      highlightedResidue !== null && highlightedResidue >= 1
+        ? Math.min(flatInfo.size - 1, Math.max(0, Math.round((highlightedResidue - 1) / safeStride)))
+        : null;
+
     const option: echarts.EChartsOption = {
       animation: false,
       backgroundColor: "transparent",
@@ -193,6 +200,7 @@ export function PaeHeatmap({
               <strong>${val.toFixed(1)} Å</strong>
               <span style="color:${textMuted};font-size:11px">· ${tierTxt}</span>
             </div>
+            <div style="color:${textMuted};font-size:10px;margin-top:4px">Cliquer pour inspecter en 3D</div>
           </div>`;
         },
       },
@@ -259,12 +267,28 @@ export function PaeHeatmap({
               borderWidth: 1,
             },
           },
+          markLine:
+            highlightBin !== null
+              ? {
+                  symbol: ["none", "none"],
+                  silent: true,
+                  animation: false,
+                  lineStyle: {
+                    color: "#ffffff",
+                    width: 1.25,
+                    type: "dashed",
+                    opacity: 0.9,
+                  },
+                  label: { show: false },
+                  data: [{ xAxis: highlightBin }, { yAxis: highlightBin }],
+                }
+              : undefined,
         },
       ],
     };
 
     chart.setOption(option, true);
-  }, [hasMatrix, flatInfo, palette, theme, safeStride, height]);
+  }, [hasMatrix, flatInfo, palette, theme, safeStride, height, highlightedResidue]);
 
   const handleStepZoom = (scale: number) => {
     stepChartZoom(

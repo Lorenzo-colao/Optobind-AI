@@ -12,7 +12,9 @@ import {
   RefreshCw,
   RotateCw,
   Sparkles,
+  Target,
   Layers,
+  X,
 } from "lucide-react";
 import { useStudioStore } from "@/store/useStudioStore";
 import { cn } from "@/ui/design-system";
@@ -70,7 +72,17 @@ export interface MolstarViewportProps {
   /** Optional frosted-glass HUD controls injected into the bottom-left corner. */
   bottomLeftOverlay?: React.ReactNode;
   highlightedResidue?: number | null;
+  /** Real-time hover highlight in 3D without moving camera */
+  hoveredResidue?: number | null;
+  /** Optional custom label for the currently focused residue (e.g. "ARG42 · H-Bond 2.8 Å" or "E42K") */
+  highlightedLabel?: string | null;
   focusTarget?: MolstarFocusTarget | null;
+  /** Fired when the user clicks a protein residue directly inside the 3D canvas */
+  onSelectResidue?: (residueNum: number | null) => void;
+  /** Fired when the user hovers a protein residue inside the 3D canvas */
+  onHoverResidue?: (residueNum: number | null) => void;
+  /** Fired when the user toggles the 1-click "Poche" active cavity view */
+  onPocketModeChange?: (active: boolean) => void;
   structures?: SuperposedStructure[];
   emptyMessage?: string;
   className?: string;
@@ -115,7 +127,13 @@ function applyStudioPostProcessing(plugin: MolstarPlugin, bgHex: number): void {
     const curOcc = curPP.occlusion?.params ?? {};
     const curSmaa = curPP.antialiasing?.name === "smaa" ? curPP.antialiasing.params ?? {} : {};
     c3d.setProps({
-      renderer: { backgroundColor: bgHex },
+      renderer: {
+        backgroundColor: bgHex,
+        selectColor: 0xffc83d,
+        selectStrength: 0.76,
+        highlightColor: 0x38bdf8,
+        highlightStrength: 0.52,
+      },
       camera: { helper: { axes: { name: "off", params: {} } } },
       postprocessing: {
         occlusion: {
@@ -215,11 +233,17 @@ function hexToCss(hex: number): string {
   return `#${hex.toString(16).padStart(6, "0")}`;
 }
 
-function formatMolstarHoverLabels(
+const STANDARD_AA_SET = new Set([
+  "ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE",
+  "LEU", "LYS", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL",
+  "MSE", "HID", "HIE", "HIP", "CYX", "ASH", "GLH",
+]);
+
+function parseMolstarHoverInfo(
   rawLabels: string[] | undefined,
   entities: DetectedEntities,
-): string | null {
-  if (!rawLabels || rawLabels.length === 0) return null;
+): { text: string | null; residueSeqId: number | null } {
+  if (!rawLabels || rawLabels.length === 0) return { text: null, residueSeqId: null };
 
   const cleaned: string[] = [];
   for (const raw of rawLabels) {
@@ -234,7 +258,7 @@ function formatMolstarHoverLabels(
     if (/^(Interaction Feature|Valence Model)\b/i.test(txt)) continue;
     cleaned.push(txt);
   }
-  if (cleaned.length === 0) return null;
+  if (cleaned.length === 0) return { text: null, residueSeqId: null };
 
   // Prefer the first structural locus line (contains `|` separators)
   const locusLine = cleaned.find((l) => l.includes("|")) ?? cleaned[0];
@@ -252,7 +276,7 @@ function formatMolstarHoverLabels(
         !/^Entry\s+/i.test(s),
     );
 
-  if (segments.length === 0) return null;
+  if (segments.length === 0) return { text: null, residueSeqId: null };
 
   // Detect chain, residue (e.g. "ASP 20" or "LIG 1"), and optional atom name (e.g. "OD1")
   let chain = "";
@@ -287,7 +311,7 @@ function formatMolstarHoverLabels(
         METAL_DISPLAY[matchedMetal.auth_comp_id] ||
         matchedMetal.element ||
         resName;
-      return chain ? `${pretty} · Chaîne ${chain}` : pretty;
+      return { text: chain ? `${pretty} · Chaîne ${chain}` : pretty, residueSeqId: null };
     }
     const matchedLig = entities.ligands.find(
       (l) => (!chain || l.auth_asym_id === chain) && l.auth_comp_id === resName,
@@ -295,15 +319,17 @@ function formatMolstarHoverLabels(
     if (matchedLig) {
       const base = `Ligand (${resName})`;
       const bits = [base, chain ? `Chaîne ${chain}` : "", atomPart].filter(Boolean);
-      return bits.join(" · ");
+      return { text: bits.join(" · "), residueSeqId: null };
     }
     const bits = [resPart, chain ? `Chaîne ${chain}` : "", atomPart].filter(Boolean);
-    return bits.join(" · ");
+    const seqId = STANDARD_AA_SET.has(resName) && Number.isFinite(resNum) ? resNum : null;
+    return { text: bits.join(" · "), residueSeqId: seqId };
   }
 
   // Fallback for distance/interaction lines or short entity tags
   const compact = [chain ? `Chaîne ${chain}` : "", ...extraParts].filter(Boolean).join(" · ");
-  return compact.length > 64 ? `${compact.slice(0, 62)}…` : compact || null;
+  const text = compact.length > 64 ? `${compact.slice(0, 62)}…` : compact || null;
+  return { text, residueSeqId: null };
 }
 
 export function MolstarViewport({
@@ -322,7 +348,12 @@ export function MolstarViewport({
   topOverlay,
   bottomLeftOverlay,
   highlightedResidue = null,
+  hoveredResidue = null,
+  highlightedLabel = null,
   focusTarget = null,
+  onSelectResidue,
+  onHoverResidue,
+  onPocketModeChange,
   structures,
   emptyMessage = "Aucune structure 3D disponible pour cette sélection.",
   className,
@@ -344,6 +375,12 @@ export function MolstarViewport({
   const loadTokenRef = React.useRef(0);
   const surfaceRefsRef = React.useRef<string[]>([]);
   const bondRefsRef = React.useRef<string[]>([]);
+  const spotlightRefsRef = React.useRef<string[]>([]);
+  const highlightedLabelRef = React.useRef<string | null>(highlightedLabel);
+  highlightedLabelRef.current = highlightedLabel;
+  const highlightedResidueRef = React.useRef<number | null>(highlightedResidue);
+  highlightedResidueRef.current = highlightedResidue;
+  const clearSpotlightRef = React.useRef<() => Promise<void>>(async () => {});
   const superposedMapRef = React.useRef<
     Map<string, { cellRef?: string; comps: MolstarComponentRef[]; allComps: MolstarComponentRef[] }>
   >(new Map());
@@ -357,7 +394,7 @@ export function MolstarViewport({
   const [localBonds, setLocalBonds] = React.useState(showBondsProp);
   const [localSurface, setLocalSurface] = React.useState(surfaceProp);
   const [localSpin, setLocalSpin] = React.useState(spinProp);
-  const [activeFocus, setActiveFocus] = React.useState<"all" | "metal" | "ligand">("all");
+  const [activeFocus, setActiveFocus] = React.useState<"all" | "pocket" | "metal" | "ligand">("all");
   const [entities, setEntities] = React.useState<DetectedEntities>({
     metals: [],
     ligands: [],
@@ -370,6 +407,15 @@ export function MolstarViewport({
   }, [entities]);
   const [hoverText, setHoverText] = React.useState<string | null>(null);
   const hoverSubRef = React.useRef<{ unsubscribe: () => void } | null>(null);
+  const clickSubRef = React.useRef<{ unsubscribe: () => void } | null>(null);
+  const lastHoveredSeqRef = React.useRef<number | null>(null);
+  const last3dClickedSeqRef = React.useRef<number | null>(null);
+  const onSelectResidueRef = React.useRef(onSelectResidue);
+  onSelectResidueRef.current = onSelectResidue;
+  const onHoverResidueRef = React.useRef(onHoverResidue);
+  onHoverResidueRef.current = onHoverResidue;
+  const onPocketModeChangeRef = React.useRef(onPocketModeChange);
+  onPocketModeChangeRef.current = onPocketModeChange;
   const [retryKey, setRetryKey] = React.useState(0);
 
   // Sync controlled props into local toolbar toggles & live Mol* scene
@@ -460,7 +506,7 @@ export function MolstarViewport({
       viewerRef.current = viewer;
       applyStudioPostProcessing(viewer.plugin, bgHex);
 
-      // Subscribe cleanly to Mol* hover labels to drive our sleek 1-line glass pill (replaces huge beige box)
+      // Subscribe cleanly to Mol* hover labels & click picking for true bidirectional 3D ↔ UI sync
       try {
         const behaviors = (viewer.plugin as unknown as {
           behaviors?: {
@@ -469,16 +515,57 @@ export function MolstarViewport({
                 subscribe?: (cb: (ev: { labels?: string[] }) => void) => { unsubscribe: () => void };
               };
             };
+            interaction?: {
+              click?: {
+                subscribe?: (
+                  cb: (ev: { current?: { loci?: { kind?: string } } }) => void,
+                ) => { unsubscribe: () => void };
+              };
+            };
           };
         }).behaviors;
         hoverSubRef.current?.unsubscribe();
         hoverSubRef.current =
           behaviors?.labels?.highlight?.subscribe?.((ev) => {
             if (!mountedRef.current) return;
-            setHoverText(formatMolstarHoverLabels(ev?.labels, entitiesRef.current));
+            const info = parseMolstarHoverInfo(ev?.labels, entitiesRef.current);
+            setHoverText(info.text);
+            if (lastHoveredSeqRef.current !== info.residueSeqId) {
+              lastHoveredSeqRef.current = info.residueSeqId;
+              onHoverResidueRef.current?.(info.residueSeqId);
+            }
+          }) ?? null;
+
+        clickSubRef.current?.unsubscribe();
+        clickSubRef.current =
+          behaviors?.interaction?.click?.subscribe?.((ev) => {
+            if (!mountedRef.current) return;
+            const lociKind = ev?.current?.loci?.kind;
+            // Clicking empty canvas background → dismiss 3D label, golden highlight & residue focus
+            if (!lociKind || lociKind === "empty-loci") {
+              void clearSpotlightRef.current();
+              if (highlightedResidueRef.current !== null) {
+                onSelectResidueRef.current?.(null);
+              }
+              return;
+            }
+            const seqId = lastHoveredSeqRef.current;
+            if (seqId !== null && Number.isFinite(seqId)) {
+              // Clicked a different residue → transfer selection & label to it
+              if (seqId !== highlightedResidueRef.current) {
+                last3dClickedSeqRef.current = seqId;
+                onSelectResidueRef.current?.(seqId);
+              }
+            } else {
+              // Clicked outside any labeled AA (e.g. ligand / metal / non-residue) → clear stale label
+              void clearSpotlightRef.current();
+              if (highlightedResidueRef.current !== null) {
+                onSelectResidueRef.current?.(null);
+              }
+            }
           }) ?? null;
       } catch {
-        /* fallback gracefully if plugin lacks labels behavior */
+        /* fallback gracefully if plugin lacks labels/interaction behavior */
       }
 
       // Listen for WebGL context loss on the underlying canvas
@@ -531,6 +618,12 @@ export function MolstarViewport({
         /* ignore */
       }
       hoverSubRef.current = null;
+      try {
+        clickSubRef.current?.unsubscribe();
+      } catch {
+        /* ignore */
+      }
+      clickSubRef.current = null;
       if (viewerRef.current) {
         try {
           viewerRef.current.dispose?.();
@@ -543,6 +636,7 @@ export function MolstarViewport({
       superposedMapRef.current.clear();
       surfaceRefsRef.current = [];
       bondRefsRef.current = [];
+      spotlightRefsRef.current = [];
     };
   }, [retryKey]);
 
@@ -554,7 +648,13 @@ export function MolstarViewport({
       const wantOutline = renderStyle === "illustration" || renderStyle === "publication";
       const outlineColor = renderStyle === "publication" || theme === "light" ? 0x111216 : 0x050608;
       c3d.setProps({
-        renderer: { backgroundColor: bgHex },
+        renderer: {
+          backgroundColor: bgHex,
+          selectColor: 0xffc83d,
+          selectStrength: 0.76,
+          highlightColor: 0x38bdf8,
+          highlightStrength: 0.52,
+        },
         postprocessing: {
           outline: wantOutline
             ? {
@@ -595,7 +695,7 @@ export function MolstarViewport({
     setSpinInternal(localSpin);
   }, [localSpin, setSpinInternal]);
 
-  // Helper to update bonds (non-covalent interactions)
+  // Helper to update bonds (non-covalent pocket interactions only: inter-unit Ligand/Metal ↔ Protein)
   const syncBonds = React.useCallback(async (show: boolean) => {
     const plugin = viewerRef.current?.plugin;
     if (!plugin) return;
@@ -606,10 +706,14 @@ export function MolstarViewport({
     const structs = plugin.managers.structure.hierarchy.current.structures;
     const target = structs[0];
     if (!target?.cell) return;
+    const hasPocketEntities =
+      entitiesRef.current.ligands.length > 0 || entitiesRef.current.metals.length > 0;
     try {
       const repr = await plugin.builders.structure.representation.addRepresentation(target.cell, {
         type: "interactions",
-        typeParams: { sizeFactor: 0.28 },
+        typeParams: hasPocketEntities
+          ? { sizeFactor: 0.28, visuals: ["inter-unit"] }
+          : { sizeFactor: 0.28 },
       });
       if (repr?.ref) bondRefsRef.current.push(repr.ref);
     } catch {
@@ -677,6 +781,7 @@ export function MolstarViewport({
         const plugin = viewer.plugin;
         surfaceRefsRef.current = [];
         bondRefsRef.current = [];
+        spotlightRefsRef.current = [];
         superposedMapRef.current.clear();
 
         await plugin.clear();
@@ -901,82 +1006,256 @@ export function MolstarViewport({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reprMode, isSuperposeMode]);
 
-  // Focus helpers
-  const focusElements = React.useCallback(async (elements: Record<string, unknown>) => {
-    const viewer = viewerRef.current;
-    if (!viewer) return;
-    const plugin = viewer.plugin;
+  // Clear any 3D spotlight label & persistent selection tint
+  const clearSpotlight = React.useCallback(async () => {
+    const plugin = viewerRef.current?.plugin;
+    if (!plugin) return;
     try {
-      await viewer.structureInteractivity({ elements, action: "select" });
-      let loci: unknown = null;
-      for (const entry of plugin.managers.structure.selection.entries.values()) {
-        if (entry.selection?.elements && entry.selection.elements.length > 0) {
-          loci = entry.selection;
-          break;
-        }
-      }
       plugin.managers.interactivity.lociSelects.deselectAll();
-      if (loci) {
-        plugin.managers.structure.focus.setFromLoci(loci);
-        plugin.managers.camera.focusLoci(loci, { durationMs: 360 });
-      }
     } catch {
-      /* ignore focus error on missing entity */
+      /* ignore */
+    }
+    if (spotlightRefsRef.current.length > 0) {
+      await deleteRefs(plugin, spotlightRefsRef.current);
+      spotlightRefsRef.current = [];
     }
   }, []);
+  clearSpotlightRef.current = clearSpotlight;
+
+  // Focus helpers with luminous amber-gold selection spotlight + 3D floating callout label
+  const focusElements = React.useCallback(
+    async (
+      elements: Record<string, unknown>,
+      opts?: { labelText?: string | null; keepSelection?: boolean; skipCamera?: boolean },
+    ) => {
+      const viewer = viewerRef.current;
+      if (!viewer) return;
+      const plugin = viewer.plugin;
+      const keepSelection = opts?.keepSelection !== false;
+      try {
+        if (spotlightRefsRef.current.length > 0) {
+          await deleteRefs(plugin, spotlightRefsRef.current);
+          spotlightRefsRef.current = [];
+        }
+        await Promise.resolve(viewer.structureInteractivity({ elements, action: "select" }));
+        let loci: unknown = null;
+        for (const entry of plugin.managers.structure.selection.entries.values()) {
+          if (entry.selection?.elements && entry.selection.elements.length > 0) {
+            loci = entry.selection;
+            break;
+          }
+        }
+        if (!keepSelection) {
+          plugin.managers.interactivity.lociSelects.deselectAll();
+        }
+        if (loci) {
+          plugin.managers.structure.focus.setFromLoci(loci);
+          if (!opts?.skipCamera) {
+            plugin.managers.camera.focusLoci(loci, { durationMs: 360 });
+          }
+
+          // Attach crisp 3D floating callout label with tether pointer directly to the selected entity
+          const labelText = opts?.labelText;
+          if (labelText) {
+            const measurement = (plugin.managers.structure as unknown as {
+              measurement?: {
+                addLabel?: (
+                  targetLoci: unknown,
+                  params?: Record<string, unknown>,
+                ) => Promise<{
+                  selection?: { ref?: string };
+                  representation?: { ref?: string };
+                } | undefined>;
+              };
+            }).measurement;
+            if (measurement?.addLabel) {
+              const isLightScene = isPublicationBg || theme === "light";
+              const res = await measurement.addLabel(loci, {
+                labelParams: {
+                  customText: labelText,
+                  textColor: isLightScene ? 0x09090b : 0xfef3c7,
+                  textSize: 0.3,
+                  background: true,
+                  backgroundColor: isLightScene ? 0xffffff : 0x111216,
+                  backgroundOpacity: 0.9,
+                  backgroundMargin: 0.2,
+                  borderWidth: 0.12,
+                  borderColor: 0xffc83d,
+                  offsetY: 1.35,
+                  offsetZ: 0.5,
+                  tether: true,
+                  tetherLength: 0.9,
+                  tetherBaseWidth: 0.16,
+                },
+              });
+              const refs: string[] = [];
+              if (res?.representation?.ref) refs.push(res.representation.ref);
+              if (res?.selection?.ref) refs.push(res.selection.ref);
+              spotlightRefsRef.current = refs;
+            }
+          }
+        }
+      } catch {
+        /* ignore focus error on missing entity */
+      }
+    },
+    [isPublicationBg, theme],
+  );
 
   const handleFocusAll = React.useCallback(() => {
     const plugin = viewerRef.current?.plugin;
     if (!plugin) return;
     setActiveFocus("all");
+    onPocketModeChangeRef.current?.(false);
+    onSelectResidueRef.current?.(null);
+    void clearSpotlight();
+    if (!showBondsProp && localBonds) {
+      setLocalBonds(false);
+      void syncBonds(false);
+    }
     try {
       plugin.managers.structure.focus.clear();
       plugin.managers.camera.reset(undefined, 360);
     } catch {
       /* ignore */
     }
-  }, []);
+  }, [clearSpotlight, localBonds, showBondsProp, syncBonds]);
+
+  const handleFocusPocket = React.useCallback(() => {
+    const items: Array<Record<string, unknown>> = [];
+    const l = entities.ligands[0];
+    const m = entities.metals[0];
+    if (l) {
+      items.push({
+        auth_comp_id: l.auth_comp_id,
+        auth_asym_id: l.auth_asym_id,
+        ...(l.auth_seq_id !== undefined ? { auth_seq_id: l.auth_seq_id } : {}),
+      });
+    }
+    if (m) {
+      items.push({
+        auth_comp_id: m.auth_comp_id,
+        auth_asym_id: m.auth_asym_id,
+        ...(m.auth_seq_id !== undefined ? { auth_seq_id: m.auth_seq_id } : {}),
+      });
+    }
+    if (items.length === 0) return;
+    setActiveFocus("pocket");
+    onPocketModeChangeRef.current?.(true);
+    if (!isSuperposeMode) {
+      setLocalBonds(true);
+      void syncBonds(true);
+    }
+    void focusElements(items.length > 1 ? { items } : items[0], {
+      keepSelection: false,
+      labelText: null,
+    });
+  }, [entities.ligands, entities.metals, focusElements, isSuperposeMode, syncBonds]);
 
   const handleFocusMetal = React.useCallback(() => {
     const m = entities.metals[0];
     if (!m) return;
     setActiveFocus("metal");
-    void focusElements({
-      auth_comp_id: m.auth_comp_id,
-      auth_asym_id: m.auth_asym_id,
-      ...(m.auth_seq_id !== undefined ? { auth_seq_id: m.auth_seq_id } : {}),
-    });
+    onPocketModeChangeRef.current?.(false);
+    const prettyMetal =
+      METAL_DISPLAY[m.element ?? ""] ||
+      METAL_DISPLAY[m.auth_comp_id] ||
+      m.element ||
+      m.auth_comp_id;
+    void focusElements(
+      {
+        auth_comp_id: m.auth_comp_id,
+        auth_asym_id: m.auth_asym_id,
+        ...(m.auth_seq_id !== undefined ? { auth_seq_id: m.auth_seq_id } : {}),
+      },
+      { labelText: prettyMetal, keepSelection: true },
+    );
   }, [entities.metals, focusElements]);
 
   const handleFocusLigand = React.useCallback(() => {
     const l = entities.ligands[0];
     if (!l) return;
     setActiveFocus("ligand");
-    void focusElements({
-      auth_comp_id: l.auth_comp_id,
-      auth_asym_id: l.auth_asym_id,
-      ...(l.auth_seq_id !== undefined ? { auth_seq_id: l.auth_seq_id } : {}),
-    });
+    onPocketModeChangeRef.current?.(false);
+    void focusElements(
+      {
+        auth_comp_id: l.auth_comp_id,
+        auth_asym_id: l.auth_asym_id,
+        ...(l.auth_seq_id !== undefined ? { auth_seq_id: l.auth_seq_id } : {}),
+      },
+      { labelText: `Ligand (${l.auth_comp_id})`, keepSelection: true },
+    );
   }, [entities.ligands, focusElements]);
 
-  // Sync highlightedResidue from SequenceRibbon / PlddtChart / PaeHeatmap
+  // Sync highlightedResidue from SequenceRibbon / PocketPanel / PlddtChart / PaeHeatmap / CompareView Mutations
   React.useEffect(() => {
-    if (!viewerRef.current || isSuperposeMode) return;
-    if (highlightedResidue === null || highlightedResidue === undefined) return;
-    void focusElements({ auth_seq_id: highlightedResidue });
-  }, [highlightedResidue, isSuperposeMode, focusElements]);
+    if (!viewerRef.current || loading) return;
+    if (highlightedResidue === null || highlightedResidue === undefined) {
+      void clearSpotlight();
+      return;
+    }
+    const shortTag =
+      highlightedLabelRef.current?.split(" · ")[0]?.trim() || `Rés. ${highlightedResidue}`;
+    // Skip camera jump if this residue was just clicked directly inside the 3D canvas, but still show the spotlight + label!
+    const from3d = last3dClickedSeqRef.current === highlightedResidue;
+    if (from3d) last3dClickedSeqRef.current = null;
+    void focusElements(
+      { auth_seq_id: highlightedResidue },
+      { labelText: shortTag, keepSelection: true, skipCamera: from3d },
+    );
+  }, [highlightedResidue, loading, focusElements, clearSpotlight]);
 
-  // Sync explicit focusTarget (e.g. clicking a specific metal ion, ligand, or chain in TargetBuilder)
+  // Real-time hover highlight in 3D without moving camera (UI → 3D glow)
   React.useEffect(() => {
-    if (!viewerRef.current || isSuperposeMode || loading || !focusTarget) return;
+    const viewer = viewerRef.current;
+    if (!viewer || loading) return;
+    const plugin = viewer.plugin as unknown as {
+      managers?: {
+        interactivity?: {
+          lociHighlights?: {
+            clearHighlights?: () => void;
+          };
+        };
+      };
+    };
+    if (hoveredResidue === null || hoveredResidue === undefined) {
+      try {
+        plugin.managers?.interactivity?.lociHighlights?.clearHighlights?.();
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+    // Avoid echo if the hover originated inside the 3D canvas itself
+    if (lastHoveredSeqRef.current === hoveredResidue) return;
+    try {
+      void Promise.resolve(
+        viewer.structureInteractivity({
+          elements: { auth_seq_id: hoveredResidue },
+          action: "highlight",
+        }),
+      ).catch(() => {
+        /* ignore missing residue in current model */
+      });
+    } catch {
+      /* ignore synchronous interactivity error */
+    }
+  }, [hoveredResidue, loading]);
+
+  // Sync explicit focusTarget (e.g. clicking a specific metal ion, ligand, pocket residue, or mutation)
+  React.useEffect(() => {
+    if (!viewerRef.current || loading || !focusTarget) return;
     const elements: Record<string, unknown> = {};
     if (focusTarget.auth_asym_id) elements.auth_asym_id = focusTarget.auth_asym_id;
     if (focusTarget.auth_seq_id !== undefined) elements.auth_seq_id = focusTarget.auth_seq_id;
     if (focusTarget.auth_comp_id) elements.auth_comp_id = focusTarget.auth_comp_id;
     if (Object.keys(elements).length === 0) return;
     setActiveFocus(focusTarget.auth_comp_id ? "metal" : "all");
-    void focusElements(elements);
-  }, [focusTarget, isSuperposeMode, loading, focusElements]);
+    void focusElements(elements, {
+      labelText: focusTarget.label ?? null,
+      keepSelection: true,
+    });
+  }, [focusTarget, loading, focusElements]);
 
   const handleToggleBonds = () => {
     const next = !localBonds;
@@ -1160,17 +1439,29 @@ export function MolstarViewport({
               type="button"
               data-active={activeFocus === "all"}
               onClick={handleFocusAll}
-              className="seg-item h-[24px] px-2 text-[11px]"
+              className="seg-item h-[24px] px-1.5 text-[11px]"
               title="Vue globale — recentrer la caméra sur toute la protéine"
             >
-              Vue globale
+              {compactToolbar ? "Global" : "Vue globale"}
             </button>
+            {(entities.ligands.length > 0 || entities.metals.length > 0) && (
+              <button
+                type="button"
+                data-active={activeFocus === "pocket"}
+                onClick={handleFocusPocket}
+                className="seg-item h-[24px] px-1.5 text-[11px]"
+                title="Mode Poche active — zoome la cavité et affiche les bâtonnets & liaisons non covalentes"
+              >
+                <Target className={cn("h-3 w-3", activeFocus === "pocket" && "text-[var(--status-pass)]")} />
+                Poche
+              </button>
+            )}
             {entities.metals.length > 0 && (
               <button
                 type="button"
                 data-active={activeFocus === "metal"}
                 onClick={handleFocusMetal}
-                className="seg-item h-[24px] px-2 text-[11px]"
+                className="seg-item h-[24px] px-1.5 text-[11px]"
                 title={`Centrer sur ${metalLabel}`}
               >
                 <Atom className={cn("h-3 w-3", activeFocus === "metal" && "text-[var(--accent)]")} />
@@ -1182,7 +1473,7 @@ export function MolstarViewport({
                 type="button"
                 data-active={activeFocus === "ligand"}
                 onClick={handleFocusLigand}
-                className="seg-item h-[24px] px-2 text-[11px]"
+                className="seg-item h-[24px] px-1.5 text-[11px]"
                 title="Centrer sur le ligand"
               >
                 <Sparkles className={cn("h-3 w-3", activeFocus === "ligand" && "text-[var(--status-pass)]")} />
@@ -1367,12 +1658,22 @@ export function MolstarViewport({
         </div>
       )}
 
-      {/* Sleek 1-line frosted-glass hover pill OR focused/highlighted residue indicator */}
-      {hasData && (hoverText || focusTarget?.label || highlightedResidue !== null) && !contextLost && !error && (
-        <div className="cinema-glass pointer-events-none absolute right-2.5 bottom-2.5 z-20 inline-flex max-w-[75%] items-center gap-2 rounded-[8px] px-2.5 py-1 text-[11.5px] font-mono-num text-[var(--text-primary)]">
+      {/* Sleek 1-line frosted-glass hover pill OR focused/highlighted residue indicator with 1-click clear */}
+      {hasData && (hoverText || focusTarget?.label || highlightedLabel || highlightedResidue !== null) && !contextLost && !error && (
+        <div
+          className={cn(
+            "cinema-glass absolute right-2.5 bottom-2.5 z-20 inline-flex max-w-[75%] items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[11.5px] font-mono-num text-[var(--text-primary)]",
+            hoverText ? "pointer-events-none" : "pointer-events-auto",
+          )}
+        >
           <span className="truncate">
             {hoverText ? (
               hoverText
+            ) : highlightedLabel ? (
+              <>
+                Focus{" "}
+                <span className="font-semibold text-[var(--accent)]">{highlightedLabel}</span>
+              </>
             ) : focusTarget?.label ? (
               <>
                 Focus{" "}
@@ -1385,6 +1686,20 @@ export function MolstarViewport({
               </>
             )}
           </span>
+          {!hoverText && onSelectResidue && highlightedResidue !== null && (
+            <button
+              type="button"
+              onClick={() => {
+                onSelectResidue(null);
+                handleFocusAll();
+              }}
+              title="Réinitialiser le focus et revenir en vue globale"
+              aria-label="Effacer le focus résidu"
+              className="-mr-0.5 flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-[4px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
         </div>
       )}
     </div>

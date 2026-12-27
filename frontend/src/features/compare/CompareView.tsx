@@ -55,6 +55,11 @@ export interface CompareViewProps {
     topOverlay?: React.ReactNode;
     bottomLeftOverlay?: React.ReactNode;
     superposeStyle?: MolstarSuperposeStyle;
+    highlightedResidue?: number | null;
+    hoveredResidue?: number | null;
+    highlightedLabel?: string | null;
+    onSelectResidue?: (residueNum: number | null) => void;
+    onHoverResidue?: (residueNum: number | null) => void;
   }) => React.ReactNode;
 }
 
@@ -249,12 +254,27 @@ function buildMarkdownReport(
 function SequenceAlignmentDiff({
   candidates,
   runId,
+  selectedResidue = null,
+  hoveredResidue = null,
+  onSelectResidue,
+  onHoverResidue,
 }: {
   candidates: VariantRow[];
   runId: string | null;
+  selectedResidue?: number | null;
+  hoveredResidue?: number | null;
+  onSelectResidue?: (residueNum: number | null) => void;
+  onHoverResidue?: (residueNum: number | null) => void;
 }) {
   const [viewMode, setViewMode] = React.useState<"mutations" | "full">("mutations");
   const [copiedAction, setCopiedAction] = React.useState(false);
+  const rowRefs = React.useRef<Map<number, HTMLTableRowElement>>(new Map());
+
+  React.useEffect(() => {
+    if (selectedResidue === null) return;
+    const row = rowRefs.current.get(selectedResidue);
+    if (row) row.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [selectedResidue]);
 
   const refSeq = candidates[0]?.sequence ?? "";
   const maxLen = React.useMemo(
@@ -438,12 +458,34 @@ function SequenceAlignmentDiff({
                   const pos = posIdx + 1;
                   const refAa = refSeq[posIdx] ?? "-";
                   const refMeta = AA_CLASS[refAa];
+                  const isSelected = selectedResidue === pos;
+                  const isHovered = hoveredResidue === pos;
                   return (
                     <tr
                       key={pos}
-                      className="border-b border-[var(--border)]/60 hover:bg-[var(--bg-hover)]/45"
+                      ref={(el) => {
+                        if (el) rowRefs.current.set(pos, el);
+                        else rowRefs.current.delete(pos);
+                      }}
+                      onClick={() => onSelectResidue?.(isSelected ? null : pos)}
+                      onMouseEnter={() => onHoverResidue?.(pos)}
+                      onMouseLeave={() => onHoverResidue?.(null)}
+                      title={`Cliquer pour zoomer la position ${pos} en 3D sur les structures superposées`}
+                      className={cn(
+                        "cursor-pointer border-b border-[var(--border)]/60 transition-colors",
+                        isSelected
+                          ? "bg-[var(--accent-soft)]/85"
+                          : isHovered
+                            ? "bg-[var(--bg-hover)]/80"
+                            : "hover:bg-[var(--bg-hover)]/50",
+                      )}
                     >
-                      <td className="font-mono-num px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-muted)]">
+                      <td
+                        className={cn(
+                          "font-mono-num px-2.5 py-1.5 text-[11px] font-semibold",
+                          isSelected ? "text-[var(--accent)]" : "text-[var(--text-muted)]",
+                        )}
+                      >
                         {pos}
                       </td>
                       {candidates.map((c, idx) => {
@@ -550,24 +592,33 @@ function SequenceAlignmentDiff({
                             const mutated = !isRef && aa !== refAa;
                             const cls = AA_CLASS[aa];
                             const spaceAfter = (i - start + 1) % 10 === 0 && i + 1 < end;
+                            const posNum = i + 1;
+                            const isSelected = selectedResidue === posNum;
+                            const isHovered = hoveredResidue === posNum;
                             return (
-                              <span
+                              <button
                                 key={i}
+                                type="button"
+                                onClick={() => onSelectResidue?.(isSelected ? null : posNum)}
+                                onMouseEnter={() => onHoverResidue?.(posNum)}
+                                onMouseLeave={() => onHoverResidue?.(null)}
                                 title={
                                   mutated
-                                    ? `Pos ${i + 1}: ${refAa}${i + 1}${aa}${cls ? ` (${cls.label})` : ""}`
-                                    : `Pos ${i + 1}: ${aa}${cls ? ` (${cls.label})` : ""}`
+                                    ? `Pos ${posNum}: ${refAa}${posNum}${aa}${cls ? ` (${cls.label})` : ""} — cliquer pour zoomer en 3D`
+                                    : `Pos ${posNum}: ${aa}${cls ? ` (${cls.label})` : ""} — cliquer pour zoomer en 3D`
                                 }
                                 className={cn(
-                                  "inline-flex w-[12px] shrink-0 items-center justify-center rounded-[2px]",
+                                  "inline-flex w-[12px] shrink-0 cursor-pointer items-center justify-center rounded-[2px] transition-shadow",
                                   spaceAfter && "mr-1.5",
+                                  isSelected && "ring-2 ring-[var(--accent)]",
+                                  !isSelected && isHovered && "ring-1 ring-[var(--text-primary)]/50",
                                   mutated
                                     ? "bg-[var(--status-warn-soft)] font-bold text-[var(--status-warn)] ring-1 ring-[var(--status-warn)]/45"
                                     : cls?.msaBg ?? (isRef ? "text-[var(--text-primary)]/90" : "text-[var(--text-secondary)]/70"),
                                 )}
                               >
                                 {aa}
-                              </span>
+                              </button>
                             );
                           })}
                         </div>
@@ -858,6 +909,8 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
   const [rightTab, setRightTab] = React.useState<RightTab>("matrix");
   const [metricFilter, setMetricFilter] = React.useState("");
   const [onlyDiffs, setOnlyDiffs] = React.useState(false);
+  const [selectedResidue, setSelectedResidue] = React.useState<number | null>(null);
+  const [hoveredResidue, setHoveredResidue] = React.useState<number | null>(null);
   const [exporting, setExporting] = React.useState<string | null>(null);
   const autoPopulatedRunRef = React.useRef<string | null>(null);
   const userClearedRunRef = React.useRef<string | null>(null);
@@ -1090,6 +1143,25 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
   );
 
   const runs = runsQuery.data ?? [];
+
+  const focusedMutationLabel = React.useMemo(() => {
+    if (selectedResidue === null || candidates.length === 0) return null;
+    const idx = selectedResidue - 1;
+    const refAa = candidates[0]?.sequence?.[idx];
+    if (!refAa) return `Pos ${selectedResidue}`;
+    const altAas = Array.from(
+      new Set(
+        candidates
+          .slice(1)
+          .map((c) => c.sequence?.[idx])
+          .filter((aa): aa is string => Boolean(aa) && aa !== refAa),
+      ),
+    );
+    if (altAas.length > 0) {
+      return `${refAa}${selectedResidue}${altAas.join("/")}`;
+    }
+    return `${refAa}${selectedResidue} (conservé)`;
+  }, [selectedResidue, candidates]);
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[var(--bg-canvas)]">
@@ -1482,6 +1554,11 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
                   {superpositionSlot({
                     structures,
                     superposeStyle,
+                    highlightedResidue: selectedResidue,
+                    hoveredResidue,
+                    highlightedLabel: focusedMutationLabel,
+                    onSelectResidue: setSelectedResidue,
+                    onHoverResidue: setHoveredResidue,
                     topOverlay: (
                       <StudioSelect
                         variant="glass"
@@ -1623,7 +1700,14 @@ export function CompareView({ superpositionSlot }: CompareViewProps) {
                 ) : rightTab === "radar" ? (
                   <CompareRadarChart candidates={candidates} runId={currentRunId} />
                 ) : (
-                  <SequenceAlignmentDiff candidates={candidates} runId={currentRunId} />
+                  <SequenceAlignmentDiff
+                    candidates={candidates}
+                    runId={currentRunId}
+                    selectedResidue={selectedResidue}
+                    hoveredResidue={hoveredResidue}
+                    onSelectResidue={setSelectedResidue}
+                    onHoverResidue={setHoveredResidue}
+                  />
                 )}
               </div>
             </Panel>

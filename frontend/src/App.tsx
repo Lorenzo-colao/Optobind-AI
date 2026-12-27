@@ -62,12 +62,27 @@ export default function App() {
         ),
         compare: (
           <CompareView
-            superpositionSlot={({ structures, topOverlay, bottomLeftOverlay, superposeStyle }) => (
+            superpositionSlot={({
+              structures,
+              topOverlay,
+              bottomLeftOverlay,
+              superposeStyle,
+              highlightedResidue,
+              hoveredResidue,
+              highlightedLabel,
+              onSelectResidue,
+              onHoverResidue,
+            }) => (
               <MolstarViewport
                 structures={structures}
                 colorMode="chain"
                 reprMode="cartoon"
                 superposeStyle={superposeStyle}
+                highlightedResidue={highlightedResidue}
+                hoveredResidue={hoveredResidue}
+                highlightedLabel={highlightedLabel}
+                onSelectResidue={onSelectResidue}
+                onHoverResidue={onHoverResidue}
                 hideSuperposeLegend
                 showBonds={false}
                 compactToolbar

@@ -5,6 +5,7 @@ import { motion } from "framer-motion";
 import {
   Activity,
   AlertCircle,
+  ArrowUpRight,
   Box,
   Check,
   ChevronDown,
@@ -25,6 +26,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Target,
 } from "lucide-react";
 import { api } from "@/api/client";
 import type { DnaOptimizeResult, ExecMode, StructureKind, VariantRow } from "@/api/types";
@@ -36,6 +38,12 @@ import { SequenceRibbon } from "./SequenceRibbon";
 import { PlddtChart } from "./PlddtChart";
 import { PaeHeatmap } from "./PaeHeatmap";
 import { MdTrajectoryChart } from "./MdTrajectoryChart";
+import { PocketInteractionsPanel } from "./PocketInteractionsPanel";
+import {
+  analyzePocketInteractions,
+  compareHoloApoPocket,
+  INTERACTION_META,
+} from "./pocketInteractions";
 import { fmtMetric, parseMetricNum, plddtColor } from "./molstarLoader";
 
 export interface VariantInspectorProps {
@@ -280,7 +288,8 @@ export function VariantInspector({
     ref: true,
     mob: true,
   });
-  const [ribbonOpen, setRibbonOpen] = React.useState(false);
+  const [bottomTray, setBottomTray] = React.useState<"closed" | "pocket" | "ribbon">("closed");
+  const [hoveredResidue, setHoveredResidue] = React.useState<number | null>(null);
   const [stripHover, setStripHover] = React.useState<{
     res: number;
     plddt: number;
@@ -300,6 +309,7 @@ export function VariantInspector({
   React.useEffect(() => {
     setDnaResult(null);
     setPairVisible({ ref: true, mob: true });
+    setHoveredResidue(null);
   }, [variantName, runId]);
 
   const diagnosticsQuery = useQuery({
@@ -431,6 +441,52 @@ export function VariantInspector({
     enabled: Boolean(runId && variantName && tab === "structure" && activePair),
     staleTime: 120_000,
   });
+
+  // Optional background Apo fetch when Pocket tray is open so we can show Holo vs Apo contact deltas
+  const wantApoDiff =
+    bottomTray === "pocket" &&
+    !activePair &&
+    activeKind === "predicted" &&
+    availableKinds.includes("apo");
+  const apoDiffQuery = useQuery({
+    queryKey: ["structure", runId, variantName, "apo"],
+    queryFn: () => api.getStructure(runId, variantName, "apo"),
+    enabled: Boolean(runId && variantName && tab === "structure" && wantApoDiff),
+    staleTime: 120_000,
+  });
+
+  // Real-time 3D binding-pocket non-covalent interaction analysis (PDB/mmCIF)
+  const activePrimaryStructure = activePair ? pairRefQuery.data : structureQuery.data;
+  const pocketAnalysis = React.useMemo(
+    () =>
+      analyzePocketInteractions(
+        activePrimaryStructure?.pdb_text,
+        activePrimaryStructure?.format ?? "pdb",
+      ),
+    [activePrimaryStructure?.pdb_text, activePrimaryStructure?.format],
+  );
+
+  const apoStructureForDiff =
+    activePair?.id === "holo_apo" || activePair?.id === "md_holo_apo"
+      ? pairMobQuery.data
+      : wantApoDiff
+        ? apoDiffQuery.data
+        : null;
+
+  const apoPocketAnalysis = React.useMemo(
+    () =>
+      apoStructureForDiff?.pdb_text
+        ? analyzePocketInteractions(apoStructureForDiff.pdb_text, apoStructureForDiff.format ?? "pdb")
+        : null,
+    [apoStructureForDiff?.pdb_text, apoStructureForDiff?.format],
+  );
+
+  const pocketContacts = React.useMemo(
+    () => compareHoloApoPocket(pocketAnalysis, apoPocketAnalysis),
+    [pocketAnalysis, apoPocketAnalysis],
+  );
+
+  const hasApoPocketDiff = Boolean(apoPocketAnalysis && apoPocketAnalysis.contacts.length > 0);
 
   // Guarantee exact Kabsch Cα superposition (uses server alignment when available, or instant client-side fallback!)
   const superposedResult = React.useMemo<{
@@ -577,6 +633,24 @@ export function VariantInspector({
     return segments;
   }, [diagnosticsQuery.data?.per_residue_plddt]);
 
+  const sequence = diagnosticsQuery.data?.sequence || variant?.sequence || "";
+  const plddtArr = diagnosticsQuery.data?.per_residue_plddt ?? [];
+  const highlightedContact =
+    highlightedResidue !== null ? pocketAnalysis.byResidue.get(highlightedResidue) ?? null : null;
+  const highlightedResidueLabel = React.useMemo(() => {
+    if (highlightedResidue === null) return null;
+    const aa = sequence[highlightedResidue - 1] ?? "";
+    if (highlightedContact) {
+      const meta = INTERACTION_META[highlightedContact.type];
+      return `${highlightedContact.resName}${highlightedResidue} · ${meta.shortLabel} ${highlightedContact.distanceA.toFixed(2)} Å`;
+    }
+    const pl = plddtArr[highlightedResidue - 1];
+    if (aa && typeof pl === "number" && Number.isFinite(pl)) {
+      return `${aa}${highlightedResidue} · pLDDT ${pl.toFixed(1)}`;
+    }
+    return aa ? `${aa}${highlightedResidue}` : `Résidu ${highlightedResidue}`;
+  }, [highlightedResidue, highlightedContact, sequence, plddtArr]);
+
   if (!variant) {
     return (
       <div
@@ -602,7 +676,6 @@ export function VariantInspector({
     passedStr === "true" || passedStr === "1" || passedStr === "pass" || passedStr === "yes";
   const inCompare = compareSelection.includes(variant.variant_name);
   const compareFull = !inCompare && compareSelection.length >= 4;
-  const sequence = diagnosticsQuery.data?.sequence || variant.sequence || "";
 
   const plddtVal = parseMetricNum(variant.plddt_mean);
   const mrmsdVal = parseMetricNum(variant.motif_rmsd_angstrom);
@@ -1572,7 +1645,7 @@ export function VariantInspector({
                         <div className="space-y-2 border-t border-[var(--border)] pt-2.5">
                           {!activePair && (
                             <div className="flex items-center justify-between text-[12px]">
-                              <span className="text-[var(--text-secondary)]">Liaisons non covalentes</span>
+                              <span className="text-[var(--text-secondary)]">Liaisons de la poche</span>
                               <Switch checked={showBonds} onCheckedChange={setShowBonds} />
                             </div>
                           )}
@@ -1604,6 +1677,15 @@ export function VariantInspector({
                 </>
               }
               highlightedResidue={highlightedResidue}
+              hoveredResidue={hoveredResidue}
+              highlightedLabel={highlightedResidueLabel}
+              onSelectResidue={(res) => setHighlightedResidue(res)}
+              onHoverResidue={setHoveredResidue}
+              onPocketModeChange={(active) => {
+                if (active && pocketContacts.length > 0) {
+                  setBottomTray("pocket");
+                }
+              }}
               className="h-full w-full"
               emptyMessage={
                 isPairLoading || structureQuery.isFetching
@@ -1615,38 +1697,42 @@ export function VariantInspector({
             />
           </div>
 
-          {/* Sleek Collapsible Sequence Ribbon + Interactive Chromatic pLDDT Micro-Strip (hover = inspect, click = focus 3D!) */}
+          {/* Sleek Collapsible Bottom Tray (Interactive 3D Pocket Contacts OR Sequence Ribbon) + Chromatic pLDDT Micro-Strip */}
           <div className="relative shrink-0 border-t border-[var(--border)] bg-[var(--bg-surface)]">
-            {!ribbonOpen && plddtStripStops.length > 0 && (() => {
-              const plddtArr = diagnosticsQuery.data?.per_residue_plddt ?? [];
+            {bottomTray === "closed" && plddtStripStops.length > 0 && (() => {
               const handleStripPointer = (e: React.MouseEvent<HTMLDivElement>) => {
                 if (plddtArr.length === 0) return;
                 const rect = e.currentTarget.getBoundingClientRect();
                 const ratio = Math.max(0, Math.min(0.9999, (e.clientX - rect.left) / Math.max(1, rect.width)));
                 const idx = Math.floor(ratio * plddtArr.length);
+                const resNum = idx + 1;
                 setStripHover({
-                  res: idx + 1,
+                  res: resNum,
                   plddt: plddtArr[idx],
                   pct: ratio * 100,
                 });
+                setHoveredResidue(resNum);
               };
               return (
                 <div
                   role="button"
                   tabIndex={0}
                   onMouseMove={handleStripPointer}
-                  onMouseLeave={() => setStripHover(null)}
+                  onMouseLeave={() => {
+                    setStripHover(null);
+                    setHoveredResidue(null);
+                  }}
                   onClick={() => {
                     if (stripHover) {
                       setHighlightedResidue(stripHover.res);
                     } else {
-                      setRibbonOpen(true);
+                      setBottomTray("ribbon");
                     }
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") setRibbonOpen(true);
+                    if (e.key === "Enter" || e.key === " ") setBottomTray("ribbon");
                   }}
-                  title="Survoler pour lire le pLDDT par résidu · Cliquer pour focaliser ce résidu en 3D"
+                  title="Survoler pour surligner en 3D · Cliquer pour focaliser ce résidu"
                   className="group relative block h-[4px] w-full cursor-crosshair transition-[height] duration-150 hover:h-[7px]"
                 >
                   {stripHover && (
@@ -1693,24 +1779,42 @@ export function VariantInspector({
                 </div>
               );
             })()}
-            {ribbonOpen ? (
+            {bottomTray === "pocket" ? (
+              <div className="p-2.5">
+                <PocketInteractionsPanel
+                  analysis={pocketAnalysis}
+                  contacts={pocketContacts}
+                  hasApoDiff={hasApoPocketDiff}
+                  highlightedResidue={highlightedResidue}
+                  hoveredResidue={hoveredResidue}
+                  onSelectResidue={(res) => setHighlightedResidue(res)}
+                  onHoverResidue={setHoveredResidue}
+                  onCollapse={() => setBottomTray("closed")}
+                />
+              </div>
+            ) : bottomTray === "ribbon" ? (
               <div className="p-2.5">
                 <SequenceRibbon
                   sequence={sequence}
                   perResiduePlddt={diagnosticsQuery.data?.per_residue_plddt ?? []}
                   motifPositions={diagnosticsQuery.data?.motif_positions ?? []}
-                  pocketPositions={diagnosticsQuery.data?.pocket_positions ?? []}
+                  pocketPositions={
+                    pocketAnalysis.pocketResidues.length > 0
+                      ? pocketAnalysis.pocketResidues
+                      : (diagnosticsQuery.data?.pocket_positions ?? [])
+                  }
                   liabilityPositions={diagnosticsQuery.data?.liability_positions ?? []}
                   highlightedResidue={highlightedResidue}
                   onSelectResidue={(res) => setHighlightedResidue(res)}
-                  onCollapse={() => setRibbonOpen(false)}
+                  onHoverResidue={setHoveredResidue}
+                  onCollapse={() => setBottomTray("closed")}
                 />
               </div>
             ) : (
               <div className="flex items-center justify-between gap-2 bg-[var(--bg-subtle)]/50 px-4 py-1.5 text-[12px]">
                 <button
                   type="button"
-                  onClick={() => setRibbonOpen(true)}
+                  onClick={() => setBottomTray("ribbon")}
                   className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 overflow-hidden text-left text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
                   <span className="font-mono-num shrink-0 whitespace-nowrap font-semibold text-[var(--text-primary)]">
@@ -1726,10 +1830,12 @@ export function VariantInspector({
                     </span>
                     <span
                       className="inline-flex items-center gap-1"
-                      title={`${(diagnosticsQuery.data?.pocket_positions ?? []).length} résidus de poche`}
+                      title={`${pocketContacts.length > 0 ? pocketAnalysis.pocketResidues.length : (diagnosticsQuery.data?.pocket_positions ?? []).length} résidus de poche`}
                     >
                       <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-pass)]" />
-                      {(diagnosticsQuery.data?.pocket_positions ?? []).length}
+                      {pocketContacts.length > 0
+                        ? pocketAnalysis.pocketResidues.length
+                        : (diagnosticsQuery.data?.pocket_positions ?? []).length}
                     </span>
                     <span
                       className="inline-flex items-center gap-1"
@@ -1743,21 +1849,38 @@ export function VariantInspector({
                 <div className="flex shrink-0 items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={handleCopySequence}
-                    disabled={!sequence}
-                    className="pill-toggle h-6 px-2 text-[11px]"
+                    onClick={() => setBottomTray("pocket")}
+                    disabled={pocketContacts.length === 0}
+                    className="pill-toggle h-6 px-2 text-[11px] disabled:cursor-not-allowed disabled:opacity-45"
+                    title="Ouvrir la carte interactive des contacts de la poche 3D (liaisons H, π-stacking, Ca²⁺)"
                   >
-                    {copiedSeq ? <Check className="h-3 w-3 text-[var(--status-pass)]" /> : <Copy className="h-3 w-3" />}
-                    <span>{copiedSeq ? "Copié" : "Copier"}</span>
+                    <Target className="h-3 w-3 text-[var(--status-pass)]" />
+                    <span>Poche</span>
+                    {pocketContacts.length > 0 && (
+                      <span className="font-mono-num text-[10px] text-[var(--text-muted)]">
+                        {pocketContacts.length}
+                      </span>
+                    )}
+                    <ChevronUp className="h-3 w-3" />
                   </button>
                   <button
                     type="button"
-                    onClick={() => setRibbonOpen(true)}
+                    onClick={() => setBottomTray("ribbon")}
                     className="pill-toggle h-6 px-2 text-[11px]"
                     title="Ouvrir le ruban interactif résidu par résidu"
                   >
                     <span>Ruban</span>
                     <ChevronUp className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopySequence}
+                    disabled={!sequence}
+                    className="pill-toggle h-6 px-2 text-[11px]"
+                    title="Copier la séquence en acides aminés"
+                  >
+                    {copiedSeq ? <Check className="h-3 w-3 text-[var(--status-pass)]" /> : <Copy className="h-3 w-3" />}
+                    <span className="hidden sm:inline">{copiedSeq ? "Copié" : "Copier"}</span>
                   </button>
                 </div>
               </div>
@@ -1775,6 +1898,22 @@ export function VariantInspector({
                 </div>
               ) : (
                 <>
+                  {highlightedResidue !== null && highlightedResidueLabel && (
+                    <div className="flex items-center justify-between gap-2 rounded-[7px] border border-[var(--accent)]/35 bg-[var(--accent-soft)]/55 px-3 py-1.5 text-[11.5px]">
+                      <div className="font-mono-num flex min-w-0 items-center gap-2 text-[var(--text-primary)]">
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
+                        <span className="truncate font-semibold">{highlightedResidueLabel}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setTab("structure")}
+                        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[5px] border border-[var(--accent)]/40 bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-white"
+                      >
+                        <span>Voir en 3D</span>
+                        <ArrowUpRight className="h-3 w-3" />
+                      </button>
+                    </div>
+                  )}
                   <PlddtChart
                     values={diagnosticsQuery.data?.per_residue_plddt ?? []}
                     highlightedResidue={highlightedResidue}
@@ -1783,6 +1922,7 @@ export function VariantInspector({
                   <PaeHeatmap
                     matrix={diagnosticsQuery.data?.pae_matrix ?? null}
                     stride={diagnosticsQuery.data?.pae_stride ?? 1}
+                    highlightedResidue={highlightedResidue}
                     onSelectResidue={(res) => setHighlightedResidue(res)}
                   />
                 </>
@@ -2186,38 +2326,56 @@ export function VariantInspector({
                         )}
                       </div>
                     </div>
-                    <div className="relative h-[8px] w-full overflow-hidden rounded-full bg-[var(--bg-track)] ring-1 ring-inset ring-[var(--border)]/60">
+                    <div className="relative h-[10px] w-full overflow-hidden rounded-full bg-[var(--bg-track)] ring-1 ring-inset ring-[var(--border)]/60">
                       {pocketPos.map((pos) => (
-                        <span
+                        <button
                           key={`pk-${pos}`}
-                          title={`Poche : résidu ${pos}`}
+                          type="button"
+                          onClick={() => {
+                            setHighlightedResidue(pos);
+                            setTab("structure");
+                          }}
+                          title={`Poche : résidu ${sequence[pos - 1] ?? ""}${pos} — cliquer pour voir en 3D`}
+                          aria-label={`Inspecter résidu de poche ${pos} en 3D`}
                           style={{
                             left: `${((pos - 1) / totalLen) * 100}%`,
-                            width: `${Math.max(1.1, (1 / totalLen) * 100)}%`,
+                            width: `${Math.max(1.2, (1 / totalLen) * 100)}%`,
                           }}
-                          className="absolute top-0 bottom-0 bg-[var(--status-pass)]/80"
+                          className="absolute top-0 bottom-0 cursor-pointer bg-[var(--status-pass)]/85 transition-opacity hover:opacity-100"
                         />
                       ))}
                       {motifPos.map((pos) => (
-                        <span
+                        <button
                           key={`mt-${pos}`}
-                          title={`Motif verrouillé : résidu ${pos}`}
+                          type="button"
+                          onClick={() => {
+                            setHighlightedResidue(pos);
+                            setTab("structure");
+                          }}
+                          title={`Motif verrouillé : résidu ${sequence[pos - 1] ?? ""}${pos} — cliquer pour voir en 3D`}
+                          aria-label={`Inspecter résidu de motif ${pos} en 3D`}
                           style={{
                             left: `${((pos - 1) / totalLen) * 100}%`,
-                            width: `${Math.max(1.2, (1 / totalLen) * 100)}%`,
+                            width: `${Math.max(1.3, (1 / totalLen) * 100)}%`,
                           }}
-                          className="absolute top-0 bottom-0 bg-[var(--accent)]"
+                          className="absolute top-0 bottom-0 cursor-pointer bg-[var(--accent)] transition-opacity hover:opacity-100"
                         />
                       ))}
                       {liabPos.map((pos) => (
-                        <span
+                        <button
                           key={`lb-${pos}`}
-                          title={`Alerte séquence : résidu ${pos}`}
+                          type="button"
+                          onClick={() => {
+                            setHighlightedResidue(pos);
+                            setTab("structure");
+                          }}
+                          title={`Alerte séquence : résidu ${sequence[pos - 1] ?? ""}${pos} — cliquer pour voir en 3D`}
+                          aria-label={`Inspecter alerte séquence résidu ${pos} en 3D`}
                           style={{
                             left: `${((pos - 1) / totalLen) * 100}%`,
-                            width: `${Math.max(1.2, (1 / totalLen) * 100)}%`,
+                            width: `${Math.max(1.3, (1 / totalLen) * 100)}%`,
                           }}
-                          className="absolute top-0 bottom-0 bg-[var(--status-fail)]"
+                          className="absolute top-0 bottom-0 cursor-pointer bg-[var(--status-fail)] transition-opacity hover:opacity-100"
                         />
                       ))}
                     </div>
